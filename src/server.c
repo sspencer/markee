@@ -116,43 +116,6 @@ static bool send_json(int fd, int status, const char *status_text,
                          json, strlen(json), keep_alive);
 }
 
-/* Escape a string for safe embedding inside a JSON string literal.
- * Output is always NUL-terminated and truncated (on a character boundary) to fit. */
-static void json_escape(const char *in, char *out, size_t out_size) {
-    if (!out || out_size == 0) return;
-    size_t o = 0;
-    for (const unsigned char *p = (const unsigned char *)(in ? in : ""); *p; p++) {
-        char tmp[8];
-        const char *rep = NULL;
-        size_t rlen;
-        switch (*p) {
-            case '"':  rep = "\\\""; break;
-            case '\\': rep = "\\\\"; break;
-            case '\n': rep = "\\n"; break;
-            case '\r': rep = "\\r"; break;
-            case '\t': rep = "\\t"; break;
-            default:
-                if (*p < 0x20) {
-                    snprintf(tmp, sizeof(tmp), "\\u%04x", *p);
-                    rep = tmp;
-                }
-                break;
-        }
-        if (rep) {
-            rlen = strlen(rep);
-        } else {
-            tmp[0] = (char)*p;
-            tmp[1] = '\0';
-            rep = tmp;
-            rlen = 1;
-        }
-        if (o + rlen >= out_size) break;
-        memcpy(out + o, rep, rlen);
-        o += rlen;
-    }
-    out[o] = '\0';
-}
-
 /* Send {"error":"<msg>"} with msg JSON-escaped. */
 static bool send_error(int fd, int status, const char *status_text, const char *msg,
                        bool keep_alive) {

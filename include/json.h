@@ -49,4 +49,7 @@ bool json_as_double(const JsonValue *val, double *out);
 bool json_as_bool(const JsonValue *val, bool *out);
 const char *json_as_string(const JsonValue *val);
 
+/* Escape a string for embedding inside a JSON string literal (NUL-terminated). */
+void json_escape(const char *in, char *out, size_t out_size);
+
 #endif /* MARKEE_JSON_H */

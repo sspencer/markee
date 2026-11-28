@@ -452,3 +452,38 @@ const char *json_as_string(const JsonValue *val) {
     if (!val || val->type != JSON_STRING) return NULL;
     return val->u.sval;
 }
+
+void json_escape(const char *in, char *out, size_t out_size) {
+    if (!out || out_size == 0) return;
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)(in ? in : ""); *p; p++) {
+        char tmp[8];
+        const char *rep = NULL;
+        size_t rlen;
+        switch (*p) {
+            case '"':  rep = "\\\""; break;
+            case '\\': rep = "\\\\"; break;
+            case '\n': rep = "\\n"; break;
+            case '\r': rep = "\\r"; break;
+            case '\t': rep = "\\t"; break;
+            default:
+                if (*p < 0x20) {
+                    snprintf(tmp, sizeof(tmp), "\\u%04x", *p);
+                    rep = tmp;
+                }
+                break;
+        }
+        if (rep) {
+            rlen = strlen(rep);
+        } else {
+            tmp[0] = (char)*p;
+            tmp[1] = '\0';
+            rep = tmp;
+            rlen = 1;
+        }
+        if (o + rlen >= out_size) break;
+        memcpy(out + o, rep, rlen);
+        o += rlen;
+    }
+    out[o] = '\0';
+}

@@ -16,6 +16,7 @@
 
 #include "config.h"
 #include "ini.h"
+#include "json.h"
 
 bool cli_is_subcommand(const char *arg) {
     if (!arg || !*arg) return false;
@@ -50,31 +51,6 @@ bool cli_parse_duration_sec(const char *s, double *out_sec) {
     if (!any || !(total > 0.0) || total > 359999.0) return false;
     *out_sec = total;
     return true;
-}
-
-static void json_esc(const char *in, char *out, size_t out_size) {
-    size_t o = 0;
-    for (const unsigned char *p = (const unsigned char *)(in ? in : ""); *p; p++) {
-        const char *rep = NULL;
-        char tmp[8];
-        size_t rlen = 1;
-        switch (*p) {
-            case '"':  rep = "\\\""; rlen = 2; break;
-            case '\\': rep = "\\\\"; rlen = 2; break;
-            case '\n': rep = "\\n";  rlen = 2; break;
-            case '\r': rep = "\\r";  rlen = 2; break;
-            case '\t': rep = "\\t";  rlen = 2; break;
-            default:
-                tmp[0] = (char)*p;
-                tmp[1] = '\0';
-                rep = tmp;
-                break;
-        }
-        if (o + rlen >= out_size) break;
-        memcpy(out + o, rep, rlen);
-        o += rlen;
-    }
-    out[o] = '\0';
 }
 
 static void url_enc(const char *in, char *out, size_t out_size) {
@@ -168,18 +144,24 @@ static int http_call(const char *host, const char *port, const char *token,
 
     char auth_hdr[320] = {0};
     if (token && *token) {
-        snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s\r\n", token);
+        int an = snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s\r\n", token);
+        if (an <= 0 || (size_t)an >= sizeof(auth_hdr)) {
+            fprintf(stderr, "markee: auth token too long\n");
+            close(fd);
+            return 1;
+        }
     }
+    bool is_v6 = strchr(host, ':') != NULL;
     char hdr[1024];
     int hlen = snprintf(hdr, sizeof(hdr),
                         "%s %s HTTP/1.1\r\n"
-                        "Host: %s:%s\r\n"
+                        "Host: %s%s%s:%s\r\n"
                         "Content-Type: %s\r\n"
                         "Content-Length: %zu\r\n"
                         "%s"
                         "Connection: close\r\n"
                         "\r\n",
-                        method, path, host, port,
+                        method, path, is_v6 ? "[" : "", host, is_v6 ? "]" : "", port,
                         content_type ? content_type : "application/octet-stream",
                         body_len, auth_hdr);
     if (hlen <= 0 || (size_t)hlen >= sizeof(hdr)) {
@@ -344,12 +326,33 @@ int cli_run(int argc, char **argv) {
         } else if (strcmp(argv[i], "--fit") == 0 && i + 1 < argc) {
             fit = argv[++i];
         } else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
-            ttl = strtod(argv[++i], NULL);
+            const char *v = argv[++i];
+            char *end = NULL;
+            double d = strtod(v, &end);
+            if (end == v || *end != '\0' || !(d > 0.0 && d <= 86400.0)) {
+                fprintf(stderr, "markee %s: --ttl must be a number in (0, 86400] (got '%s')\n", cmd, v);
+                return 1;
+            }
+            ttl = d;
         } else if (strcmp(argv[i], "--speed") == 0 && i + 1 < argc) {
-            speed = strtod(argv[++i], NULL);
+            const char *v = argv[++i];
+            char *end = NULL;
+            double d = strtod(v, &end);
+            if (end == v || *end != '\0' || !(d > 0.0 && d <= 1000.0)) {
+                fprintf(stderr, "markee %s: --speed must be a positive number (got '%s')\n", cmd, v);
+                return 1;
+            }
+            speed = d;
             speed_set = true;
         } else if (strcmp(argv[i], "--loop") == 0 && i + 1 < argc) {
-            loop = (int)strtol(argv[++i], NULL, 10);
+            const char *v = argv[++i];
+            char *end = NULL;
+            long lv = strtol(v, &end, 10);
+            if (end == v || *end != '\0' || lv < 0 || lv > 1000000) {
+                fprintf(stderr, "markee %s: --loop must be a non-negative integer (got '%s')\n", cmd, v);
+                return 1;
+            }
+            loop = (int)lv;
         } else if (strcmp(argv[i], "--sound") == 0 && i + 1 < argc) {
             sound = argv[++i];
         } else if (strcmp(argv[i], "--chime") == 0) {
@@ -359,7 +362,14 @@ int cli_run(int argc, char **argv) {
         } else if (strcmp(argv[i], "--bell") == 0) {
             sound = "bell";
         } else if (strcmp(argv[i], "--volume") == 0 && i + 1 < argc) {
-            volume = (int)strtol(argv[++i], NULL, 10);
+            const char *v = argv[++i];
+            char *end = NULL;
+            long vv = strtol(v, &end, 10);
+            if (end == v || *end != '\0' || vv < 0 || vv > 100) {
+                fprintf(stderr, "markee %s: --volume must be an integer 0..100 (got '%s')\n", cmd, v);
+                return 1;
+            }
+            volume = (int)vv;
         } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
             format = argv[++i];
         } else if (strcmp(argv[i], "--transition") == 0 && i + 1 < argc) {
@@ -404,10 +414,10 @@ int cli_run(int argc, char **argv) {
     }
     if (strcmp(cmd, "clock") == 0) {
         char ec[64], eb[64], ef[32], efmt[32], json[512];
-        json_esc(color, ec, sizeof(ec));
-        json_esc(bg, eb, sizeof(eb));
-        json_esc(font, ef, sizeof(ef));
-        json_esc(format, efmt, sizeof(efmt));
+        json_escape(color, ec, sizeof(ec));
+        json_escape(bg, eb, sizeof(eb));
+        json_escape(font, ef, sizeof(ef));
+        json_escape(format, efmt, sizeof(efmt));
         snprintf(json, sizeof(json),
                  "[{\"op\":\"clear\",\"color\":\"%s\"},"
                  "{\"op\":\"clock\",\"color\":\"%s\",\"font\":\"%s\",\"format\":\"%s\"}]",
@@ -421,11 +431,11 @@ int cli_run(int argc, char **argv) {
             return 1;
         }
         char ec[64], eb[64], ef[32], es[64], json[640];
-        json_esc(color, ec, sizeof(ec));
-        json_esc(bg, eb, sizeof(eb));
-        json_esc(font, ef, sizeof(ef));
+        json_escape(color, ec, sizeof(ec));
+        json_escape(bg, eb, sizeof(eb));
+        json_escape(font, ef, sizeof(ef));
         if (sound) {
-            json_esc(sound, es, sizeof(es));
+            json_escape(sound, es, sizeof(es));
             snprintf(json, sizeof(json),
                      "[{\"op\":\"clear\",\"color\":\"%s\"},"
                      "{\"op\":\"countdown\",\"seconds\":%.2f,\"color\":\"%s\",\"font\":\"%s\","
@@ -446,14 +456,14 @@ int cli_run(int argc, char **argv) {
             return 1;
         }
         char et[512], ec[64], eb[64], ef[32], json[1200];
-        json_esc(positional, et, sizeof(et));
-        json_esc(color, ec, sizeof(ec));
-        json_esc(bg, eb, sizeof(eb));
-        json_esc(font, ef, sizeof(ef));
+        json_escape(positional, et, sizeof(et));
+        json_escape(color, ec, sizeof(ec));
+        json_escape(bg, eb, sizeof(eb));
+        json_escape(font, ef, sizeof(ef));
         if (strcmp(cmd, "notify") == 0) {
             char ebdr[64] = {0}, esnd[64] = {0};
-            if (border) json_esc(border, ebdr, sizeof(ebdr));
-            if (sound) json_esc(sound, esnd, sizeof(esnd));
+            if (border) json_escape(border, ebdr, sizeof(ebdr));
+            if (sound) json_escape(sound, esnd, sizeof(esnd));
             snprintf(json, sizeof(json),
                      "{\"text\":\"%s\",\"color\":\"%s\",\"bg\":\"%s\",\"font\":\"%s\","
                      "\"ttl\":%.2f%s%s%s%s%s%s}",
@@ -477,7 +487,7 @@ int cli_run(int argc, char **argv) {
             char enc[64], apath[128];
             url_enc(sound, enc, sizeof(enc));
             snprintf(apath, sizeof(apath), "/alert/%s?volume=%d", enc, volume);
-            (void)http_call(host, port, token, "POST", apath, NULL, NULL, 0);
+            r = http_call(host, port, token, "POST", apath, NULL, NULL, 0);
         }
         return r;
     }
