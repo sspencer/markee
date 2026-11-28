@@ -395,8 +395,10 @@ void draw_render_text_buf_clipped(uint8_t *buf, int buf_w, int buf_h,
     if (!buf || !text || clip_w <= 0 || clip_h <= 0) return;
     int cx0 = clip_x > 0 ? clip_x : 0;
     int cy0 = clip_y > 0 ? clip_y : 0;
-    int cx1 = (clip_x + clip_w) < buf_w ? (clip_x + clip_w) : buf_w;
-    int cy1 = (clip_y + clip_h) < buf_h ? (clip_y + clip_h) : buf_h;
+    int64_t cx1_64 = (int64_t)clip_x + (int64_t)clip_w;
+    int64_t cy1_64 = (int64_t)clip_y + (int64_t)clip_h;
+    int cx1 = cx1_64 < (int64_t)buf_w ? (int)cx1_64 : buf_w;
+    int cy1 = cy1_64 < (int64_t)buf_h ? (int)cy1_64 : buf_h;
     if (cx0 >= cx1 || cy0 >= cy1) return;
 
     FontStyle fs = resolve_font(font);
@@ -527,14 +529,17 @@ static void draw_gradient_buf(uint8_t *buf, int bw, int bh,
     if (w <= 0 || h <= 0) return;
     int cx0 = x < 0 ? 0 : x;
     int cy0 = y < 0 ? 0 : y;
-    int cx1 = (x + w) > bw ? bw : (x + w);
-    int cy1 = (y + h) > bh ? bh : (y + h);
+    int64_t ex = (int64_t)x + (int64_t)w;
+    int64_t ey = (int64_t)y + (int64_t)h;
+    if (ex <= 0 || ey <= 0 || cx0 >= bw || cy0 >= bh) return;
+    int cx1 = ex > (int64_t)bw ? bw : (int)ex;
+    int cy1 = ey > (int64_t)bh ? bh : (int)ey;
     int denom = vertical ? (h > 1 ? h - 1 : 1) : (w > 1 ? w - 1 : 1);
 
     for (int py = cy0; py < cy1; py++) {
         for (int px = cx0; px < cx1; px++) {
-            double t = vertical ? ((double)(py - y) / (double)denom)
-                                : ((double)(px - x) / (double)denom);
+            double t = vertical ? ((double)((int64_t)py - (int64_t)y) / (double)denom)
+                                : ((double)((int64_t)px - (int64_t)x) / (double)denom);
             if (t < 0.0) t = 0.0;
             if (t > 1.0) t = 1.0;
             MarkeeColor c = {
@@ -547,20 +552,69 @@ static void draw_gradient_buf(uint8_t *buf, int bw, int bh,
     }
 }
 
-/* --- Shape Rasterizers (called with disp->lock held) --- */
+/* --- Shape Rasterizers --- */
+
+/* Liang-Barsky clip to [-1, bw] x [-1, bh] so Bresenham never overflows or spins on huge coords. */
+static bool clip_line_to_bounds(double *x1, double *y1, double *x2, double *y2, int bw, int bh) {
+    double min_x = -1.0, max_x = (double)bw;
+    double min_y = -1.0, max_y = (double)bh;
+    double dx = *x2 - *x1;
+    double dy = *y2 - *y1;
+    double p[4] = {-dx, dx, -dy, dy};
+    double q[4] = {*x1 - min_x, max_x - *x1, *y1 - min_y, max_y - *y1};
+    double t0 = 0.0, t1 = 1.0;
+
+    for (int i = 0; i < 4; i++) {
+        if (p[i] == 0.0) {
+            if (q[i] < 0.0) return false;
+        } else {
+            double t = q[i] / p[i];
+            if (p[i] < 0.0) {
+                if (t > t1) return false;
+                if (t > t0) t0 = t;
+            } else {
+                if (t < t0) return false;
+                if (t < t1) t1 = t;
+            }
+        }
+    }
+    double nx1 = *x1 + t0 * dx;
+    double ny1 = *y1 + t0 * dy;
+    double nx2 = *x1 + t1 * dx;
+    double ny2 = *y1 + t1 * dy;
+    *x1 = nx1;
+    *y1 = ny1;
+    *x2 = nx2;
+    *y2 = ny2;
+    return true;
+}
 
 static void draw_line_buf_a(uint8_t *buf, int bw, int bh,
                             int x1, int y1, int x2, int y2, MarkeeColor c, uint8_t alpha) {
-    int dx = abs(x2 - x1);
+    if (bw <= 0 || bh <= 0) return;
+    if (x1 < 0 || x1 >= bw || y1 < 0 || y1 >= bh ||
+        x2 < 0 || x2 >= bw || y2 < 0 || y2 >= bh) {
+        double fx1 = (double)x1, fy1 = (double)y1;
+        double fx2 = (double)x2, fy2 = (double)y2;
+        if (!clip_line_to_bounds(&fx1, &fy1, &fx2, &fy2, bw, bh)) return;
+        x1 = (int)lround(fx1);
+        y1 = (int)lround(fy1);
+        x2 = (int)lround(fx2);
+        y2 = (int)lround(fy2);
+    }
+
+    int64_t dx = (int64_t)x2 - (int64_t)x1;
+    if (dx < 0) dx = -dx;
     int sx = (x1 < x2) ? 1 : -1;
-    int dy = -abs(y2 - y1);
+    int64_t dy = (int64_t)y2 - (int64_t)y1;
+    if (dy > 0) dy = -dy;
     int sy = (y1 < y2) ? 1 : -1;
-    int err = dx + dy;
+    int64_t err = dx + dy;
 
     for (;;) {
         put_px_alpha(buf, bw, bh, x1, y1, c, alpha);
         if (x1 == x2 && y1 == y2) break;
-        int e2 = 2 * err;
+        int64_t e2 = 2 * err;
         if (e2 >= dy) {
             err += dy;
             x1 += sx;
@@ -578,31 +632,37 @@ static void draw_line_buf(uint8_t *buf, int bw, int bh,
 }
 
 static bool rect_contains(int px, int py, int x, int y, int w, int h, int radius) {
-    if (px < x || px >= x + w || py < y || py >= y + h) return false;
+    int64_t x0 = (int64_t)x, y0 = (int64_t)y;
+    int64_t x_end = x0 + (int64_t)w;
+    int64_t y_end = y0 + (int64_t)h;
+    if ((int64_t)px < x0 || (int64_t)px >= x_end || (int64_t)py < y0 || (int64_t)py >= y_end) {
+        return false;
+    }
     if (radius <= 0) return true;
 
-    int x1 = x + w - 1;
-    int y1 = y + h - 1;
+    int64_t x1 = x_end - 1;
+    int64_t y1 = y_end - 1;
+    int64_t rad = (int64_t)radius;
     double r2 = (double)radius * (double)radius + 0.5;
 
-    if (px < x + radius && py < y + radius) {
-        double dx = (double)(px - (x + radius));
-        double dy = (double)(py - (y + radius));
+    if ((int64_t)px < x0 + rad && (int64_t)py < y0 + rad) {
+        double dx = (double)((int64_t)px - (x0 + rad));
+        double dy = (double)((int64_t)py - (y0 + rad));
         return (dx * dx + dy * dy) <= r2;
     }
-    if (px > x1 - radius && py < y + radius) {
-        double dx = (double)(px - (x1 - radius));
-        double dy = (double)(py - (y + radius));
+    if ((int64_t)px > x1 - rad && (int64_t)py < y0 + rad) {
+        double dx = (double)((int64_t)px - (x1 - rad));
+        double dy = (double)((int64_t)py - (y0 + rad));
         return (dx * dx + dy * dy) <= r2;
     }
-    if (px < x + radius && py > y1 - radius) {
-        double dx = (double)(px - (x + radius));
-        double dy = (double)(py - (y1 - radius));
+    if ((int64_t)px < x0 + rad && (int64_t)py > y1 - rad) {
+        double dx = (double)((int64_t)px - (x0 + rad));
+        double dy = (double)((int64_t)py - (y1 - rad));
         return (dx * dx + dy * dy) <= r2;
     }
-    if (px > x1 - radius && py > y1 - radius) {
-        double dx = (double)(px - (x1 - radius));
-        double dy = (double)(py - (y1 - radius));
+    if ((int64_t)px > x1 - rad && (int64_t)py > y1 - rad) {
+        double dx = (double)((int64_t)px - (x1 - rad));
+        double dy = (double)((int64_t)py - (y1 - rad));
         return (dx * dx + dy * dy) <= r2;
     }
     return true;
@@ -617,10 +677,13 @@ static void draw_rect_buf_a(uint8_t *buf, int bw, int bh,
     if (radius < 0) radius = 0;
     if (radius > max_r) radius = max_r;
 
+    int64_t ex = (int64_t)x + (int64_t)w - 1;
+    int64_t ey = (int64_t)y + (int64_t)h - 1;
+    if (ex < 0 || ey < 0 || x >= bw || y >= bh) return;
     int cx0 = x < 0 ? 0 : x;
     int cy0 = y < 0 ? 0 : y;
-    int cx1 = (x + w - 1) >= bw ? bw - 1 : (x + w - 1);
-    int cy1 = (y + h - 1) >= bh ? bh - 1 : (y + h - 1);
+    int cx1 = ex >= (int64_t)bw ? bw - 1 : (int)ex;
+    int cy1 = ey >= (int64_t)bh ? bh - 1 : (int)ey;
 
     for (int py = cy0; py <= cy1; py++) {
         for (int px = cx0; px <= cx1; px++) {
@@ -659,10 +722,13 @@ static void draw_oval_buf_a(uint8_t *buf, int bw, int bh,
                             bool has_stroke, MarkeeColor stroke_c, uint8_t alpha) {
     if (w <= 0 || h <= 0) return;
 
+    int64_t ex = (int64_t)x + (int64_t)w - 1;
+    int64_t ey = (int64_t)y + (int64_t)h - 1;
+    if (ex < 0 || ey < 0 || x >= bw || y >= bh) return;
     int cx0 = x < 0 ? 0 : x;
     int cy0 = y < 0 ? 0 : y;
-    int cx1 = (x + w - 1) >= bw ? bw - 1 : (x + w - 1);
-    int cy1 = (y + h - 1) >= bh ? bh - 1 : (y + h - 1);
+    int cx1 = ex >= (int64_t)bw ? bw - 1 : (int)ex;
+    int cy1 = ey >= (int64_t)bh ? bh - 1 : (int)ey;
 
     double cx = (double)x + ((double)w - 1.0) * 0.5;
     double cy = (double)y + ((double)h - 1.0) * 0.5;
@@ -914,11 +980,13 @@ static void blit_rgba_buf(uint8_t *buf, int bw, int bh,
                           const uint8_t *rgba, int iw, int ih,
                           int place_x, int place_y,
                           bool has_fill, MarkeeColor fill_c) {
+    int64_t ex = (int64_t)place_x + (int64_t)iw;
+    int64_t ey = (int64_t)place_y + (int64_t)ih;
     int clip_x0 = place_x > 0 ? place_x : 0;
     int clip_y0 = place_y > 0 ? place_y : 0;
-    int clip_x1 = (place_x + iw) < bw ? (place_x + iw) : bw;
-    int clip_y1 = (place_y + ih) < bh ? (place_y + ih) : bh;
-    if (clip_x0 >= clip_x1 || clip_y0 >= clip_y1) return;
+    int clip_x1 = ex < (int64_t)bw ? (int)ex : bw;
+    int clip_y1 = ey < (int64_t)bh ? (int)ey : bh;
+    if (ex <= 0 || ey <= 0 || clip_x0 >= clip_x1 || clip_y0 >= clip_y1) return;
 
     for (int dy = clip_y0; dy < clip_y1; dy++) {
         int sy = dy - place_y;

@@ -1,6 +1,7 @@
 #include "json.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -421,7 +422,10 @@ const JsonValue *json_obj_get(const JsonValue *obj, const char *key) {
 
 bool json_as_int(const JsonValue *val, int *out) {
     if (!val || val->type != JSON_NUMBER || !out) return false;
-    *out = (int)lround(val->u.nval);
+    if (!isfinite(val->u.nval)) return false;
+    double r = round(val->u.nval);
+    if (r < (double)INT_MIN || r > (double)INT_MAX) return false;
+    *out = (int)r;
     return true;
 }
 

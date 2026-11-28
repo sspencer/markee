@@ -408,13 +408,13 @@ static bool gif_decode_internal(const uint8_t *data, size_t len, int dst_w, int 
     bool has_alpha = false;
 
     if (placed) {
+        int64_t end_x = (int64_t)place_x + (int64_t)src_w;
+        int64_t end_y = (int64_t)place_y + (int64_t)src_h;
         int clip_x0 = place_x > 0 ? place_x : 0;
         int clip_y0 = place_y > 0 ? place_y : 0;
-        int end_x = place_x + src_w;
-        int end_y = place_y + src_h;
-        int clip_x1 = end_x < dst_w ? end_x : dst_w;
-        int clip_y1 = end_y < dst_h ? end_y : dst_h;
-        if (clip_x1 > clip_x0 && clip_y1 > clip_y0) {
+        int clip_x1 = end_x < (int64_t)dst_w ? (int)end_x : dst_w;
+        int clip_y1 = end_y < (int64_t)dst_h ? (int)end_y : dst_h;
+        if (end_x > 0 && end_y > 0 && clip_x1 > clip_x0 && clip_y1 > clip_y0) {
             out_dst_x = clip_x0;
             out_dst_y = clip_y0;
             out_w = clip_x1 - clip_x0;
