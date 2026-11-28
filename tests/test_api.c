@@ -3112,9 +3112,46 @@ static void test_audit2_fixes(void) {
     }
 
 
+    /* 8. "scroll": N scrolls N passes, then rests left-aligned as static text */
+    {
+        const char *bad[] = {"1.5", "-1", "1001", "\"yes\""};
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            char body[160];
+            snprintf(body, sizeof(body), "[{\"op\":\"text\",\"text\":\"AB\",\"scroll\":%s}]", bad[i]);
+            HttpResp r = do_request(port, "POST", "/draw", "application/json", body, strlen(body));
+            assert(r.status == 400);
+            free(r.body);
+        }
+
+        static uint8_t moving[MARKEE_FRAME_BYTES], done[MARKEE_FRAME_BYTES], later[MARKEE_FRAME_BYTES],
+            still[MARKEE_FRAME_BYTES];
+        /* 6x8 "AB" is 12 px wide: one pass = 72 + 12 = 84 px = 0.84 s at 100 px/s */
+        const char *once = "[{\"op\":\"clear\"},{\"op\":\"text\",\"x\":0,\"y\":4,\"text\":\"AB\","
+                           "\"scroll\":1,\"speed\":100}]";
+        HttpResp r = do_request(port, "POST", "/draw", "application/json", once, strlen(once));
+        assert(r.status == 200);
+        free(r.body);
+        display_tick(&disp, 100.0);
+        display_tick(&disp, 100.5);
+        assert(display_get_raw_rgb(&disp, moving, sizeof(moving)));
+        display_tick(&disp, 100.9);
+        assert(display_get_raw_rgb(&disp, done, sizeof(done)));
+        display_tick(&disp, 130.0);
+        assert(display_get_raw_rgb(&disp, later, sizeof(later)));
+
+        const char *fixed = "[{\"op\":\"clear\"},{\"op\":\"text\",\"x\":0,\"y\":4,\"text\":\"AB\"}]";
+        r = do_request(port, "POST", "/draw", "application/json", fixed, strlen(fixed));
+        assert(r.status == 200);
+        free(r.body);
+        assert(display_get_raw_rgb(&disp, still, sizeof(still)));
+        assert(memcmp(moving, still, sizeof(still)) != 0);
+        assert(memcmp(done, still, sizeof(still)) == 0);
+        assert(memcmp(later, still, sizeof(still)) == 0);
+    }
+
     server_stop(srv);
     display_destroy(&disp);
-    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive, int range, scroll speed, long text, 1 MiB cap)\n");
+    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive, int range, scroll speed, long text, 1 MiB cap, scroll passes)\n");
 }
 
 int main(void) {

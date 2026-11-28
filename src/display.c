@@ -1505,9 +1505,20 @@ static void tick_animations(MarkeeDisplay *disp, double time_sec) {
             /* 64-bit math and an offset reduced mod span: user-supplied x/clip near INT_MAX
              * or weeks of scrolling cannot overflow. */
             int64_t span = (int64_t)region_w + text_w;
-            int64_t offset = (int64_t)fmod(floor(elapsed * disp->scroll.speed), (double)span);
+            double travelled = floor(elapsed * disp->scroll.speed);
+            int64_t offset = (int64_t)fmod(travelled, (double)span);
             int64_t rel_start = (int64_t)disp->scroll.start_x - region_x;
             int64_t pos = ((rel_start - offset + text_w) % span + span) % span - text_w;
+            bool finished = false;
+            if (disp->scroll.loops > 0) {
+                /* Rest (pos 0, left edge of the region) is first reached after travelling
+                 * rel_start mod span; each further pass adds one span. */
+                int64_t to_rest = (rel_start % span + span) % span;
+                if (travelled >= (double)(to_rest + (int64_t)disp->scroll.loops * span)) {
+                    pos = 0;
+                    finished = true;
+                }
+            }
             int64_t draw_x64 = (int64_t)region_x + pos;
             int draw_x = draw_x64 > INT_MAX ? INT_MAX
                        : draw_x64 < INT_MIN ? INT_MIN : (int)draw_x64; /* clamped values are off-screen */
@@ -1517,6 +1528,7 @@ static void tick_animations(MarkeeDisplay *disp, double time_sec) {
                                          draw_x, disp->scroll.y,
                                          disp->scroll.text, disp->scroll.font, col,
                                          region_x, region_y, region_w, region_h);
+            if (finished) disp->scroll.active = false; /* the static text stays in pixels */
         }
     }
 
