@@ -1877,7 +1877,6 @@ bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_
         }
         disp->demo_active = false;
         disp->frames_received++;
-        disp->frame_seq++;
         display_push_event_unlocked(disp, MARKEE_EVT_FRAME, -1, -1,
                                     ttl_sec > 0.0 ? "notify" : "draw");
         pthread_mutex_unlock(&disp->lock);

@@ -418,7 +418,6 @@ static void display_notify_restore_unlocked(MarkeeDisplay *disp) {
     disp->notify.active = false;
     disp->notify.has_start_time = false;
     disp->notify.duration_sec = 0.0;
-    disp->frame_seq++;
 }
 
 bool display_notify_dismiss(MarkeeDisplay *disp) {
@@ -772,7 +771,6 @@ void display_clear(MarkeeDisplay *disp, bool stop_demo) {
         disp->frames_received++;
         display_push_event_unlocked(disp, MARKEE_EVT_FRAME, -1, -1, "clear");
     }
-    disp->frame_seq++;
     pthread_mutex_unlock(&disp->lock);
 }
 
@@ -790,7 +788,6 @@ void display_fill(MarkeeDisplay *disp, uint8_t r, uint8_t g, uint8_t b, bool sto
         disp->frames_received++;
         display_push_event_unlocked(disp, MARKEE_EVT_FRAME, -1, -1, "fill");
     }
-    disp->frame_seq++;
     pthread_mutex_unlock(&disp->lock);
 }
 
@@ -811,7 +808,6 @@ MarkeeResult display_set_pixel(MarkeeDisplay *disp, int x, int y,
         disp->frames_received++;
         display_push_event_unlocked(disp, MARKEE_EVT_FRAME, x, y, "pixel");
     }
-    disp->frame_seq++;
     pthread_mutex_unlock(&disp->lock);
     return MARKEE_OK;
 }
@@ -857,7 +853,6 @@ MarkeeResult display_set_raw_rgb(MarkeeDisplay *disp, const uint8_t *rgb, size_t
         disp->frames_received++;
         display_push_event_unlocked(disp, MARKEE_EVT_FRAME, -1, -1, "frame");
     }
-    disp->frame_seq++;
     pthread_mutex_unlock(&disp->lock);
     return MARKEE_OK;
 }
@@ -965,7 +960,6 @@ void display_set_monochrome(MarkeeDisplay *disp, bool enabled,
         disp->mono_g = g;
         disp->mono_b = b;
     }
-    disp->frame_seq++;
     pthread_mutex_unlock(&disp->lock);
 }
 
@@ -1210,7 +1204,6 @@ MarkeeResult display_load_gif_ex(MarkeeDisplay *disp, const uint8_t *gif_data, s
 
     disp->demo_active = false;
     disp->frames_received++;
-    disp->frame_seq++;
     display_push_event_unlocked(disp, MARKEE_EVT_FRAME, -1, -1, "animate");
     pthread_mutex_unlock(&disp->lock);
 
@@ -1519,8 +1512,6 @@ static void tick_animations(MarkeeDisplay *disp, double time_sec) {
                                          disp->scroll.text, disp->scroll.font, col,
                                          region_x, region_y, region_w, region_h);
         }
-
-        disp->frame_seq++;
     }
 
     pthread_mutex_unlock(&disp->lock);
@@ -1625,7 +1616,6 @@ void display_tick(MarkeeDisplay *disp, double time_sec) {
     pthread_mutex_lock(&disp->lock);
     if (disp->demo_active) {
         memcpy(disp->pixels, buf, disp->frame_bytes);
-        disp->frame_seq++;
     }
     pthread_mutex_unlock(&disp->lock);
     record_maybe_capture(disp, time_sec);

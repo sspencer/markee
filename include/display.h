@@ -181,7 +181,6 @@ typedef struct {
     uint8_t mono_b;
     bool demo_active;                   /* Startup animation enabled until API write */
     uint64_t frames_received;
-    uint64_t frame_seq;
     MarkeeScrollState scroll;
     MarkeeGifAnimState gif;
     MarkeeWidgetState widget;
