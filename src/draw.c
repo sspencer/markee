@@ -1086,14 +1086,15 @@ static bool exec_op_text(DrawStage *st, const JsonValue *obj, char *err_buf, siz
     if (jscroll && jscroll->type == JSON_BOOL) {
         scroll = jscroll->u.bval;
     } else if (jscroll && jscroll->type != JSON_NULL) {
-        if (jscroll->type != JSON_NUMBER || !json_as_int(jscroll, &scroll_loops) ||
-            (double)scroll_loops != jscroll->u.nval || scroll_loops < 0 ||
-            scroll_loops > MARKEE_SCROLL_MAX_LOOPS) {
+        double n = jscroll->type == JSON_NUMBER ? jscroll->u.nval : -1.0;
+        /* in range (NaN fails) and whole: no fractional part above floor(n) */
+        if (!(n >= 0.0 && n <= MARKEE_SCROLL_MAX_LOOPS) || n > floor(n)) {
             snprintf(err_buf, err_size,
                      "'text' op 'scroll' must be true, false, or a whole number of passes 0..%d",
                      MARKEE_SCROLL_MAX_LOOPS);
             return false;
         }
+        scroll_loops = (int)n;
         scroll = scroll_loops > 0;
     }
 
