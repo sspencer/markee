@@ -14,7 +14,7 @@ Generated from `/ponytail-audit` on `markee`. Items are worked top-to-bottom and
 - [x] **8. Saving window position can wipe `config.ini` on error** (`src/ini.c:L389-460`) — Abort if reading an existing config fails, and write atomically via temp file + `rename()`.
 - [x] **9. Dragging a borderless window fires fake click events** (`src/renderer.c:L396-475`) — Compare screen-space coordinates in `renderer_poll_click()` so dragging never emits a click/bezel event.
 - [x] **10. Active transitions bleed into later clears and frame writes** (`src/display.c:L757-867, L1202-1236`) — Cancel active transition state on direct writes, GIF loads, demo toggles, and notification restores.
-- [ ] **11. Standalone macOS app bundle crashes on launch on Apple Silicon** (`packaging/build-macos-app.sh:L45-55`) — Ad-hoc re-sign the bundled dylib and executable with `codesign --force --sign -` after `install_name_tool`.
+- [x] **11. Standalone macOS app bundle crashes on launch on Apple Silicon** (`packaging/build-macos-app.sh:L45-55`) — Ad-hoc re-sign the bundled dylib and executable with `codesign --force --sign -` after `install_name_tool`.
 
 ## Should fix
 

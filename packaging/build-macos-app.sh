@@ -50,6 +50,10 @@ if [[ "${STANDALONE}" == "true" ]]; then
     chmod 0644 "${OUT_APP}/Contents/Frameworks/${DYLIB_BASE}"
     install_name_tool -id "@executable_path/../Frameworks/${DYLIB_BASE}" "${OUT_APP}/Contents/Frameworks/${DYLIB_BASE}"
     install_name_tool -change "${RAYLIB_DYLIB}" "@executable_path/../Frameworks/${DYLIB_BASE}" "${OUT_APP}/Contents/MacOS/markee"
+    if command -v codesign >/dev/null 2>&1; then
+      codesign --force --sign - "${OUT_APP}/Contents/Frameworks/${DYLIB_BASE}"
+      codesign --force --sign - "${OUT_APP}/Contents/MacOS/markee"
+    fi
     echo "Bundled ${DYLIB_BASE} into ${OUT_APP}/Contents/Frameworks/"
   fi
 fi
