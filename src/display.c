@@ -23,23 +23,35 @@ static float srgb_u8_to_linear(uint8_t c) {
     return powf((s + 0.055f) / 1.055f, 2.4f);
 }
 
-static uint8_t linear_to_srgb_u8(float lin) {
-    if (lin <= 0.0f) return 0;
-    if (lin >= 1.0f) return 255;
-    float s = (lin <= 0.0031308f) ? (12.92f * lin) : (1.055f * powf(lin, 1.0f / 2.4f) - 0.055f);
-    int v = (int)lroundf(s * 255.0f);
-    if (v < 0) return 0;
-    if (v > 255) return 255;
-    return (uint8_t)v;
-}
+#define MARKEE_LIN_TO_SRGB_LUT_SIZE 4096
 
 static float g_srgb_lut[256];
+static uint8_t g_lin_to_srgb_lut[MARKEE_LIN_TO_SRGB_LUT_SIZE + 1];
 static pthread_once_t g_lut_once = PTHREAD_ONCE_INIT;
 
 static void init_srgb_lut(void) {
     for (int i = 0; i < 256; i++) {
         g_srgb_lut[i] = srgb_u8_to_linear((uint8_t)i);
     }
+    for (int i = 0; i <= MARKEE_LIN_TO_SRGB_LUT_SIZE; i++) {
+        float lin = (float)i / (float)MARKEE_LIN_TO_SRGB_LUT_SIZE;
+        float s = (lin <= 0.0031308f) ? (12.92f * lin) : (1.055f * powf(lin, 1.0f / 2.4f) - 0.055f);
+        int v = (int)lroundf(s * 255.0f);
+        if (v < 0) v = 0;
+        if (v > 255) v = 255;
+        g_lin_to_srgb_lut[i] = (uint8_t)v;
+    }
+}
+
+static uint8_t linear_to_srgb_u8(float lin) {
+    if (lin <= 0.0f) return 0;
+    if (lin >= 1.0f) return 255;
+    if (lin <= 0.0031308f) {
+        return (uint8_t)lroundf(12.92f * lin * 255.0f);
+    }
+    int idx = (int)(lin * (float)MARKEE_LIN_TO_SRGB_LUT_SIZE + 0.5f);
+    if (idx > MARKEE_LIN_TO_SRGB_LUT_SIZE) idx = MARKEE_LIN_TO_SRGB_LUT_SIZE;
+    return g_lin_to_srgb_lut[idx];
 }
 
 /* Transform a single 24-bit RGB pixel into a monochrome shade of (tr, tg, tb)
