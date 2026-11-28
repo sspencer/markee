@@ -1915,7 +1915,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                        : display_get_events_since(disp, since_id, evs, MARKEE_EVENT_RING_CAP);
         uint64_t last_id = display_get_last_event_id(disp);
 
-        size_t cap = 128 + n * 160;
+        size_t cap = 128 + n * 256;
         char *buf = malloc(cap);
         if (!buf) {
             send_json(fd, 500, "Internal Server Error", "{\"error\":\"out of memory\"}", ka);
@@ -1926,10 +1926,14 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         for (size_t i = 0; i < n; i++) {
             char ev_json[256];
             int elen = format_event_json(&evs[i], ev_json, sizeof(ev_json));
-            if (elen > 0 && off + (size_t)elen + 8 < cap) {
-                if (i > 0) buf[off++] = ',';
-                memcpy(buf + off, ev_json, (size_t)elen);
-                off += (size_t)elen;
+            if (elen > 0) {
+                size_t ulen = (size_t)elen;
+                if (ulen >= sizeof(ev_json)) ulen = sizeof(ev_json) - 1;
+                if (off + ulen + 8 < cap) {
+                    if (i > 0) buf[off++] = ',';
+                    memcpy(buf + off, ev_json, ulen);
+                    off += ulen;
+                }
             }
         }
         if (off + 3 < cap) {
