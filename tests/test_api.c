@@ -3064,11 +3064,46 @@ static void test_audit2_fixes(void) {
         free(r.body);
     }
 
+    /* 6. Over-long scroll / notify text is an error, not silently truncated */
+    {
+        char body[1200];
+        char text[600];
+        memset(text, 'A', 512);
+        text[512] = '\0';
+        snprintf(body, sizeof(body), "[{\"op\":\"text\",\"text\":\"%s\",\"scroll\":true}]", text);
+        HttpResp r = do_request(port, "POST", "/draw", "application/json", body, strlen(body));
+        assert(r.status == 400);
+        free(r.body);
+        text[511] = '\0'; /* the longest allowed */
+        snprintf(body, sizeof(body), "[{\"op\":\"text\",\"text\":\"%s\",\"scroll\":true}]", text);
+        r = do_request(port, "POST", "/draw", "application/json", body, strlen(body));
+        assert(r.status == 200);
+        free(r.body);
+
+        text[256] = '\0';
+        snprintf(body, sizeof(body), "{\"text\":\"%s\"}", text);
+        r = do_request(port, "POST", "/notify", "application/json", body, strlen(body));
+        assert(r.status == 400);
+        free(r.body);
+        r = do_request(port, "POST", "/notify", "text/plain", text, strlen(text));
+        assert(r.status == 400);
+        free(r.body);
+        /* 255 control chars: worst-case escaping still fits the internal batch */
+        char ctl[256];
+        memset(ctl, '\x01', 255);
+        ctl[255] = '\0';
+        r = do_request(port, "POST", "/notify", "text/plain", ctl, strlen(ctl));
+        assert(r.status == 200);
+        free(r.body);
+        r = do_request(port, "DELETE", "/notify", NULL, NULL, 0);
+        free(r.body);
+    }
+
     /* AUDIT2_NEXT */
 
     server_stop(srv);
     display_destroy(&disp);
-    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive, int range, scroll speed)\n");
+    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive, int range, scroll speed, long text)\n");
 }
 
 int main(void) {

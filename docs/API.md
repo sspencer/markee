@@ -289,7 +289,7 @@ curl -X POST http://127.0.0.1:8080/draw -H "Content-Type: application/json" -d '
 Displays a temporary notification for `ttl` seconds (default `5`), then automatically restores whatever was previously on screen (static pixels, demo mode, scrolling text, or animated GIFs).
 
 Accepts either:
-- A JSON object (`text`, `color`, `bg`, `border`, `font`, `ttl`, `scroll`, `speed`, `sound`, `volume`),
+- A JSON object (`text`, `color`, `bg`, `border`, `font`, `ttl`, `scroll`, `speed`, `sound`, `volume`); `text` is at most 255 bytes (longer returns `400`),
 - A plain-text body or query parameters (`?text=...&color=...&ttl=...&sound=chime`), or
 - A `/draw` JSON array (`POST /notify?ttl=5 -d '[...]'`).
 
@@ -421,7 +421,7 @@ Draws single-line bitmap text without wrapping (overflowing glyphs are clipped).
 | `align` | `"left"` | Horizontal alignment: `"left"`, `"center"`, or `"right"` (aligns within `clip`, `[x, x+w)`, full screen if `x` omitted, or anchored at `x`) |
 | `font` | `"6x8"` | Font name (see [Fonts](#fonts)) |
 | `color` | `white` | Text color |
-| `scroll` | `false` | `true` enables horizontal marquee scrolling (see [Scrolling text](#scrolling-text)) |
+| `scroll` | `false` | `true` enables horizontal marquee scrolling (see [Scrolling text](#scrolling-text)); scrolling text is limited to 511 bytes (longer returns `400`) |
 | `speed` | `24` | Scroll speed in pixels/second, `> 0` and `≤ 1000` (other values return `400`) |
 | `clip` | full screen | Optional `[x, y, w, h]` clip rectangle (`w > 0, h > 0`). Confines both static and scrolling text inside the box so tickers stay clear of side icons/GIFs |
 

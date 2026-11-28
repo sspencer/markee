@@ -1126,6 +1126,12 @@ static bool exec_op_text(DrawStage *st, const JsonValue *obj, char *err_buf, siz
     if (!extract_stroke_and_fill(obj, &hs, &sc, &hf, &fc, err_buf, err_size)) return false;
     MarkeeColor c = hs ? sc : (hf ? fc : (MarkeeColor){255, 255, 255});
 
+    if (scroll && strlen(text) >= sizeof(st->scroll_state->text)) {
+        snprintf(err_buf, err_size, "'text' op with 'scroll' allows at most %zu bytes of text",
+                 sizeof(st->scroll_state->text) - 1);
+        return false;
+    }
+
     if (scroll) {
         /* Snapshot current staged framebuffer so prior shapes stay underneath scrolling text */
         if (st->scroll_state->bg_pixels) {

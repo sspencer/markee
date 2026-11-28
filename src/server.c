@@ -1305,6 +1305,11 @@ static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest 
         if (bj && bj->type == JSON_OBJECT) {
             const char *s;
             if (!text[0] && (s = json_as_string(json_obj_get(bj, "text"))) != NULL) {
+                if (strlen(s) >= sizeof(text)) {
+                    json_free(bj);
+                    send_json(fd, 400, "Bad Request", "{\"error\":\"text must be at most 255 bytes\"}", ka);
+                    return true;
+                }
                 snprintf(text, sizeof(text), "%s", s);
             }
             if ((s = json_as_string(json_obj_get(bj, "color"))) != NULL) {
@@ -1356,7 +1361,11 @@ static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest 
             while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
             size_t len = strlen(s);
             while (len > 0 && (s[len - 1] == '\r' || s[len - 1] == '\n')) len--;
-            if (len >= sizeof(text)) len = sizeof(text) - 1;
+            if (len >= sizeof(text)) {
+                json_free(bj);
+                send_json(fd, 400, "Bad Request", "{\"error\":\"text must be at most 255 bytes\"}", ka);
+                return true;
+            }
             memcpy(text, s, len);
             text[len] = '\0';
         }
@@ -1377,14 +1386,14 @@ static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest 
         int ty = (disp->height - glyph_h) / 2;
         if (ty < 0) ty = 0;
 
-        char esc_text[512], esc_color[128], esc_bg[128], esc_border[128], esc_font[64];
+        char esc_text[sizeof(text) * 6], esc_color[128], esc_bg[128], esc_border[128], esc_font[64];
         json_escape(text, esc_text, sizeof(esc_text));
         json_escape(color, esc_color, sizeof(esc_color));
         json_escape(bg, esc_bg, sizeof(esc_bg));
         json_escape(border, esc_border, sizeof(esc_border));
         json_escape(font, esc_font, sizeof(esc_font));
 
-        char batch[1400];
+        char batch[2400];
         if (border[0]) {
             snprintf(batch, sizeof(batch),
                      "[{\"op\":\"clear\",\"color\":\"%s\"},"
