@@ -3022,11 +3022,23 @@ static void test_audit2_fixes(void) {
         close(fd);
     }
 
+    /* 4. Integer query parameters outside int range are rejected, not wrapped */
+    {
+        const char *bad[] = {"/pixel?x=4294967296&y=0", "/pixel?x=0&y=-4294967296",
+                             "/pixel?x=99999999999999999999&y=0"};
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            HttpResp r = do_request(port, "GET", bad[i], NULL, NULL, 0);
+            assert(r.status == 400);
+            assert(strstr((const char *)r.body, "integer") != NULL);
+            free(r.body);
+        }
+    }
+
     /* AUDIT2_NEXT */
 
     server_stop(srv);
     display_destroy(&disp);
-    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive)\n");
+    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive, int range)\n");
 }
 
 int main(void) {

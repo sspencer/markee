@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <netdb.h>
 #include <netinet/tcp.h>
@@ -198,8 +199,9 @@ static bool query_get(const char *query, const char *key, char *out, size_t out_
 static bool parse_int_param(const char *s, int *out) {
     if (!s || !*s || !out) return false;
     char *end = NULL;
+    errno = 0;
     long v = strtol(s, &end, 10);
-    if (end == s || *end != '\0') return false;
+    if (end == s || *end != '\0' || errno == ERANGE || v < INT_MIN || v > INT_MAX) return false;
     *out = (int)v;
     return true;
 }
