@@ -9,6 +9,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "config.h"
 
@@ -391,24 +392,60 @@ bool markee_config_save_position(const char *path, int pos_x, int pos_y) {
     mkdir_p_parent(path);
 
     char *existing = NULL;
+    bool had_mode = false;
+    mode_t orig_mode = 0600;
     FILE *in = fopen(path, "rb");
     if (in) {
-        if (fseek(in, 0, SEEK_END) == 0) {
-            long sz = ftell(in);
-            if (sz >= 0 && sz <= 256 * 1024) {
-                rewind(in);
-                existing = malloc((size_t)sz + 1);
-                if (existing) {
-                    size_t got = fread(existing, 1, (size_t)sz, in);
-                    existing[got] = '\0';
-                }
-            }
+        struct stat st;
+        if (fstat(fileno(in), &st) == 0) {
+            had_mode = true;
+            orig_mode = st.st_mode & 0777;
         }
+        if (fseek(in, 0, SEEK_END) != 0) {
+            fclose(in);
+            return false;
+        }
+        long sz = ftell(in);
+        if (sz < 0 || sz > 256 * 1024) {
+            fclose(in);
+            return false;
+        }
+        rewind(in);
+        existing = malloc((size_t)sz + 1);
+        if (!existing) {
+            fclose(in);
+            return false;
+        }
+        size_t got = fread(existing, 1, (size_t)sz, in);
+        bool read_err = ferror(in) != 0 || got != (size_t)sz;
         fclose(in);
+        if (read_err) {
+            free(existing);
+            return false;
+        }
+        existing[got] = '\0';
+    } else if (errno != ENOENT) {
+        return false;
     }
 
-    FILE *out = fopen(path, "wb");
+    char tmp_path[1100];
+    int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.XXXXXX", path);
+    if (tn <= 0 || (size_t)tn >= sizeof(tmp_path)) {
+        free(existing);
+        return false;
+    }
+    int tfd = mkstemp(tmp_path);
+    if (tfd < 0) {
+        free(existing);
+        return false;
+    }
+    if (had_mode) {
+        (void)fchmod(tfd, orig_mode);
+    }
+    FILE *out = fdopen(tfd, "wb");
     if (!out) {
+        close(tfd);
+        unlink(tmp_path);
         free(existing);
         return false;
     }
@@ -456,6 +493,11 @@ bool markee_config_save_position(const char *path, int pos_x, int pos_y) {
         fprintf(out, "position = %d,%d\n", pos_x, pos_y);
     }
 
-    fclose(out);
+    bool write_ok = (ferror(out) == 0);
+    if (fclose(out) != 0) write_ok = false;
+    if (!write_ok || rename(tmp_path, path) != 0) {
+        unlink(tmp_path);
+        return false;
+    }
     return true;
 }
