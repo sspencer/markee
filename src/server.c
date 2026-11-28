@@ -34,12 +34,16 @@ struct MarkeeServer {
     char auth_token[256];
     atomic_bool running;
     atomic_int active_clients;
+    pthread_mutex_t clients_lock;
+    pthread_cond_t clients_cond;
+    int client_fds[MARKEE_MAX_CLIENTS];
     pthread_t accept_thread;
 };
 
 typedef struct {
     MarkeeServer *srv;
     int client_fd;
+    int slot;
 } ClientCtx;
 
 typedef struct {
@@ -2042,6 +2046,7 @@ static void *client_thread_main(void *arg) {
     ClientCtx *ctx = (ClientCtx *)arg;
     MarkeeServer *srv = ctx->srv;
     int fd = ctx->client_fd;
+    int slot = ctx->slot;
     free(ctx);
 
     struct timeval tv = {.tv_sec = 5, .tv_usec = 0};
@@ -2090,8 +2095,16 @@ static void *client_thread_main(void *arg) {
         }
     }
 
+    pthread_mutex_lock(&srv->clients_lock);
+    if (slot >= 0 && slot < MARKEE_MAX_CLIENTS && srv->client_fds[slot] == fd) {
+        srv->client_fds[slot] = -1;
+    }
     close(fd);
-    atomic_fetch_sub(&srv->active_clients, 1);
+    int rem = atomic_fetch_sub(&srv->active_clients, 1) - 1;
+    if (rem == 0) {
+        pthread_cond_broadcast(&srv->clients_cond);
+    }
+    pthread_mutex_unlock(&srv->clients_lock);
     return NULL;
 }
 
@@ -2109,7 +2122,19 @@ static void *accept_thread_main(void *arg) {
             int cfd = accept(srv->listen_fd, (struct sockaddr *)&caddr, &clen);
             if (cfd < 0) continue;
 
-            if (atomic_load(&srv->active_clients) >= MARKEE_MAX_CLIENTS) {
+            int slot = -1;
+            pthread_mutex_lock(&srv->clients_lock);
+            for (int i = 0; i < MARKEE_MAX_CLIENTS; i++) {
+                if (srv->client_fds[i] < 0) {
+                    srv->client_fds[i] = cfd;
+                    slot = i;
+                    atomic_fetch_add(&srv->active_clients, 1);
+                    break;
+                }
+            }
+            pthread_mutex_unlock(&srv->clients_lock);
+
+            if (slot < 0) {
                 send_json(cfd, 503, "Service Unavailable",
                           "{\"error\":\"too many concurrent clients\"}", false);
                 close(cfd);
@@ -2118,21 +2143,32 @@ static void *accept_thread_main(void *arg) {
 
             ClientCtx *ctx = malloc(sizeof(*ctx));
             if (!ctx) {
+                pthread_mutex_lock(&srv->clients_lock);
+                srv->client_fds[slot] = -1;
                 close(cfd);
+                if (atomic_fetch_sub(&srv->active_clients, 1) - 1 == 0) {
+                    pthread_cond_broadcast(&srv->clients_cond);
+                }
+                pthread_mutex_unlock(&srv->clients_lock);
                 continue;
             }
             ctx->srv = srv;
             ctx->client_fd = cfd;
+            ctx->slot = slot;
 
-            atomic_fetch_add(&srv->active_clients, 1);
             pthread_t tid;
             pthread_attr_t attr;
             pthread_attr_init(&attr);
             pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
             if (pthread_create(&tid, &attr, client_thread_main, ctx) != 0) {
-                atomic_fetch_sub(&srv->active_clients, 1);
                 free(ctx);
+                pthread_mutex_lock(&srv->clients_lock);
+                srv->client_fds[slot] = -1;
                 close(cfd);
+                if (atomic_fetch_sub(&srv->active_clients, 1) - 1 == 0) {
+                    pthread_cond_broadcast(&srv->clients_cond);
+                }
+                pthread_mutex_unlock(&srv->clients_lock);
             }
             pthread_attr_destroy(&attr);
         }
@@ -2208,9 +2244,25 @@ MarkeeServer *server_start_ex(MarkeeDisplay *disp, MarkeeAudio *audio,
     snprintf(srv->host, sizeof(srv->host), "%s", host);
     atomic_store(&srv->running, true);
     atomic_store(&srv->active_clients, 0);
+    for (int i = 0; i < MARKEE_MAX_CLIENTS; i++) {
+        srv->client_fds[i] = -1;
+    }
+    if (pthread_mutex_init(&srv->clients_lock, NULL) != 0) {
+        close(fd);
+        free(srv);
+        return NULL;
+    }
+    if (pthread_cond_init(&srv->clients_cond, NULL) != 0) {
+        pthread_mutex_destroy(&srv->clients_lock);
+        close(fd);
+        free(srv);
+        return NULL;
+    }
 
     if (pthread_create(&srv->accept_thread, NULL, accept_thread_main, srv) != 0) {
         perror("pthread_create");
+        pthread_cond_destroy(&srv->clients_cond);
+        pthread_mutex_destroy(&srv->clients_lock);
         close(fd);
         free(srv);
         return NULL;
@@ -2248,6 +2300,20 @@ void server_stop(MarkeeServer *srv) {
         srv->listen_fd = -1;
     }
     pthread_join(srv->accept_thread, NULL);
+
+    pthread_mutex_lock(&srv->clients_lock);
+    for (int i = 0; i < MARKEE_MAX_CLIENTS; i++) {
+        if (srv->client_fds[i] >= 0) {
+            shutdown(srv->client_fds[i], SHUT_RDWR);
+        }
+    }
+    while (atomic_load(&srv->active_clients) > 0) {
+        pthread_cond_wait(&srv->clients_cond, &srv->clients_lock);
+    }
+    pthread_mutex_unlock(&srv->clients_lock);
+
+    pthread_cond_destroy(&srv->clients_cond);
+    pthread_mutex_destroy(&srv->clients_lock);
     free(srv);
 }
 
