@@ -3,6 +3,7 @@
 #include "display.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1496,15 +1497,20 @@ static void tick_animations(MarkeeDisplay *disp, double time_sec) {
             double elapsed = time_sec - disp->scroll.start_time;
             if (elapsed < 0.0) elapsed = 0.0;
 
-            int offset = (int)floor(elapsed * disp->scroll.speed);
             int text_w = disp->scroll.text_w > 0 ? disp->scroll.text_w : 1;
             int region_x = disp->scroll.has_clip ? disp->scroll.clip_x : 0;
             int region_y = disp->scroll.has_clip ? disp->scroll.clip_y : 0;
             int region_w = disp->scroll.has_clip ? disp->scroll.clip_w : disp->width;
             int region_h = disp->scroll.has_clip ? disp->scroll.clip_h : disp->height;
-            int span = region_w + text_w;
-            int rel_start = disp->scroll.start_x - region_x;
-            int draw_x = region_x + (((rel_start - offset + text_w) % span + span) % span - text_w);
+            /* 64-bit math and an offset reduced mod span: user-supplied x/clip near INT_MAX
+             * or weeks of scrolling cannot overflow. */
+            int64_t span = (int64_t)region_w + text_w;
+            int64_t offset = (int64_t)fmod(floor(elapsed * disp->scroll.speed), (double)span);
+            int64_t rel_start = (int64_t)disp->scroll.start_x - region_x;
+            int64_t pos = ((rel_start - offset + text_w) % span + span) % span - text_w;
+            int64_t draw_x64 = (int64_t)region_x + pos;
+            int draw_x = draw_x64 > INT_MAX ? INT_MAX
+                       : draw_x64 < INT_MIN ? INT_MIN : (int)draw_x64; /* clamped values are off-screen */
 
             MarkeeColor col = {disp->scroll.r, disp->scroll.g, disp->scroll.b};
             draw_render_text_buf_clipped(disp->pixels, disp->width, disp->height,

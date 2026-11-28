@@ -1085,9 +1085,10 @@ static bool exec_op_text(DrawStage *st, const JsonValue *obj, char *err_buf, siz
 
     double speed = 24.0;
     const JsonValue *jspeed = json_obj_get(obj, "speed");
-    if (jspeed) {
-        json_as_double(jspeed, &speed);
-        if (speed <= 0.0) speed = 24.0;
+    if (jspeed && (!json_as_double(jspeed, &speed) || !(speed > 0.0 && speed <= MARKEE_SCROLL_MAX_SPEED))) {
+        snprintf(err_buf, err_size, "'text' op 'speed' must be a number in (0, %d] px/s",
+                 (int)MARKEE_SCROLL_MAX_SPEED);
+        return false;
     }
 
     bool has_clip = false;

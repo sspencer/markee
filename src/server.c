@@ -1335,9 +1335,10 @@ static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest 
                 has_scroll_opt = true;
             }
             const JsonValue *jsp = json_obj_get(bj, "speed");
-            if (jsp) {
-                double sp = 0.0;
-                if (json_as_double(jsp, &sp) && sp > 0.0) speed = sp;
+            if (jsp && !json_as_double(jsp, &speed)) {
+                json_free(bj);
+                send_json(fd, 400, "Bad Request", "{\"error\":\"speed must be a number\"}", ka);
+                return true;
             }
             const JsonValue *jsnd = json_obj_get(bj, "sound");
             if (jsnd && jsnd->type != JSON_NULL) {
@@ -1389,7 +1390,7 @@ static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest 
                      "[{\"op\":\"clear\",\"color\":\"%s\"},"
                      "{\"op\":\"rect\",\"x\":0,\"y\":0,\"w\":%d,\"h\":%d,\"color\":\"%s\"},"
                      "{\"op\":\"text\",\"x\":%d,\"y\":%d,\"text\":\"%s\",\"font\":\"%s\","
-                     "\"color\":\"%s\",\"scroll\":%s,\"speed\":%.1f}]",
+                     "\"color\":\"%s\",\"scroll\":%s,\"speed\":%.17g}]",
                      esc_bg, disp->width, disp->height, esc_border,
                      tx, ty, esc_text, esc_font, esc_color,
                      do_scroll ? "true" : "false", speed);
@@ -1397,7 +1398,7 @@ static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest 
             snprintf(batch, sizeof(batch),
                      "[{\"op\":\"clear\",\"color\":\"%s\"},"
                      "{\"op\":\"text\",\"x\":%d,\"y\":%d,\"text\":\"%s\",\"font\":\"%s\","
-                     "\"color\":\"%s\",\"scroll\":%s,\"speed\":%.1f}]",
+                     "\"color\":\"%s\",\"scroll\":%s,\"speed\":%.17g}]",
                      esc_bg, tx, ty, esc_text, esc_font, esc_color,
                      do_scroll ? "true" : "false", speed);
         }

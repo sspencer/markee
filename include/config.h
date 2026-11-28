@@ -36,6 +36,7 @@
 /* Embedded HTTP/TCP API server defaults */
 #define MARKEE_DEFAULT_HOST          "127.0.0.1"
 #define MARKEE_DEFAULT_PORT          8080
+#define MARKEE_SCROLL_MAX_SPEED      1000.0 /* px/s; far beyond readable on a 72 px display */
 #define MARKEE_MAX_BODY_BYTES        (4 * 1024 * 1024) /* 4 MiB max upload */
 #define MARKEE_MAX_HEADER_BYTES      16384
 #define MARKEE_MAX_CLIENTS           32

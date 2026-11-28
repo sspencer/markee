@@ -3034,11 +3034,41 @@ static void test_audit2_fixes(void) {
         }
     }
 
+    /* 5. Invalid scroll speeds are errors (not silently replaced); huge x still scrolls safely */
+    {
+        const char *bad[] = {
+            "[{\"op\":\"text\",\"text\":\"hi\",\"scroll\":true,\"speed\":1e12}]",
+            "[{\"op\":\"text\",\"text\":\"hi\",\"scroll\":true,\"speed\":0}]",
+            "[{\"op\":\"text\",\"text\":\"hi\",\"scroll\":true,\"speed\":-5}]",
+            "[{\"op\":\"text\",\"text\":\"hi\",\"scroll\":true,\"speed\":\"fast\"}]",
+        };
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            HttpResp r = do_request(port, "POST", "/draw", "application/json", bad[i], strlen(bad[i]));
+            assert(r.status == 400);
+            assert(strstr((const char *)r.body, "speed") != NULL);
+            free(r.body);
+        }
+        const char *nbad = "{\"text\":\"hi\",\"speed\":5000}";
+        HttpResp r = do_request(port, "POST", "/notify", "application/json", nbad, strlen(nbad));
+        assert(r.status == 400);
+        free(r.body);
+
+        const char *edge =
+            "[{\"op\":\"text\",\"x\":2147483647,\"text\":\"hi\",\"scroll\":true,\"speed\":1000,"
+            "\"clip\":[-2147483647,0,2147483647,16]}]";
+        r = do_request(port, "POST", "/draw", "application/json", edge, strlen(edge));
+        assert(r.status == 200);
+        free(r.body);
+        for (double t = 0.0; t < 3.0e6; t += 7.3e5) display_tick(&disp, t); /* weeks of scrolling */
+        r = do_request(port, "POST", "/fill?color=black", NULL, NULL, 0);
+        free(r.body);
+    }
+
     /* AUDIT2_NEXT */
 
     server_stop(srv);
     display_destroy(&disp);
-    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive, int range)\n");
+    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive, int range, scroll speed)\n");
 }
 
 int main(void) {
