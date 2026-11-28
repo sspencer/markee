@@ -1,0 +1,254 @@
+# Examples
+
+Every script in [`examples/`](../examples) is plain Python 3 with no dependencies outside the standard library. Start markee first (`./markee`), then run any of them from the repository root.
+
+All scripts except `demo.py` find markee through `--url` (or the `MARKEE_URL` environment variable, or `MARKEE_HOST` + `MARKEE_PORT`; the default is `http://127.0.0.1:8080`) and take `--token` (or `MARKEE_TOKEN`) when markee runs with `--token`. They read the display size from `GET /info`, so they adapt to any `--resolution`; the layouts are designed for 72×16. Run any script with `--help` for every option.
+
+The screenshots are 72×16 frames read back from markee with `GET /frame?format=raw`.
+
+| | |
+|---|---|
+| **Status and alerts** | [claude_hook](#claude_hookpy) · [run](#runpy) · [git_watch](#git_watchpy) · [pr_watch](#pr_watchpy) · [uptime](#uptimepy) · [log_watch](#log_watchpy) · [mcp_server](#mcp_serverpy) |
+| **Everyday info** | [weather](#weatherpy) · [sky](#skypy) · [next_meeting](#next_meetingpy) · [pomodoro](#pomodoropy) · [now_playing](#now_playingpy) · [sysmon](#sysmonpy) · [carousel](#carouselpy) |
+| **Graphics and play** | [demo](#demopy) · [life](#lifepy) · [shapes](#shapespy) · [jump](#jumppy) · [ops.json](#opsjson) |
+
+---
+
+## Status and alerts
+
+### claude_hook.py
+
+![claude_hook.py: check mark, MYAPP, DONE 3S](examples/claude_hook.png)
+
+A [Claude Code hook](https://docs.claude.com/en/docs/claude-code/hooks) that shows what Claude is doing: **WORKING** (amber) after you send a prompt, **NEEDS YOU** (orange, with a chime) when Claude waits for permission or input, and **DONE** with the turn's duration (green, with a ding) when it finishes. The top line names the project folder. The hook never blocks Claude Code: it waits at most 2 seconds for markee and always exits 0.
+
+Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`), with the real path to the script:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
+    "Notification":     [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
+    "Stop":             [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}]
+  }
+}
+```
+
+Try it without Claude Code:
+
+```bash
+echo '{"hook_event_name":"Notification","cwd":"/src/myapp","session_id":"t"}' | python3 examples/claude_hook.py
+```
+
+Add `--mute` to the command for silent updates.
+
+### run.py
+
+![run.py: spinner, MAKE TEST, 0:02](examples/run.png)
+
+Wraps any command. While it runs, the display shows a spinner, the command and the elapsed time; when it ends, a green check with **OK** or a red cross with **FAIL**, the total time, and a chime or bell. Output still goes to your terminal and `run.py` exits with the command's exit code, so it drops into scripts and Makefiles. If markee isn't running, the command runs anyway.
+
+```bash
+python3 examples/run.py -- make test
+python3 examples/run.py --label DEPLOY -- ./deploy.sh production
+python3 examples/run.py --mute -- cargo build --release
+```
+
+### git_watch.py
+
+![git_watch.py: check mark, branch name, PASS 0.0S](examples/git_watch.png)
+
+Watches a local Git repository and reruns a test command when it changes (`--cmd`), or follows GitHub Actions runs (`--github owner/repo`), with pass/fail notifications and melodies.
+
+```bash
+python3 examples/git_watch.py --cmd "make test"
+python3 examples/git_watch.py --github owner/repo
+```
+
+### pr_watch.py
+
+![pr_watch.py: PR title, MERGED, all checks green](examples/pr_watch.png)
+
+Follows a GitHub pull request through the `gh` CLI: title (scrolled once), review state, a CI summary, and one strip segment per check (green pass, red fail, amber running). Plays a sound when CI finishes or the PR merges. Needs `gh auth login`.
+
+```bash
+python3 examples/pr_watch.py 42
+python3 examples/pr_watch.py 42 --repo owner/repo --interval 30
+```
+
+### uptime.py
+
+![uptime.py: check mark, 3/3 UP, AVG 47MS, three green segments](examples/uptime.png)
+
+Checks websites and services in parallel every 30 seconds. URLs are up when they answer with a status below 400; `host:port` targets are up when a TCP connection opens. The display shows how many are up, the names of the ones that are down (or the average response time), and one green or red strip segment per target. A target going down or coming back flashes a notification with a sound. Name targets with `NAME=target`.
+
+```bash
+python3 examples/uptime.py https://example.com https://github.com
+python3 examples/uptime.py SITE=https://example.com DB=db.internal:5432 SSH=10.0.0.5:22
+python3 examples/uptime.py --interval 60 --timeout 3 --once https://example.com   # exit 1 if anything is down
+```
+
+### log_watch.py
+
+![log_watch.py: bell, APP.LOG, match count and time of the last match](examples/log_watch.png)
+
+Follows a log file like `tail -F` (it survives rotation and truncation). When a new line matches, it flashes the line as a scrolling red notification and plays a bell (at most once per `--cooldown` seconds). Otherwise it shows the file name, the match count and the time of the last match. The default pattern matches error, fatal, exception and traceback in any case; `--match` takes Python regular expressions and can be repeated.
+
+```bash
+python3 examples/log_watch.py /var/log/system.log
+python3 examples/log_watch.py app.log --match "deploy (finished|failed)" --match " 5[0-9][0-9] "
+python3 examples/log_watch.py build.log --from-start --cooldown 30
+```
+
+### mcp_server.py
+
+![mcp_server.py: markee_say with a check icon and TESTS PASS](examples/mcp_server.png)
+
+A stdio [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI agents use the display through the tools `markee_say`, `markee_notify`, `markee_progress`, `markee_draw`, `markee_timer`, `markee_clock`, `markee_alert`, `markee_clear` and `markee_info`. Register it with your MCP client (see the [README](../README.md#python-applets--mcp-server)), or try it by hand:
+
+```bash
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"markee_say","arguments":{"text":"TESTS PASS","color":"green","icon":"check"}}}' \
+  | python3 examples/mcp_server.py
+```
+
+---
+
+## Everyday info
+
+### weather.py
+
+![weather.py: cloud, 10C, CLOUDY, 12-hour temperature line and rain bars](examples/weather.png)
+
+Current conditions from [Open-Meteo](https://open-meteo.com) (free, no API key): a weather picture (sun or moon by time of day), the temperature colored from blue to red, the condition, a line of the next 12 hours of temperature, and rain-chance bars beneath it. Give a place with `--city` or `--lat`/`--lon`; nothing is guessed from your IP address. Refreshes every 10 minutes and redraws only when something changes.
+
+```bash
+python3 examples/weather.py --city London
+python3 examples/weather.py --city "San Francisco" --units f
+python3 examples/weather.py --lat 48.86 --lon 2.35 --interval 900
+```
+
+### sky.py
+
+![sky.py: waning moon, sunrise and sunset times, day length, daylight bar](examples/sky.png)
+
+Today's sunrise and sunset (in your computer's time zone), the length of the day, a bar that fills as the day goes by, and the moon as it looks tonight (flipped for the southern hemisphere). Computed locally from your coordinates with the standard sunrise equation, so it needs no network beyond markee. Near the poles it shows MIDNIGHT SUN or POLAR NIGHT.
+
+```bash
+python3 examples/sky.py --lat 51.48 --lon 0.0       # Greenwich
+python3 examples/sky.py --lat -33.87 --lon 151.21   # Sydney
+```
+
+### next_meeting.py
+
+![next_meeting.py: clock icon, DESIGN REVIEW, 20:53 countdown](examples/next_meeting.png)
+
+Your next meeting from any iCalendar (`.ics`) file or URL. More than an hour out, it shows the start time (`AT 14:30` or `TUE 09:30`). Within the hour it becomes a live countdown, red in the last five minutes, with a bell two minutes before and a chime at the start. During a meeting it counts down to the end in green. Long titles scroll. Handles time zones, cancelled events, and daily and weekly repeats with exceptions; all-day events are skipped. The calendar is re-read every 5 minutes.
+
+```bash
+python3 examples/next_meeting.py --ics ~/calendar.ics
+python3 examples/next_meeting.py --ics "https://calendar.google.com/calendar/ical/.../basic.ics"
+```
+
+Where to find a calendar's URL: Google Calendar, Settings › your calendar › *Secret address in iCal format*; Outlook, Settings › Calendar › Shared calendars › *Publish a calendar*; Apple Calendar, File › Export.
+
+### pomodoro.py
+
+![pomodoro.py: flame icon, F1, 24:58 countdown with bar](examples/pomodoro.png)
+
+A focus timer: work and break countdowns with a progress bar, a color shift as time runs out, melodies at each change, and `Space`/bezel to skip ahead.
+
+```bash
+python3 examples/pomodoro.py --work 25 --short-break 5 --long-break 15 --cycles 4
+```
+
+### now_playing.py
+
+![now_playing.py: music icon, scrolling track title, accent strip](examples/now_playing.png)
+
+The current track from Spotify or Apple Music on macOS, or `playerctl` on Linux, with a scrolling title and a bottom light strip tinted to the album art. `--demo` plays a sample track.
+
+```bash
+python3 examples/now_playing.py
+python3 examples/now_playing.py --demo
+```
+
+### sysmon.py
+
+![sysmon.py: CPU 36 with sparkline, MEM 69 meter, NET](examples/sysmon.png)
+
+Live CPU sparkline, memory meter and network activity for macOS and Linux.
+
+```bash
+python3 examples/sysmon.py
+python3 examples/sysmon.py --interval 2
+```
+
+### carousel.py
+
+![carousel.py: clock card](examples/carousel.png)
+
+A rotating set of status cards (`clock`, `date`, `sys`, `git`, `weather`, or your own with `--card`) with transitions between them; `Space` or a bezel tap advances.
+
+```bash
+python3 examples/carousel.py --cards clock,date,sys,git
+```
+
+---
+
+## Graphics and play
+
+### demo.py
+
+![demo.py: full-screen color plasma](examples/demo.png)
+
+A tour of the low-level API: reads `/info`, round-trips a PNG, then streams a 60 FPS plasma as raw RGB24 frames. Unlike the others it takes `--host` and `--port`.
+
+```bash
+python3 examples/demo.py --seconds 8 --save readback.png
+```
+
+### life.py
+
+![life.py: Conway's Game of Life with fading trails](examples/life.png)
+
+Conway's Game of Life on a wrap-around grid, streamed as whole frames with `PUT /frame.rgb` over one keep-alive connection. Live cells are colored by age, dead ones leave a fading trail, and a fresh random soup starts when the board dies out or starts repeating.
+
+```bash
+python3 examples/life.py
+python3 examples/life.py --rate 30 --density 0.25 --seed 7 --seconds 60
+```
+
+### shapes.py
+
+![shapes.py: random colored rectangles and ovals](examples/shapes.png)
+
+Random rectangles and ovals with random fill and outline colors, added at a steady rate; the oldest is removed once the count is reached.
+
+```bash
+python3 examples/shapes.py --count 25 --rate 10   # count 1..1000, rate 1..60 per second
+```
+
+### jump.py
+
+![jump.py: runner, a pillar ahead, score 1](examples/jump.png)
+
+A one-button runner game. Press `Space` or `Enter` in the markee window, tap the bezel, or click the display to jump over the pillars; it speeds up as your score grows. It shows how to build something interactive: frames go out through `POST /draw` at 30 FPS on a keep-alive connection while a thread long-polls `GET /events` for presses.
+
+```bash
+python3 examples/jump.py
+python3 examples/jump.py --mute
+```
+
+From a script or a headless markee, press the button with `curl -X POST http://127.0.0.1:8080/events -d '{"type":"button","detail":"action"}'`.
+
+### ops.json
+
+![ops.json: circle, rounded square, triangle, diamond, framed oval](examples/ops.png)
+
+A sample `/draw` op list (shapes in different colors) to copy from when writing your own.
+
+```bash
+./markee draw examples/ops.json
+curl --data @examples/ops.json http://127.0.0.1:8080/draw
+```

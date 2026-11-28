@@ -312,7 +312,7 @@ curl http://127.0.0.1:8080/info
 
 ### Python applets & MCP server
 
-Zero-dependency Python 3 integrations live in `examples/`:
+Zero-dependency Python 3 integrations live in `examples/`. **[docs/examples.md](docs/examples.md) has a screenshot of each one and how to run it.**
 
 - [`examples/demo.py`](examples/demo.py) — `/info`, PNG round-trip, and 60 FPS raw RGB24 stream (`python3 examples/demo.py --seconds 8 --save readback.png`)
 - [`examples/mcp_server.py`](examples/mcp_server.py) — stdio **Model Context Protocol (MCP)** server exposing `markee_say`, `markee_notify`, `markee_progress`, `markee_draw`, `markee_timer`, `markee_clock`, `markee_alert`, `markee_clear`, and `markee_info` to AI coding agents (reads `MARKEE_URL` / `MARKEE_TOKEN`)
@@ -324,6 +324,15 @@ Zero-dependency Python 3 integrations live in `examples/`:
 - [`examples/pr_watch.py`](examples/pr_watch.py) — GitHub pull request monitor via the `gh` CLI: title, review state, CI summary, and a per-check pass/fail/running strip, with a sound when CI finishes or the PR merges (`python3 examples/pr_watch.py 42`)
 - [`examples/shapes.py`](examples/shapes.py) — Randomly placed rects and ovals with random fill and outline colors, added at a steady rate (`python3 examples/shapes.py --count 25 --rate 10`; count `1..1000`, rate `1..60` per second)
 - [`examples/carousel.py`](examples/carousel.py) — Rotating status carousel daemon (`clock`, `date`, `sys`, `git`, `weather`, custom `--card` slides) with smooth transitions and `Space`/bezel advance (`python3 examples/carousel.py --cards clock,date,sys,git`)
+- [`examples/weather.py`](examples/weather.py) — Current conditions, temperature, a 12-hour temperature line and rain chances from Open-Meteo, no API key (`python3 examples/weather.py --city London`)
+- [`examples/sky.py`](examples/sky.py) — Sunrise, sunset, day length, a daylight bar and the moon phase, computed locally (`python3 examples/sky.py --lat 51.48 --lon 0.0`)
+- [`examples/next_meeting.py`](examples/next_meeting.py) — Next meeting from any `.ics` calendar, with a live countdown, a two-minute warning and a chime at the start (`python3 examples/next_meeting.py --ics ~/calendar.ics`)
+- [`examples/claude_hook.py`](examples/claude_hook.py) — Claude Code hook: WORKING, NEEDS YOU and DONE (with the turn's time) for each project; see [docs/examples.md](docs/examples.md#claude_hookpy) for the `settings.json` setup
+- [`examples/run.py`](examples/run.py) — Wrap any command with a spinner, an elapsed timer and an OK/FAIL result with sound, passing its exit code through (`python3 examples/run.py -- make test`)
+- [`examples/uptime.py`](examples/uptime.py) — Parallel HTTP and TCP uptime checks with an up/down strip and notifications on changes (`python3 examples/uptime.py https://example.com db.internal:5432`)
+- [`examples/log_watch.py`](examples/log_watch.py) — Follow a log file like `tail -F` and flash matching lines (`python3 examples/log_watch.py app.log --match "deploy failed"`)
+- [`examples/life.py`](examples/life.py) — Conway's Game of Life with fading trails, streamed with `PUT /frame.rgb` (`python3 examples/life.py --rate 30`)
+- [`examples/jump.py`](examples/jump.py) — One-button runner game: `/draw` at 30 FPS plus `/events` long-polling for presses (`python3 examples/jump.py`)
 
 Every applet except `demo.py` takes `--url` and `--token`, or reads `MARKEE_URL` (or `MARKEE_HOST` + `MARKEE_PORT`) and `MARKEE_TOKEN`; `demo.py` takes `--host` and `--port`. Each applet reads the display size from `GET /info` at startup (the MCP server checks it on every call) and lays itself out to fit, so it works at any `--resolution`. The layouts are designed around 72×16, and very small displays will crop content. Run any script with `--help` for its full options. Sample 72×16 and 16×16 GIFs for `/animate` and `markee gif` are in `examples/*.gif`.
 
@@ -403,6 +412,8 @@ markee/
 │   └── markee.fish      # Fish tab completion
 ├── docs/
 │   ├── API.md           # Complete HTTP API reference and recipes
+│   ├── examples.md      # Screenshot and usage of every example
+│   ├── examples/        # Example screenshots for examples.md
 │   ├── markee.1         # Manual page (`man markee`)
 │   ├── ideas.md         # Product & engineering roadmap (all items done)
 │   └── demo.png         # Screenshot of markee running in --demo mode
@@ -426,7 +437,18 @@ markee/
 │   ├── now_playing.py   # macOS Spotify/Apple Music & Linux playerctl ticker
 │   ├── sysmon.py        # Live CPU sparkline, memory meter, and network monitor
 │   ├── git_watch.py     # Local Git/test runner & GitHub Actions CI watcher
+│   ├── pr_watch.py      # GitHub pull request monitor via the gh CLI
+│   ├── shapes.py        # Random colored rects and ovals
 │   ├── carousel.py      # Rotating status carousel daemon with transitions
+│   ├── weather.py       # Open-Meteo weather with temperature trend
+│   ├── sky.py           # Sunrise, sunset, day length, and moon phase
+│   ├── next_meeting.py  # Next meeting countdown from an .ics calendar
+│   ├── claude_hook.py   # Claude Code hook status display
+│   ├── run.py           # Command wrapper with spinner, timer, and result
+│   ├── uptime.py        # HTTP/TCP uptime monitor
+│   ├── log_watch.py     # tail -F a log and flash matching lines
+│   ├── life.py          # Game of Life streamed as raw RGB frames
+│   ├── jump.py          # One-button runner game
 │   └── *.gif            # Sample 72x16 and 16x16 GIFs for /animate
 ├── packaging/
 │   ├── README.md        # Packaging & distribution guide
