@@ -1801,6 +1801,8 @@ bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_
             display_notify_cancel_unlocked(disp);
         }
         display_stop_gif_unlocked(disp);
+        disp->trans.type = MARKEE_TRANS_NONE;
+        disp->trans.has_start_time = false;
         memcpy(disp->pixels, stage, frame_bytes);
         uint8_t *existing_bg = disp->scroll.bg_pixels;
         disp->scroll = next_scroll;

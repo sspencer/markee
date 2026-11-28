@@ -125,10 +125,26 @@ bool display_parse_transition(const char *s, MarkeeTransitionType *out) {
     return false;
 }
 
+static void stop_transition_unlocked(MarkeeDisplay *disp) {
+    disp->trans.type = MARKEE_TRANS_NONE;
+    disp->trans.has_start_time = false;
+}
+
+static void stop_active_unlocked(MarkeeDisplay *disp) {
+    display_notify_cancel_unlocked(disp);
+    stop_scroll_unlocked(disp);
+    stop_widget_unlocked(disp);
+    display_stop_gif_unlocked(disp);
+    stop_transition_unlocked(disp);
+}
+
+static void apply_transition_unlocked(const MarkeeDisplay *disp, uint8_t *out_rgb);
+
 void display_capture_transition_from(MarkeeDisplay *disp, uint8_t *out_from) {
     if (!disp || !out_from || !disp->pixels) return;
     pthread_mutex_lock(&disp->lock);
     memcpy(out_from, disp->pixels, disp->frame_bytes);
+    apply_transition_unlocked(disp, out_from);
     pthread_mutex_unlock(&disp->lock);
 }
 
@@ -356,6 +372,7 @@ static void display_notify_restore_unlocked(MarkeeDisplay *disp) {
     if (!disp || !disp->notify.active) return;
 
     display_stop_gif_unlocked(disp);
+    stop_transition_unlocked(disp);
     if (disp->pixels && disp->notify.saved_pixels) {
         memcpy(disp->pixels, disp->notify.saved_pixels, disp->frame_bytes);
     }
@@ -755,10 +772,7 @@ void display_signal_shutdown(MarkeeDisplay *disp) {
 void display_clear(MarkeeDisplay *disp, bool stop_demo) {
     if (!disp || !disp->pixels) return;
     pthread_mutex_lock(&disp->lock);
-    display_notify_cancel_unlocked(disp);
-    stop_scroll_unlocked(disp);
-    stop_widget_unlocked(disp);
-    display_stop_gif_unlocked(disp);
+    stop_active_unlocked(disp);
     memset(disp->pixels, 0, disp->frame_bytes);
     if (stop_demo) {
         disp->demo_active = false;
@@ -772,10 +786,7 @@ void display_clear(MarkeeDisplay *disp, bool stop_demo) {
 void display_fill(MarkeeDisplay *disp, uint8_t r, uint8_t g, uint8_t b, bool stop_demo) {
     if (!disp || !disp->pixels) return;
     pthread_mutex_lock(&disp->lock);
-    display_notify_cancel_unlocked(disp);
-    stop_scroll_unlocked(disp);
-    stop_widget_unlocked(disp);
-    display_stop_gif_unlocked(disp);
+    stop_active_unlocked(disp);
     for (size_t i = 0; i < disp->frame_bytes; i += 3) {
         disp->pixels[i + 0] = r;
         disp->pixels[i + 1] = g;
@@ -798,10 +809,7 @@ MarkeeResult display_set_pixel(MarkeeDisplay *disp, int x, int y,
     }
     size_t idx = ((size_t)y * (size_t)disp->width + (size_t)x) * 3;
     pthread_mutex_lock(&disp->lock);
-    display_notify_cancel_unlocked(disp);
-    stop_scroll_unlocked(disp);
-    stop_widget_unlocked(disp);
-    display_stop_gif_unlocked(disp);
+    stop_active_unlocked(disp);
     disp->pixels[idx + 0] = r;
     disp->pixels[idx + 1] = g;
     disp->pixels[idx + 2] = b;
@@ -849,10 +857,7 @@ MarkeeResult display_set_raw_rgb(MarkeeDisplay *disp, const uint8_t *rgb, size_t
     if (len != disp->frame_bytes) return MARKEE_ERR_WRONG_DIMENSIONS;
 
     pthread_mutex_lock(&disp->lock);
-    display_notify_cancel_unlocked(disp);
-    stop_scroll_unlocked(disp);
-    stop_widget_unlocked(disp);
-    display_stop_gif_unlocked(disp);
+    stop_active_unlocked(disp);
     memcpy(disp->pixels, rgb, disp->frame_bytes);
     if (stop_demo) {
         disp->demo_active = false;
@@ -995,10 +1000,7 @@ void display_set_demo(MarkeeDisplay *disp, bool active) {
     if (!disp) return;
     pthread_mutex_lock(&disp->lock);
     if (active) {
-        display_notify_cancel_unlocked(disp);
-        stop_scroll_unlocked(disp);
-        stop_widget_unlocked(disp);
-        display_stop_gif_unlocked(disp);
+        stop_active_unlocked(disp);
     }
     disp->demo_active = active;
     pthread_mutex_unlock(&disp->lock);
@@ -1198,10 +1200,7 @@ MarkeeResult display_load_gif_ex(MarkeeDisplay *disp, const uint8_t *gif_data, s
     status.fill_b = gif->bg_b;
 
     pthread_mutex_lock(&disp->lock);
-    display_notify_cancel_unlocked(disp);
-    stop_scroll_unlocked(disp);
-    stop_widget_unlocked(disp);
-    display_stop_gif_unlocked(disp);
+    stop_active_unlocked(disp);
 
     gif_blit_frame(gif, 0, disp->pixels, disp->width, disp->height);
     if (gif->frame_count > 1) {
