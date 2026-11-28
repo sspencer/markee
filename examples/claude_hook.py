@@ -100,7 +100,7 @@ def handle(event: Dict[str, Any], base_url: str, token: Optional[str], mute: boo
             with open(marker, encoding="utf-8") as f:
                 took = " " + elapsed_text(time.time() - float(f.read()))
         except (OSError, ValueError):
-            pass
+            pass  # no start marker (or an unreadable one): show DONE without the elapsed time
         ops = screen(project, "check", "#22ee88", "DONE" + took)
         sound = "ding"
     else:

@@ -198,11 +198,11 @@ Toggle LED pixel shape (\fBsquare\fR / \fBcircle\fR).
 .B R
 Start or stop animated GIF recording (saves \fBrecording.gif\fR).
 .TP
-.B S
-Save current frame to \fBsnapshot.png\fR.
-.TP
 .B T
 Toggle always-on-top mode.
+.TP
+.B F12
+Save current frame to \fBsnapshot.png\fR.
 .TP
 .B SPACE / ENTER
 Emit an \fBaction\fR button event on \fBGET /events\fR.
@@ -212,6 +212,8 @@ Adjust simulated GUI brightness in 10% increments.
 .TP
 .B Q / ESC
 Quit.
+.PP
+Shortcuts are ignored while Ctrl, Cmd or Alt is held.
 .SH HTTP API
 Main endpoints served on \fBhttp://127.0.0.1:8080\fR by default (see
 \fBAPI.md\fR for the full specification):

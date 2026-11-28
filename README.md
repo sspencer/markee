@@ -249,11 +249,13 @@ Available when running in GUI mode:
 | `M` | Toggle the monochrome filter (reuses last tint color, or amber `#ffbf00`) |
 | `P` | Toggle pixel shape (`square` / `circle`) |
 | `R` | Start/stop animated GIF recording (saves `recording.gif` in the working directory) |
-| `S` | Save current frame to `snapshot.png` in the working directory (includes monochrome filter if on) |
 | `T` | Toggle always-on-top window mode |
+| `F12` | Save current frame to `snapshot.png` in the working directory (includes monochrome filter if on) |
 | `SPACE` / `ENTER` | Emit an `action` button event on `GET /events` |
 | `+` (`=`) / `-` | Increase or decrease simulated brightness by 10% (keypad `+`/`-` also work) |
 | `Q` / `ESC` | Quit |
+
+Shortcuts are ignored while Ctrl, Cmd or Alt is held, so terminal keys like Ctrl-S or Cmd-C pressed while the markee window has focus do nothing. `ESC` and closing the window always quit.
 
 ## HTTP API
 

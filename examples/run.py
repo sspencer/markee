@@ -158,7 +158,7 @@ def main() -> int:
         try:
             client.request(f"/alert/{'chime' if ok else 'bell'}", {})
         except (urllib.error.URLError, OSError):
-            pass
+            pass  # the sound is optional; the command's result is already on screen
     return code if code >= 0 else 128 - code  # killed by signal N -> 128+N, like a shell
 
 

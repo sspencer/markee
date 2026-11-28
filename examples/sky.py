@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.request
 import math
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 SYNODIC_MONTH = 29.530588853  # days from new moon to new moon

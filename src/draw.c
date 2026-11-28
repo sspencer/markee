@@ -1494,9 +1494,6 @@ static bool exec_op_widget(DrawStage *st, bool is_countdown, const JsonValue *ob
     const char *dtxt = json_as_string(json_obj_get(obj, "done_text"));
 
     MarkeeWidgetState *W = st->widget_state;
-    if (W->bg_pixels) {
-        memcpy(W->bg_pixels, st->static_bg, st->frame_bytes);
-    }
     W->type = is_countdown ? MARKEE_WIDGET_COUNTDOWN : MARKEE_WIDGET_CLOCK;
     W->x = x;
     W->y = y;
@@ -1800,12 +1797,10 @@ bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_
     uint8_t *stage = malloc(frame_bytes);
     uint8_t *static_bg = malloc(frame_bytes);
     uint8_t *stage_bg = malloc(frame_bytes);
-    uint8_t *stage_widget_bg = malloc(frame_bytes);
-    if (!stage || !static_bg || !stage_bg || !stage_widget_bg) {
+    if (!stage || !static_bg || !stage_bg) {
         free(stage);
         free(static_bg);
         free(stage_bg);
-        free(stage_widget_bg);
         json_free(root);
         snprintf(err_buf, err_size, "out of memory");
         return false;
@@ -1817,7 +1812,6 @@ bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_
 
     MarkeeWidgetState next_widget;
     memset(&next_widget, 0, sizeof(next_widget));
-    next_widget.bg_pixels = stage_widget_bg;
 
     StagedGifs staged_gifs;
     memset(&staged_gifs, 0, sizeof(staged_gifs));
@@ -1878,7 +1872,8 @@ bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_
         disp->widget = next_widget;
         disp->widget.bg_pixels = existing_wbg;
         if (next_widget.type != MARKEE_WIDGET_NONE && existing_wbg) {
-            memcpy(existing_wbg, stage_widget_bg, frame_bytes);
+            /* the whole batch's static layer, so ops after the widget op survive its ticks */
+            memcpy(existing_wbg, static_bg, frame_bytes);
         }
         if (staged_gifs.count > 0) {
             if (disp->gif.bg_pixels) {
@@ -1911,7 +1906,6 @@ bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_
     free(stage);
     free(static_bg);
     free(stage_bg);
-    free(stage_widget_bg);
     json_free(root);
     if (out_ops_executed) *out_ops_executed = ok ? executed : 0;
     return ok;

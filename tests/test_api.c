@@ -2350,6 +2350,17 @@ static void test_widgets_api(void) {
     assert(display_take_pending_alert(&disp) == 3);
     assert(display_take_pending_alert(&disp) == 0); /* drained once */
 
+    /* 4b. static ops after a widget in the same batch survive the widget's ticks */
+    const char *cd_then_rect = "[{\"op\":\"clear\"},{\"op\":\"countdown\",\"seconds\":60,\"x\":40,\"y\":0},"
+                               "{\"op\":\"rect\",\"x\":0,\"y\":10,\"w\":4,\"h\":4,\"fill\":\"red\"}]";
+    r = do_request(port, "POST", "/draw", "application/json", cd_then_rect, strlen(cd_then_rect));
+    assert(r.status == 200);
+    free(r.body);
+    display_tick(&disp, 14.0);
+    display_tick(&disp, 15.5);
+    assert(display_get_pixel(&disp, 1, 11, &pr, &pg, &pb) == MARKEE_OK);
+    assert(pr == 255 && pg == 0 && pb == 0);
+
     /* 5. Scene transitions (fade, wipe, center-out, then every other type in a table) */
     {
         r = do_request(port, "POST", "/fill?color=red", NULL, NULL, 0);
