@@ -22,7 +22,7 @@ Generated from `/ponytail-audit` on `markee`. Items are worked top-to-bottom and
 - [x] **13. `POST /draw` blocks the 60 Hz display while decoding PNG and GIF images** (`src/draw.c:L1713-1775`) — Snapshot `disp->pixels` under a short lock, run draw/decoding unlocked, and lock only to commit.
 - [x] **14. `GET /events` can silently drop events while advancing `last_id`** (`src/server.c:L1902-1923`) — Allocate `128 + n * 256` bytes and bound `elen` safely so no returned event is dropped.
 - [x] **15. CLI client swallows `--sound` errors and breaks JSON on control characters** (`src/cli.c:L55-78, L346-363, L476-482`) — Share `json_escape()` in `json.h`/`json.c`, propagate `/alert` failure in `say`, and validate numeric CLI flags.
-- [ ] **16. Homebrew formula has wrong repo URL and placeholder SHA256** (`packaging/markee.rb:L3-5`) — Fix GitHub repo URL to `sspencer/markee` and add clear release stamping / remove broken URL mismatch.
+- [x] **16. Homebrew formula has wrong repo URL and placeholder SHA256** (`packaging/markee.rb:L3-5`) — Fix GitHub repo URL to `sspencer/markee` and add clear release stamping / remove broken URL mismatch.
 - [ ] **17. `handle_request` and `exec_single_op_buf` each combine too many jobs** (`src/server.c:L696-2033`, `src/draw.c:L980-1667`) — Split `handle_request()` into static endpoint handlers and extract large draw ops into focused static helpers.
 - [ ] **18. Unused wrappers, dead palette code, and repeated boilerplate** (`src/display.c`, `src/gif.c`, `src/renderer.c`, `src/audio.c`, `include/config.h`) — Delete unused wrappers/macros/dead ramp, use `goto fail` in `display_init()`, extract PCM finish helper in `audio.c`, and deduplicate `has_png_magic` / `parse_resolution`.
 

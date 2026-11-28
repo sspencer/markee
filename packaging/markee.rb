@@ -1,10 +1,11 @@
 class Markee < Formula
   desc "Desktop 72x16 24-bit RGB LED matrix display simulator with HTTP API"
-  homepage "https://github.com/stevenspencer/markee"
-  url "https://github.com/stevenspencer/markee/archive/refs/tags/v1.0.0.tar.gz"
-  sha256 "REPLACE_WITH_RELEASE_TARBALL_SHA256"
+  homepage "https://github.com/sspencer/markee"
+  url "https://github.com/sspencer/markee.git",
+      tag:      "v1.0.0",
+      revision: "4f2892fc4ab1eedc8ce4a896ff16fbf2cb07bbdf"
   license "MIT"
-  head "https://github.com/stevenspencer/markee.git", branch: "master"
+  head "https://github.com/sspencer/markee.git", branch: "master"
 
   depends_on "pkg-config" => :build
   depends_on "raylib"
