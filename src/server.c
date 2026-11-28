@@ -990,7 +990,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         if (query_get(req->query, "speed", spd_val, sizeof(spd_val))) {
             char *end = NULL;
             double d = strtod(spd_val, &end);
-            if (end == spd_val || *end != '\0' || d < 0.1 || d > 10.0) {
+            if (end == spd_val || *end != '\0' || !(d >= 0.1 && d <= 10.0)) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"speed must be a number in 0.1..10.0\"}", ka);
                 return;
@@ -1141,7 +1141,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         if (query_get(req->query, "ttl", ttl_val, sizeof(ttl_val))) {
             char *end = NULL;
             double d = strtod(ttl_val, &end);
-            if (end == ttl_val || *end != '\0' || d < 0.0 || d > 86400.0) {
+            if (end == ttl_val || *end != '\0' || !(d >= 0.0 && d <= 86400.0)) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"ttl must be a number in 0..86400 seconds\"}", ka);
                 return;
@@ -1610,7 +1610,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             query_get(req->query, "timeout_sec", val, sizeof(val))) {
             char *end = NULL;
             double d = strtod(val, &end);
-            if (end == val || *end != '\0' || d < 0.0 || d > 86400.0) {
+            if (end == val || *end != '\0' || !(d >= 0.0 && d <= 86400.0)) {
                 valid = false;
             } else {
                 timeout = d;

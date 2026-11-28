@@ -925,7 +925,7 @@ void display_set_brightness(MarkeeDisplay *disp, uint8_t brightness) {
 
 void display_set_idle_dim(MarkeeDisplay *disp, double timeout_sec, uint8_t idle_brightness) {
     if (!disp) return;
-    if (timeout_sec < 0.0) timeout_sec = 0.0;
+    if (!(timeout_sec >= 0.0)) timeout_sec = 0.0;
     if (idle_brightness > 100) idle_brightness = 100;
     pthread_mutex_lock(&disp->lock);
     disp->idle_dim_sec = timeout_sec;
@@ -1169,7 +1169,7 @@ MarkeeResult display_load_gif_ex(MarkeeDisplay *disp, const uint8_t *gif_data, s
         return MARKEE_ERR_INVALID_GIF;
     }
 
-    if (speed < 0.1) speed = 0.1;
+    if (!(speed >= 0.1)) speed = 0.1;
     if (speed > 10.0) speed = 10.0;
 
     MarkeeGif *gif = NULL;
@@ -1257,7 +1257,7 @@ void display_set_gif_paused(MarkeeDisplay *disp, bool paused) {
 
 void display_set_gif_speed(MarkeeDisplay *disp, double speed) {
     if (!disp) return;
-    if (speed < 0.1) speed = 0.1;
+    if (!(speed >= 0.1)) speed = 0.1;
     if (speed > 10.0) speed = 10.0;
     pthread_mutex_lock(&disp->lock);
     disp->gif.speed = speed;

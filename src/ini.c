@@ -192,7 +192,7 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
         } else if (strcasecmp(key, "zoom") == 0) {
             char *end = NULL;
             float z = strtof(val, &end);
-            if (end == val || *end != '\0' || z < MARKEE_MIN_ZOOM || z > MARKEE_MAX_ZOOM) {
+            if (end == val || *end != '\0' || !(z >= MARKEE_MIN_ZOOM && z <= MARKEE_MAX_ZOOM)) {
                 if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid zoom '%s'", line_no, val);
                 return false;
             }
@@ -229,7 +229,7 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
         } else if (strcasecmp(key, "dpi") == 0) {
             char *end = NULL;
             float d = strtof(val, &end);
-            if (end == val || *end != '\0' || d < 0.0f || d > 10000.0f) {
+            if (end == val || *end != '\0' || !(d >= 0.0f && d <= 10000.0f)) {
                 if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid dpi '%s'", line_no, val);
                 return false;
             }
@@ -285,7 +285,7 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
         } else if (strcasecmp(key, "idle_dim") == 0) {
             char *end = NULL;
             double sec = strtod(val, &end);
-            if (end == val || *end != '\0' || sec < 0.0 || sec > 86400.0) {
+            if (end == val || *end != '\0' || !(sec >= 0.0 && sec <= 86400.0)) {
                 if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid idle_dim '%s'", line_no, val);
                 return false;
             }

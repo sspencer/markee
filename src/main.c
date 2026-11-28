@@ -50,8 +50,7 @@ static bool parse_zoom(const char *s, float *out_zoom) {
     if (!s || !*s || !out_zoom) return false;
     char *end = NULL;
     float z = strtof(s, &end);
-    if (end == s || *end != '\0') return false;
-    if (z < MARKEE_MIN_ZOOM || z > MARKEE_MAX_ZOOM) return false;
+    if (end == s || *end != '\0' || !(z >= MARKEE_MIN_ZOOM && z <= MARKEE_MAX_ZOOM)) return false;
     *out_zoom = z;
     return true;
 }
@@ -354,7 +353,7 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--idle-dim") == 0 && i + 1 < argc) {
             char *end = NULL;
             double sec = strtod(argv[++i], &end);
-            if (end == argv[i] || *end != '\0' || sec < 0.0 || sec > 86400.0) {
+            if (end == argv[i] || *end != '\0' || !(sec >= 0.0 && sec <= 86400.0)) {
                 fprintf(stderr, "Invalid --idle-dim '%s' (expected seconds 0..86400)\n", argv[i]);
                 return 1;
             }
