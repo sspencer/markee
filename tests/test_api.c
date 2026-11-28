@@ -2935,6 +2935,55 @@ static void test_concurrency_and_security_regressions(void) {
     printf("[PASS] security & concurrency regressions (chunked overflow, auth startup, draw clipping, NaN, transition cancel, mono record race, shutdown drain)\n");
 }
 
+typedef struct {
+    uint16_t port;
+    MarkeeDisplay *disp;
+    int x;
+    atomic_bool failed;
+} DrawRaceArg;
+
+/* Repeatedly draw one pixel and check that no concurrent /draw wiped it. */
+static void *draw_race_thread_main(void *arg) {
+    DrawRaceArg *a = (DrawRaceArg *)arg;
+    for (int i = 1; i <= 150; i++) {
+        char body[128];
+        snprintf(body, sizeof(body),
+                 "[{\"op\":\"pixel\",\"x\":%d,\"y\":0,\"color\":\"#%02x0000\"}]", a->x, i);
+        HttpResp r = do_request(a->port, "POST", "/draw", "application/json", body, strlen(body));
+        free(r.body);
+        uint8_t pr = 0, pg = 0, pb = 0;
+        display_get_pixel(a->disp, a->x, 0, &pr, &pg, &pb);
+        if (r.status != 200 || pr != (uint8_t)i) atomic_store(&a->failed, true);
+    }
+    return NULL;
+}
+
+static void test_audit2_fixes(void) {
+    MarkeeDisplay disp;
+    assert(display_init(&disp, 72, 16, false));
+    MarkeeServer *srv = server_start(&disp, "127.0.0.1", 0);
+    assert(srv != NULL);
+    uint16_t port = server_get_port(srv);
+
+    /* 1. Concurrent /draw batches never drop each other's pixels */
+    {
+        DrawRaceArg a = {.port = port, .disp = &disp, .x = 0, .failed = false};
+        DrawRaceArg b = {.port = port, .disp = &disp, .x = 1, .failed = false};
+        pthread_t ta, tb;
+        assert(pthread_create(&ta, NULL, draw_race_thread_main, &a) == 0);
+        assert(pthread_create(&tb, NULL, draw_race_thread_main, &b) == 0);
+        pthread_join(ta, NULL);
+        pthread_join(tb, NULL);
+        assert(!atomic_load(&a.failed) && !atomic_load(&b.failed));
+    }
+
+    /* AUDIT2_NEXT */
+
+    server_stop(srv);
+    display_destroy(&disp);
+    printf("[PASS] audit 2 regressions (concurrent draw)\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     SetTraceLogLevel(LOG_ERROR);
@@ -2958,6 +3007,7 @@ int main(void) {
     test_ini_config();
     test_cli_client();
     test_concurrency_and_security_regressions();
+    test_audit2_fixes();
 
     printf("\nAll markee tests passed!\n");
     return 0;

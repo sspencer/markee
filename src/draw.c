@@ -1802,6 +1802,11 @@ bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_
     const int bw = disp->width;
     const int bh = disp->height;
 
+    /* Serialize batches from snapshot to commit so concurrent draws never drop each other's
+     * pixels; the display tick only takes disp->lock and keeps running meanwhile. */
+    static pthread_mutex_t draw_lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&draw_lock);
+
     pthread_mutex_lock(&disp->lock);
     memcpy(stage, disp->pixels, frame_bytes);
     memcpy(static_bg, disp->pixels, frame_bytes);
@@ -1879,6 +1884,7 @@ bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_
     } else {
         staged_gifs_clear(&staged_gifs);
     }
+    pthread_mutex_unlock(&draw_lock);
 
     free(stage);
     free(static_bg);
