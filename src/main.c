@@ -123,11 +123,12 @@ static void print_usage(const char *prog) {
            "  M                       Toggle monochrome filter on/off (default amber #ffbf00)\n"
            "  P                       Toggle pixel shape (square / circle)\n"
            "  R                       Start/stop recording animated GIF (saves recording.gif)\n"
-           "  S                       Save current frame to snapshot.png\n"
            "  T                       Toggle always-on-top window mode\n"
+           "  F12                     Save current frame to snapshot.png\n"
            "  SPACE / ENTER           Emit an 'action' button event on GET /events\n"
            "  + / -                   Adjust brightness (+/- 10%%)\n"
-           "  Q / ESC                 Quit\n\n"
+           "  Q / ESC                 Quit\n"
+           "  (Letter, number and F12 shortcuts are ignored while Ctrl, Cmd or Alt is held.)\n\n"
            "Client subcommands (talk to a running markee server):\n"
            "  %s say <text> [--color C] [--bg C] [--font F] [--scroll] [--speed PX/S]\n"
            "        [--transition T [--transition-ms MS]] [--sound S|--chime|--ding|--bell] [--volume 0..100]\n"
@@ -147,6 +148,14 @@ static void print_usage(const char *prog) {
            "  %s -r 128x32 -z 0.75         # Custom 128x32 LED matrix at 0.75x zoom\n",
            prog, prog, prog, prog, prog, prog, prog, prog,
            prog, prog, prog, prog);
+}
+
+/* A shortcut press with no Ctrl/Cmd/Alt held, so Ctrl-S, Cmd-C and the like never trigger markee actions. */
+static bool hotkey(int key) {
+    return IsKeyPressed(key) &&
+           !IsKeyDown(KEY_LEFT_CONTROL) && !IsKeyDown(KEY_RIGHT_CONTROL) &&
+           !IsKeyDown(KEY_LEFT_SUPER) && !IsKeyDown(KEY_RIGHT_SUPER) &&
+           !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT);
 }
 
 static void save_snapshot_png(MarkeeDisplay *disp, const char *filename) {
@@ -482,7 +491,7 @@ int main(int argc, char **argv) {
                                                       &win_opts);
 
         while (!WindowShouldClose() && !atomic_load(&g_quit)) {
-            if (IsKeyPressed(KEY_Q)) break;
+            if (hotkey(KEY_Q)) break;
             renderer_handle_drag(&layout);
             {
                 int cx = -1, cy = -1;
@@ -494,28 +503,28 @@ int main(int argc, char **argv) {
                     display_push_event(&display, MARKEE_EVT_BUTTON, -1, -1, "bezel");
                 }
             }
-            if (IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_ENTER)) {
+            if (hotkey(KEY_SPACE) || hotkey(KEY_ENTER)) {
                 display_push_event(&display, MARKEE_EVT_BUTTON, -1, -1, "action");
             }
-            if (IsKeyPressed(KEY_ONE) || IsKeyPressed(KEY_KP_1)) {
+            if (hotkey(KEY_ONE) || hotkey(KEY_KP_1)) {
                 audio_trigger(audio, 1, 100);
             }
-            if (IsKeyPressed(KEY_TWO) || IsKeyPressed(KEY_KP_2)) {
+            if (hotkey(KEY_TWO) || hotkey(KEY_KP_2)) {
                 audio_trigger(audio, 2, 100);
             }
-            if (IsKeyPressed(KEY_THREE) || IsKeyPressed(KEY_KP_3)) {
+            if (hotkey(KEY_THREE) || hotkey(KEY_KP_3)) {
                 audio_trigger(audio, 3, 100);
             }
-            if (IsKeyPressed(KEY_C)) {
+            if (hotkey(KEY_C)) {
                 display_clear(&display, true);
             }
-            if (IsKeyPressed(KEY_D)) {
+            if (hotkey(KEY_D)) {
                 display_set_demo(&display, !display_is_demo_active(&display));
             }
-            if (IsKeyPressed(KEY_K)) {
+            if (hotkey(KEY_K)) {
                 layout.case_theme = (MarkeeCaseTheme)((layout.case_theme + 1) % MARKEE_CASE_COUNT);
             }
-            if (IsKeyPressed(KEY_M)) {
+            if (hotkey(KEY_M)) {
                 bool en = false;
                 uint8_t mr = 0, mg = 0, mb = 0;
                 display_get_monochrome(&display, &en, &mr, &mg, &mb);
@@ -530,12 +539,12 @@ int main(int argc, char **argv) {
                     display_set_monochrome(&display, true, mr, mg, mb);
                 }
             }
-            if (IsKeyPressed(KEY_P)) {
+            if (hotkey(KEY_P)) {
                 layout.pixel_shape = (layout.pixel_shape == MARKEE_PIXEL_SQUARE)
                                          ? MARKEE_PIXEL_CIRCLE
                                          : MARKEE_PIXEL_SQUARE;
             }
-            if (IsKeyPressed(KEY_R)) {
+            if (hotkey(KEY_R)) {
                 bool rec_active = false;
                 display_get_record_status(&display, &rec_active, NULL, NULL, NULL);
                 if (!rec_active) {
@@ -557,18 +566,18 @@ int main(int argc, char **argv) {
                     fflush(stdout);
                 }
             }
-            if (IsKeyPressed(KEY_S)) {
+            if (hotkey(KEY_F12)) {
                 save_snapshot_png(&display, "snapshot.png");
             }
-            if (IsKeyPressed(KEY_T)) {
+            if (hotkey(KEY_T)) {
                 always_on_top = !always_on_top;
                 renderer_set_always_on_top(always_on_top);
             }
-            if (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD)) {
+            if (hotkey(KEY_EQUAL) || hotkey(KEY_KP_ADD)) {
                 uint8_t b = display_get_brightness(&display);
                 display_set_brightness(&display, b > 90 ? 100 : (uint8_t)(b + 10));
             }
-            if (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT)) {
+            if (hotkey(KEY_MINUS) || hotkey(KEY_KP_SUBTRACT)) {
                 uint8_t b = display_get_brightness(&display);
                 display_set_brightness(&display, b < 10 ? 0 : (uint8_t)(b - 10));
             }
