@@ -1079,9 +1079,23 @@ static bool exec_op_text(DrawStage *st, const JsonValue *obj, char *err_buf, siz
         }
     }
 
+    /* scroll: true = forever, false/0 = static, N = N passes then rest left-aligned */
     bool scroll = false;
+    int scroll_loops = 0;
     const JsonValue *jscroll = json_obj_get(obj, "scroll");
-    if (jscroll) json_as_bool(jscroll, &scroll);
+    if (jscroll && jscroll->type == JSON_BOOL) {
+        scroll = jscroll->u.bval;
+    } else if (jscroll && jscroll->type != JSON_NULL) {
+        if (jscroll->type != JSON_NUMBER || !json_as_int(jscroll, &scroll_loops) ||
+            (double)scroll_loops != jscroll->u.nval || scroll_loops < 0 ||
+            scroll_loops > MARKEE_SCROLL_MAX_LOOPS) {
+            snprintf(err_buf, err_size,
+                     "'text' op 'scroll' must be true, false, or a whole number of passes 0..%d",
+                     MARKEE_SCROLL_MAX_LOOPS);
+            return false;
+        }
+        scroll = scroll_loops > 0;
+    }
 
     double speed = 24.0;
     const JsonValue *jspeed = json_obj_get(obj, "speed");
@@ -1148,6 +1162,7 @@ static bool exec_op_text(DrawStage *st, const JsonValue *obj, char *err_buf, siz
         st->scroll_state->g = c.g;
         st->scroll_state->b = c.b;
         st->scroll_state->speed = speed;
+        st->scroll_state->loops = scroll_loops;
         st->scroll_state->has_clip = has_clip;
         st->scroll_state->clip_x = clip_x;
         st->scroll_state->clip_y = clip_y;

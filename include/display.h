@@ -54,6 +54,7 @@ typedef struct {
     int text_w;
     uint8_t r, g, b;
     double speed;       /* pixels per second */
+    int loops;          /* passes before stopping left-aligned in the region; 0 = forever */
     bool has_clip;
     int clip_x, clip_y, clip_w, clip_h;
     bool has_start_time;

@@ -421,7 +421,7 @@ Draws single-line bitmap text without wrapping (overflowing glyphs are clipped).
 | `align` | `"left"` | Horizontal alignment: `"left"`, `"center"`, or `"right"` (aligns within `clip`, `[x, x+w)`, full screen if `x` omitted, or anchored at `x`) |
 | `font` | `"6x8"` | Font name (see [Fonts](#fonts)) |
 | `color` | `white` | Text color |
-| `scroll` | `false` | `true` enables horizontal marquee scrolling (see [Scrolling text](#scrolling-text)); scrolling text is limited to 511 bytes (longer returns `400`) |
+| `scroll` | `false` | `true` scrolls forever; a whole number `N` (`1..1000`) scrolls `N` passes, then the text stops left-aligned in its clip region and the overflow is cropped; `false`/`0` draws static text (see [Scrolling text](#scrolling-text)). Scrolling text is limited to 511 bytes (longer returns `400`) |
 | `speed` | `24` | Scroll speed in pixels/second, `> 0` and `≤ 1000` (other values return `400`) |
 | `clip` | full screen | Optional `[x, y, w, h]` clip rectangle (`w > 0, h > 0`). Confines both static and scrolling text inside the box so tickers stay clear of side icons/GIFs |
 
@@ -525,7 +525,8 @@ Setting `"scroll": true` on a `text` op scrolls the string smoothly from right t
 - **Place the scrolling `text` op last:** ops placed after it in the same batch are drawn only on the first frame and overwritten on the next 60 Hz tick.
 - **Single scroller:** only one scrolling `text` op can be active at a time. A later `text` or `clear` op in the same batch replaces or stops it; any subsequent framebuffer write (`/frame`, `/fill`, `/pixel`, `/clear`, non-scrolling `/draw`) or `POST /demo?enabled=1` stops it and leaves the current pixels in place.
 - **Headless & readback:** scrolling continues at 60 Hz in `--headless` mode, and `GET /frame` captures the text at its live position.
-- **Length cap:** scrolling strings are truncated at 511 bytes.
+- **Limited passes:** `"scroll": N` scrolls `N` full passes, then glides back in and stops with the text's left edge at the clip region's left edge (`x = 0` without `clip`); whatever does not fit stays cropped. One pass is one full cycle (`region width + text width` pixels), counted from the first time the text reaches that rest position.
+- **Length cap:** scrolling text over 511 bytes is rejected with `400`.
 
 ```bash
 curl -X POST http://127.0.0.1:8080/draw -d '[

@@ -4,7 +4,8 @@ GitHub pull request watcher applet for markee.
 
 Shows one pull request on the display and keeps it current:
   - Left: an icon colored by the overall state (merged, failing, running, ...)
-  - Top row: "#123" plus the PR title, scrolling inside its own clip
+  - Top row: "PR123" plus the title; a long title scrolls by once, then rests
+    with its start showing and the rest cropped
   - Middle row: review decision and CI summary, e.g. "APPROVED  CI 6/7"
   - Bottom strip: one colored segment per CI check (green pass, red fail,
     amber running, gray skipped), so you can see progress at a glance
@@ -186,9 +187,10 @@ def build_ops(s: Dict[str, Any], size: Tuple[int, int]) -> List[Dict[str, Any]]:
                         "fill": CHECK_COLORS[result]})
 
     # Title last: a scrolling text op keeps the ops before it as its background.
+    # A long title scrolls once, then rests left-aligned with the end cropped.
     fits = len(title) * 4 - 1 <= text_w
     ops.append({"op": "text", "x": text_x if fits else w, "y": 1, "text": title, "color": "warmwhite",
-                "font": "3x5", "scroll": not fits, "speed": 18, "clip": [text_x, 1, text_w, 5]})
+                "font": "3x5", "scroll": 0 if fits else 1, "speed": 18, "clip": [text_x, 1, text_w, 5]})
     return ops
 
 
