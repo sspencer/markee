@@ -1079,7 +1079,7 @@ magick photo.jpg -resize 72x16^ -gravity center -extent 72x16 png24:- \
 
 ### Browser or Node.js (`fetch`)
 
-CORS is enabled for all origins, so browser pages can call markee directly:
+CORS headers allow all origins. Without `--token`, markee refuses (`403`) browser requests whose `Origin` is not a loopback page (`localhost`, `127.0.0.1`, `[::1]`, any port) or markee's own address, so a random website cannot drive your display. With `--token`, any origin that sends the token is allowed. Local pages can call markee directly:
 
 ```js
 await fetch("http://127.0.0.1:8080/draw", {
@@ -1121,6 +1121,7 @@ Access-Control-Allow-Headers: Content-Type, Accept, Authorization
 |---|---|
 | `200 OK` | Request succeeded |
 | `204 No Content` | `OPTIONS` CORS preflight |
+| `403 Forbidden` | Browser request from a foreign `Origin` while no `--token` is set |
 | `401 Unauthorized` | `--token` is set and the request has no valid `Authorization: Bearer` header or `?token=` (response includes `WWW-Authenticate: Bearer`) |
 | `400 Bad Request` | Missing/invalid parameter, wrong frame dimensions, invalid PNG/JSON, or malformed HTTP (malformed HTTP also closes the connection) |
 | `404 Not Found` | Unknown path or unknown `/alert/<id\|name>` sound |
@@ -1144,4 +1145,4 @@ Access-Control-Allow-Headers: Content-Type, Accept, Authorization
 
 ### Security note
 
-By default the HTTP API has no authentication and open CORS. When exposing `markee` on a LAN (`--host 0.0.0.0` or `::`), pass `--token <secret>` (or set `MARKEE_TOKEN=<secret>`). When enabled, all endpoints except `OPTIONS` CORS preflight require `Authorization: Bearer <secret>` or `?token=<secret>` and return `401 Unauthorized` otherwise. Tokens are compared in constant time. The client subcommands and the Python examples send the token for you when given `--token` or `MARKEE_TOKEN`; the [Web Playground](#web-playground) reuses the `?token=` it was opened with. Prefer the header to `?token=`, since query strings tend to end up in shell history and logs.
+By default the HTTP API has no authentication; browser requests are accepted only from loopback pages and markee's own origin (other origins get `403`). When exposing `markee` on a LAN (`--host 0.0.0.0` or `::`), pass `--token <secret>` (or set `MARKEE_TOKEN=<secret>`). When enabled, all endpoints except `OPTIONS` CORS preflight require `Authorization: Bearer <secret>` or `?token=<secret>` and return `401 Unauthorized` otherwise. Tokens are compared in constant time. The client subcommands and the Python examples send the token for you when given `--token` or `MARKEE_TOKEN`; the [Web Playground](#web-playground) reuses the `?token=` it was opened with. Prefer the header to `?token=`, since query strings tend to end up in shell history and logs.

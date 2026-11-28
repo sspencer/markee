@@ -2977,11 +2977,44 @@ static void test_audit2_fixes(void) {
         assert(!atomic_load(&a.failed) && !atomic_load(&b.failed));
     }
 
+    /* 2. Without a token, browser requests from foreign origins are refused */
+    {
+        struct { const char *origin; const char *host; int status; } cases[] = {
+            {"http://evil.example", "127.0.0.1", 403},
+            {"null", "127.0.0.1", 403},
+            {"http://localhost.evil.example", "127.0.0.1", 403},
+            {"http://localhost:3000", "127.0.0.1", 200},
+            {"http://127.0.0.1", "127.0.0.1", 200},
+            {"http://[::1]:9", "127.0.0.1", 200},
+            {"http://192.168.1.5:8080", "192.168.1.5:8080", 200}, /* /ui served over LAN */
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            char req[512];
+            snprintf(req, sizeof(req),
+                     "GET /info HTTP/1.1\r\nHost: %s\r\nOrigin: %s\r\nConnection: close\r\n\r\n",
+                     cases[i].host, cases[i].origin);
+            char *resp = raw_exchange(port, req, strlen(req));
+            char want[16];
+            snprintf(want, sizeof(want), "HTTP/1.1 %d", cases[i].status);
+            assert(strncmp(resp, want, strlen(want)) == 0);
+            free(resp);
+        }
+        /* With a token, the token decides, whatever the origin */
+        MarkeeServer *tsrv = server_start_ex(&disp, NULL, "127.0.0.1", 0, "s3cret");
+        assert(tsrv != NULL);
+        const char *treq = "GET /info?token=s3cret HTTP/1.1\r\nHost: x\r\nOrigin: http://evil.example\r\n"
+                           "Connection: close\r\n\r\n";
+        char *resp = raw_exchange(server_get_port(tsrv), treq, strlen(treq));
+        assert(strncmp(resp, "HTTP/1.1 200", 12) == 0);
+        free(resp);
+        server_stop(tsrv);
+    }
+
     /* AUDIT2_NEXT */
 
     server_stop(srv);
     display_destroy(&disp);
-    printf("[PASS] audit 2 regressions (concurrent draw)\n");
+    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin)\n");
 }
 
 int main(void) {

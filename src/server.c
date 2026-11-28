@@ -54,6 +54,8 @@ typedef struct {
     char content_type[128];
     char accept[128];
     char authorization[320];
+    char origin[256];
+    char host[256];
     size_t content_length;
     bool has_content_length;
     bool chunked;
@@ -432,6 +434,10 @@ static int read_http_request(SockReader *r, HttpRequest *req) {
             snprintf(req->accept, sizeof(req->accept), "%s", val);
         } else if (strcasecmp(line, "Authorization") == 0) {
             snprintf(req->authorization, sizeof(req->authorization), "%s", val);
+        } else if (strcasecmp(line, "Origin") == 0) {
+            snprintf(req->origin, sizeof(req->origin), "%s", val);
+        } else if (strcasecmp(line, "Host") == 0) {
+            snprintf(req->host, sizeof(req->host), "%s", val);
         } else if (strcasecmp(line, "Connection") == 0) {
             if (contains_ci(val, "close")) req->keep_alive = false;
             else if (contains_ci(val, "keep-alive")) req->keep_alive = true;
@@ -663,6 +669,31 @@ static bool request_authorized(MarkeeServer *srv, const HttpRequest *req) {
     if (query_get(req->query, "token", qtok, sizeof(qtok)) &&
         const_time_eq(qtok, expected)) {
         return true;
+    }
+    return false;
+}
+
+/* Without a token, any web page the user visits could drive the display through open CORS.
+ * So browser requests (they carry Origin) must come from a loopback page or from markee's own
+ * origin (the /ui page). Non-browser clients send no Origin and are unaffected.
+ * shortcut: a DNS-rebinding page has Origin == Host and passes; set --token on shared machines. */
+static bool origin_allowed(MarkeeServer *srv, const HttpRequest *req) {
+    if (!srv || req->origin[0] == '\0') return true;
+    pthread_mutex_lock(&srv->auth_lock);
+    bool has_token = srv->auth_token[0] != '\0';
+    pthread_mutex_unlock(&srv->auth_lock);
+    if (has_token) return true; /* the token check guards instead */
+
+    const char *o = req->origin;
+    if (strncasecmp(o, "http://", 7) == 0) o += 7;
+    else if (strncasecmp(o, "https://", 8) == 0) o += 8;
+    else return false; /* "null" (sandboxed iframes, file://) and other schemes */
+    if (req->host[0] && strcasecmp(o, req->host) == 0) return true;
+
+    static const char *const loopback[] = {"localhost", "127.0.0.1", "[::1]"};
+    for (size_t i = 0; i < sizeof(loopback) / sizeof(loopback[0]); i++) {
+        size_t n = strlen(loopback[i]);
+        if (strncasecmp(o, loopback[i], n) == 0 && (o[n] == '\0' || o[n] == ':')) return true;
     }
     return false;
 }
@@ -2045,6 +2076,12 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
 
     if (strcmp(req->method, "OPTIONS") == 0) {
         send_response(fd, 204, "No Content", "text/plain", "", 0, ka);
+        return;
+    }
+
+    if (!origin_allowed(srv, req)) {
+        const char *body = "{\"error\":\"cross-origin request refused; start markee with --token to allow other origins\"}";
+        send_response(fd, 403, "Forbidden", "application/json", body, strlen(body), ka);
         return;
     }
 
