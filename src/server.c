@@ -353,9 +353,15 @@ static bool read_chunked_body(SockReader *r, uint8_t **out_buf, size_t *out_len)
         char *semi = strchr(line, ';');
         if (semi) *semi = '\0';
 
+        if (!isxdigit((unsigned char)line[0])) {
+            free(buf);
+            return false;
+        }
         char *end = NULL;
+        errno = 0;
         unsigned long chunk_size = strtoul(line, &end, 16);
-        if (end == line) {
+        while (end && (*end == ' ' || *end == '\t')) end++;
+        if (end == line || *end != '\0' || errno == ERANGE) {
             free(buf);
             return false;
         }
@@ -366,7 +372,7 @@ static bool read_chunked_body(SockReader *r, uint8_t **out_buf, size_t *out_len)
             *out_len = total;
             return true;
         }
-        if (total + chunk_size > MARKEE_MAX_BODY_BYTES) {
+        if (chunk_size > MARKEE_MAX_BODY_BYTES || chunk_size > MARKEE_MAX_BODY_BYTES - total) {
             free(buf);
             return false;
         }

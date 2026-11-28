@@ -4,7 +4,7 @@ Generated from `/ponytail-audit` on `markee`. Items are worked top-to-bottom and
 
 ## Must fix
 
-- [ ] **1. Heap buffer overflow in chunked HTTP uploads** (`src/server.c:L356-386`) — Guard `chunk_size` against unsigned wrap-around, `ERANGE`, and trailing junk in `read_chunked_body()`.
+- [x] **1. Heap buffer overflow in chunked HTTP uploads** (`src/server.c:L356-386`) — Guard `chunk_size` against unsigned wrap-around, `ERANGE`, and trailing junk in `read_chunked_body()`.
 - [ ] **2. Server shutdown frees memory while client threads are still running** (`src/server.c:L2121-2131, L2233-2246`, `src/main.c:L623-625`) — Track active client sockets, shut them down in `server_stop()`, and wait until `active_clients == 0` before freeing `srv`.
 - [ ] **3. Monochrome recording writes to freed memory when recording stops** (`src/display.c:L637-649`) — Apply `apply_monochrome_buffer()` before unlocking `disp->lock` in `record_maybe_capture()`.
 - [ ] **4. Auth token is set after the server is already accepting requests** (`src/main.c:L426-435`, `src/server.c:L2206-2227`) — Pass auth token before starting `accept_thread` and synchronize `auth_token` access.
