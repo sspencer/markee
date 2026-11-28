@@ -377,14 +377,6 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
     return layout;
 }
 
-MarkeeLayout renderer_init_window(int width, int height, float zoom,
-                                  MarkeePixelShape pixel_shape,
-                                  const char *host, uint16_t port,
-                                  float override_dpi) {
-    return renderer_init_window_ex(width, height, zoom, pixel_shape,
-                                   host, port, override_dpi, NULL);
-}
-
 void renderer_set_always_on_top(bool enabled) {
     if (enabled) {
         SetWindowState(FLAG_WINDOW_TOPMOST);

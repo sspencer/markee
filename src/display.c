@@ -458,56 +458,20 @@ bool display_init(MarkeeDisplay *disp, int width, int height, bool start_demo) {
     uint8_t *trans_from = calloc(frame_bytes, 1);
     if (!pixels || !bg_pixels || !gif_bg_pixels || !widget_bg_pixels ||
         !notify_px || !notify_scroll_bg || !notify_gif_bg || !notify_widget_bg || !trans_from) {
-        free(pixels);
-        free(bg_pixels);
-        free(gif_bg_pixels);
-        free(widget_bg_pixels);
-        free(notify_px);
-        free(notify_scroll_bg);
-        free(notify_gif_bg);
-        free(notify_widget_bg);
-        free(trans_from);
-        return false;
+        goto fail_bufs;
     }
 
     if (pthread_mutex_init(&disp->lock, NULL) != 0) {
-        free(pixels);
-        free(bg_pixels);
-        free(gif_bg_pixels);
-        free(widget_bg_pixels);
-        free(notify_px);
-        free(notify_scroll_bg);
-        free(notify_gif_bg);
-        free(notify_widget_bg);
-        free(trans_from);
-        return false;
+        goto fail_bufs;
     }
     if (pthread_cond_init(&disp->event_cond, NULL) != 0) {
         pthread_mutex_destroy(&disp->lock);
-        free(pixels);
-        free(bg_pixels);
-        free(gif_bg_pixels);
-        free(widget_bg_pixels);
-        free(notify_px);
-        free(notify_scroll_bg);
-        free(notify_gif_bg);
-        free(notify_widget_bg);
-        free(trans_from);
-        return false;
+        goto fail_bufs;
     }
     if (pthread_mutex_init(&disp->png_lock, NULL) != 0) {
         pthread_cond_destroy(&disp->event_cond);
         pthread_mutex_destroy(&disp->lock);
-        free(pixels);
-        free(bg_pixels);
-        free(gif_bg_pixels);
-        free(widget_bg_pixels);
-        free(notify_px);
-        free(notify_scroll_bg);
-        free(notify_gif_bg);
-        free(notify_widget_bg);
-        free(trans_from);
-        return false;
+        goto fail_bufs;
     }
 
     disp->width = width;
@@ -527,6 +491,18 @@ bool display_init(MarkeeDisplay *disp, int width, int height, bool start_demo) {
     disp->demo_active = start_demo;
     disp->next_event_id = 1;
     return true;
+
+fail_bufs:
+    free(pixels);
+    free(bg_pixels);
+    free(gif_bg_pixels);
+    free(widget_bg_pixels);
+    free(notify_px);
+    free(notify_scroll_bg);
+    free(notify_gif_bg);
+    free(notify_widget_bg);
+    free(trans_from);
+    return false;
 }
 
 void display_destroy(MarkeeDisplay *disp) {
@@ -954,15 +930,6 @@ void display_get_idle_dim(MarkeeDisplay *disp, double *timeout_sec,
     pthread_mutex_unlock(&disp->lock);
 }
 
-void display_wake_activity(MarkeeDisplay *disp) {
-    if (!disp) return;
-    pthread_mutex_lock(&disp->lock);
-    if (disp->has_tick_time) {
-        disp->last_activity_time = disp->last_tick_time;
-    }
-    pthread_mutex_unlock(&disp->lock);
-}
-
 uint8_t display_get_brightness(MarkeeDisplay *disp) {
     if (!disp) return 100;
     pthread_mutex_lock(&disp->lock);
@@ -1022,15 +989,16 @@ uint64_t display_get_frames_received(MarkeeDisplay *disp) {
     return count;
 }
 
+bool display_has_png_magic(const uint8_t *data, size_t len) {
+    return data && len >= sizeof(PNG_SIG) && memcmp(data, PNG_SIG, sizeof(PNG_SIG)) == 0;
+}
+
 MarkeeResult display_load_png(MarkeeDisplay *disp, const uint8_t *png_data, size_t png_len,
                               int *actual_w, int *actual_h) {
     if (actual_w) *actual_w = 0;
     if (actual_h) *actual_h = 0;
-    if (!disp || !disp->pixels || !png_data ||
-        png_len < sizeof(PNG_SIG) || png_len > MARKEE_MAX_BODY_BYTES) {
-        return MARKEE_ERR_INVALID_PNG;
-    }
-    if (memcmp(png_data, PNG_SIG, sizeof(PNG_SIG)) != 0) {
+    if (!disp || !disp->pixels || !display_has_png_magic(png_data, png_len) ||
+        png_len > MARKEE_MAX_BODY_BYTES) {
         return MARKEE_ERR_INVALID_PNG;
     }
 
@@ -1083,11 +1051,8 @@ bool display_decode_png_rgba(MarkeeDisplay *disp, const uint8_t *png_data, size_
     if (out_rgba) *out_rgba = NULL;
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
-    if (!disp || !png_data || !out_rgba || !out_w || !out_h ||
-        png_len < sizeof(PNG_SIG) || png_len > MARKEE_MAX_BODY_BYTES) {
-        return false;
-    }
-    if (memcmp(png_data, PNG_SIG, sizeof(PNG_SIG)) != 0) {
+    if (!disp || !out_rgba || !out_w || !out_h ||
+        !display_has_png_magic(png_data, png_len) || png_len > MARKEE_MAX_BODY_BYTES) {
         return false;
     }
 
@@ -1234,16 +1199,6 @@ MarkeeResult display_load_gif_ex(MarkeeDisplay *disp, const uint8_t *gif_data, s
 
     if (out_status) *out_status = status;
     return MARKEE_OK;
-}
-
-MarkeeResult display_load_gif(MarkeeDisplay *disp, const uint8_t *gif_data, size_t gif_len,
-                              int loop_override,
-                              uint8_t fill_r, uint8_t fill_g, uint8_t fill_b,
-                              MarkeeGifStatus *out_status,
-                              char *err_buf, size_t err_size) {
-    return display_load_gif_ex(disp, gif_data, gif_len, loop_override,
-                               MARKEE_GIF_FIT_CROP, 1.0,
-                               fill_r, fill_g, fill_b, out_status, err_buf, err_size);
 }
 
 void display_set_gif_paused(MarkeeDisplay *disp, bool paused) {
@@ -1657,8 +1612,4 @@ void display_tick(MarkeeDisplay *disp, double time_sec) {
     pthread_mutex_unlock(&disp->lock);
     free(buf);
     record_maybe_capture(disp, time_sec);
-}
-
-void display_tick_demo(MarkeeDisplay *disp, double time_sec) {
-    display_tick(disp, time_sec);
 }

@@ -464,11 +464,6 @@ static int read_http_request(SockReader *r, HttpRequest *req) {
     return 1;
 }
 
-static bool has_png_magic(const uint8_t *data, size_t len) {
-    static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    return data && len >= 8 && memcmp(data, sig, 8) == 0;
-}
-
 /* Color for /fill and /pixel, from (in order): ?color=, ?r=&g=&b=, JSON "color", JSON r/g/b.
  * body_json may be NULL. */
 static bool extract_rgb_params(const HttpRequest *req, const JsonValue *body_json,
@@ -785,7 +780,7 @@ static bool handle_frame_io(MarkeeServer *srv, int fd, const HttpRequest *req) {
         }
 
         bool is_raw_path = (strcmp(req->path, "/frame.rgb") == 0);
-        bool is_png_payload = has_png_magic(req->body, req->body_len);
+        bool is_png_payload = display_has_png_magic(req->body, req->body_len);
 
         if (!is_raw_path && (is_png_payload || contains_ci(req->content_type, "image/png") ||
                              strcmp(req->path, "/frame.png") == 0)) {

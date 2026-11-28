@@ -27,25 +27,6 @@ static void on_signal(int sig) {
     atomic_store(&g_quit, true);
 }
 
-static bool parse_resolution(const char *s, int *out_w, int *out_h) {
-    if (!s || !*s || !out_w || !out_h) return false;
-    char *sep = NULL;
-    long w = strtol(s, &sep, 10);
-    if (sep == s || (*sep != 'x' && *sep != 'X')) return false;
-    const char *h_start = sep + 1;
-    if (!isdigit((unsigned char)*h_start)) return false;
-    char *end = NULL;
-    long h = strtol(h_start, &end, 10);
-    if (end == h_start || *end != '\0') return false;
-    if (w < MARKEE_MIN_DIM || w > MARKEE_MAX_DIM ||
-        h < MARKEE_MIN_DIM || h > MARKEE_MAX_DIM) {
-        return false;
-    }
-    *out_w = (int)w;
-    *out_h = (int)h;
-    return true;
-}
-
 static bool parse_zoom(const char *s, float *out_zoom) {
     if (!s || !*s || !out_zoom) return false;
     char *end = NULL;
@@ -267,7 +248,7 @@ int main(int argc, char **argv) {
 
     for (int i = 1; i < argc; i++) {
         if ((strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--resolution") == 0) && i + 1 < argc) {
-            if (!parse_resolution(argv[++i], &width, &height)) {
+            if (!markee_parse_resolution(argv[++i], &width, &height)) {
                 fprintf(stderr, "Invalid resolution '%s' (expected WxH, each %d..%d)\n",
                         argv[i], MARKEE_MIN_DIM, MARKEE_MAX_DIM);
                 return 1;

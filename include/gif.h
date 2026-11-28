@@ -57,11 +57,7 @@ bool gif_decode_fit(const uint8_t *data, size_t len, int dst_w, int dst_h,
                     uint8_t bg_r, uint8_t bg_g, uint8_t bg_b,
                     MarkeeGif **out_gif, char *err_buf, size_t err_size);
 
-bool gif_decode_ex(const uint8_t *data, size_t len, int dst_w, int dst_h,
-                   uint8_t bg_r, uint8_t bg_g, uint8_t bg_b,
-                   MarkeeGif **out_gif, char *err_buf, size_t err_size);
-
-/* Convenience wrapper for gif_decode_ex() with black (0, 0, 0) fill background. */
+/* Convenience wrapper for gif_decode_fit() with crop fit and black (0, 0, 0) fill background. */
 bool gif_decode(const uint8_t *data, size_t len, int dst_w, int dst_h,
                 MarkeeGif **out_gif, char *err_buf, size_t err_size);
 

@@ -139,6 +139,43 @@ static void add_bell_note(double *buf, size_t n, double sr,
     }
 }
 
+/* Apply a 45 ms raised-cosine tail fade-out, peak-normalize to -6 dBFS, and quantize to int16. */
+static bool finalize_mix_to_pcm(double *mix, size_t n, unsigned int sr,
+                                int16_t **out_samples, size_t *out_frame_count,
+                                unsigned int *out_sample_rate) {
+    size_t fade_out = (size_t)(sr * 45U / 1000U);
+    if (fade_out > n / 4) fade_out = n / 4;
+    for (size_t i = 0; i < fade_out; i++) {
+        double frac = (double)(i + 1) / (double)fade_out;
+        mix[n - fade_out + i] *= 0.5 * (1.0 + cos(M_PI * frac));
+    }
+
+    double peak = 0.0;
+    for (size_t i = 0; i < n; i++) {
+        double a = fabs(mix[i]);
+        if (a > peak) peak = a;
+    }
+    double scale = (peak > 1e-9) ? (0.50 / peak) : 0.0;
+
+    int16_t *pcm = malloc(n * sizeof(int16_t));
+    if (!pcm) {
+        free(mix);
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        double v = mix[i] * scale * 32767.0;
+        if (v > 32767.0) v = 32767.0;
+        if (v < -32767.0) v = -32767.0;
+        pcm[i] = (int16_t)llround(v);
+    }
+
+    free(mix);
+    *out_samples = pcm;
+    *out_frame_count = n;
+    *out_sample_rate = sr;
+    return true;
+}
+
 bool audio_synthesize_pcm(int id, int16_t **out_samples, size_t *out_frame_count,
                           unsigned int *out_sample_rate) {
     const MarkeeAlertInfo *info = audio_get_alert_info(id);
@@ -193,41 +230,7 @@ bool audio_synthesize_pcm(int id, int16_t **out_samples, size_t *out_frame_count
             return false;
     }
 
-    /* Smooth tail fade-out over the last 45 ms so the buffer ends cleanly at zero */
-    size_t fade_out = (size_t)(sr * 45U / 1000U);
-    if (fade_out > n / 4) fade_out = n / 4;
-    for (size_t i = 0; i < fade_out; i++) {
-        double frac = (double)(i + 1) / (double)fade_out;
-        double w = 0.5 * (1.0 + cos(M_PI * frac));
-        mix[n - fade_out + i] *= w;
-    }
-
-    /* Normalize to a comfortable, non-startling peak (~0.50 full scale, ~ -6 dBFS) */
-    double peak = 0.0;
-    for (size_t i = 0; i < n; i++) {
-        double a = fabs(mix[i]);
-        if (a > peak) peak = a;
-    }
-    const double target_peak = 0.50;
-    double scale = (peak > 1e-9) ? (target_peak / peak) : 0.0;
-
-    int16_t *pcm = malloc(n * sizeof(int16_t));
-    if (!pcm) {
-        free(mix);
-        return false;
-    }
-    for (size_t i = 0; i < n; i++) {
-        double v = mix[i] * scale * 32767.0;
-        if (v > 32767.0) v = 32767.0;
-        if (v < -32767.0) v = -32767.0;
-        pcm[i] = (int16_t)llround(v);
-    }
-
-    free(mix);
-    *out_samples = pcm;
-    *out_frame_count = n;
-    *out_sample_rate = sr;
-    return true;
+    return finalize_mix_to_pcm(mix, n, sr, out_samples, out_frame_count, out_sample_rate);
 }
 
 static bool parse_note_freq(const char *tok, double *out_hz, bool *out_rest) {
@@ -333,37 +336,7 @@ bool audio_synthesize_melody_pcm(const char *melody, int16_t **out_samples,
         cursor_sec += dur_sec;
     }
 
-    size_t fade_out = (size_t)(sr * 45U / 1000U);
-    if (fade_out > n / 4) fade_out = n / 4;
-    for (size_t i = 0; i < fade_out; i++) {
-        double frac = (double)(i + 1) / (double)fade_out;
-        mix[n - fade_out + i] *= 0.5 * (1.0 + cos(M_PI * frac));
-    }
-
-    double peak = 0.0;
-    for (size_t i = 0; i < n; i++) {
-        double a = fabs(mix[i]);
-        if (a > peak) peak = a;
-    }
-    double scale = (peak > 1e-9) ? (0.50 / peak) : 0.0;
-
-    int16_t *pcm = malloc(n * sizeof(int16_t));
-    if (!pcm) {
-        free(mix);
-        return false;
-    }
-    for (size_t i = 0; i < n; i++) {
-        double v = mix[i] * scale * 32767.0;
-        if (v > 32767.0) v = 32767.0;
-        if (v < -32767.0) v = -32767.0;
-        pcm[i] = (int16_t)llround(v);
-    }
-
-    free(mix);
-    *out_samples = pcm;
-    *out_frame_count = n;
-    *out_sample_rate = sr;
-    return true;
+    return finalize_mix_to_pcm(mix, n, sr, out_samples, out_frame_count, out_sample_rate);
 }
 
 MarkeeAudio *audio_create(bool open_device) {

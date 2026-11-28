@@ -969,11 +969,6 @@ static bool decode_base64(const char *s, uint8_t **out_buf, size_t *out_len) {
     return true;
 }
 
-static bool has_png_magic(const uint8_t *data, size_t len) {
-    static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    return data && len >= sizeof(sig) && memcmp(data, sig, sizeof(sig)) == 0;
-}
-
 /* Composite an RGBA32 image onto an RGB24 buffer at (place_x, place_y), clipped to (bw, bh).
  * If has_fill is true, alpha is blended against fill_c; otherwise against the existing pixel. */
 static void blit_rgba_buf(uint8_t *buf, int bw, int bh,
@@ -1188,7 +1183,7 @@ static bool exec_op_image(DrawStage *st, const JsonValue *obj, char *err_buf, si
         return false;
     }
 
-    if (has_png_magic(img_bytes, img_len)) {
+    if (display_has_png_magic(img_bytes, img_len)) {
         /* Static PNG: 'loop' is safely ignored if specified. */
         uint8_t *rgba = NULL;
         int iw = 0, ih = 0;

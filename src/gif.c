@@ -840,16 +840,10 @@ bool gif_decode_fit(const uint8_t *data, size_t len, int dst_w, int dst_h,
                                true, bg_r, bg_g, bg_b, out_gif, err_buf, err_size);
 }
 
-bool gif_decode_ex(const uint8_t *data, size_t len, int dst_w, int dst_h,
-                   uint8_t bg_r, uint8_t bg_g, uint8_t bg_b,
-                   MarkeeGif **out_gif, char *err_buf, size_t err_size) {
-    return gif_decode_fit(data, len, dst_w, dst_h, MARKEE_GIF_FIT_CROP,
-                          bg_r, bg_g, bg_b, out_gif, err_buf, err_size);
-}
-
 bool gif_decode(const uint8_t *data, size_t len, int dst_w, int dst_h,
                 MarkeeGif **out_gif, char *err_buf, size_t err_size) {
-    return gif_decode_ex(data, len, dst_w, dst_h, 0, 0, 0, out_gif, err_buf, err_size);
+    return gif_decode_fit(data, len, dst_w, dst_h, MARKEE_GIF_FIT_CROP,
+                          0, 0, 0, out_gif, err_buf, err_size);
 }
 
 bool gif_decode_placed(const uint8_t *data, size_t len, int dst_w, int dst_h,
@@ -1022,7 +1016,8 @@ static void quantize_frame_rgb(const uint8_t *rgb, size_t px_count,
         return;
     }
 
-    /* Fallback 6x6x6 uniform RGB cube (0..215) + 40-step grayscale ramp (216..255) */
+    /* Fallback 6x6x6 uniform RGB cube (0..215) */
+    memset(palette, 0, 256 * 3);
     size_t idx = 0;
     for (int r = 0; r < 6; r++) {
         for (int g = 0; g < 6; g++) {
@@ -1033,13 +1028,6 @@ static void quantize_frame_rgb(const uint8_t *rgb, size_t px_count,
                 idx++;
             }
         }
-    }
-    for (int k = 0; k < 40; k++) {
-        uint8_t v = (uint8_t)((k * 255) / 39);
-        palette[idx * 3 + 0] = v;
-        palette[idx * 3 + 1] = v;
-        palette[idx * 3 + 2] = v;
-        idx++;
     }
     for (size_t i = 0; i < px_count; i++) {
         int r = (rgb[i * 3 + 0] * 5 + 127) / 255;

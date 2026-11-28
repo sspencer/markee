@@ -38,6 +38,9 @@ typedef struct {
     bool save_position;
 } MarkeeConfig;
 
+/* Parse a WxH matrix resolution string (each axis MARKEE_MIN_DIM..MARKEE_MAX_DIM). */
+bool markee_parse_resolution(const char *s, int *out_w, int *out_h);
+
 /* Populate cfg with compiled-in defaults. */
 void markee_config_defaults(MarkeeConfig *cfg);
 

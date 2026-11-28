@@ -460,7 +460,7 @@ static void test_http_socket_api(void) {
 static void test_custom_resolution_api(void) {
     MarkeeDisplay disp;
     assert(display_init(&disp, 32, 8, true));
-    display_tick_demo(&disp, 0.5);
+    display_tick(&disp, 0.5);
 
     MarkeeServer *srv = server_start(&disp, "127.0.0.1", 0);
     assert(srv != NULL);

@@ -86,7 +86,8 @@ static bool parse_bool_val(const char *s, bool *out) {
     return false;
 }
 
-static bool parse_res(const char *s, int *out_w, int *out_h) {
+bool markee_parse_resolution(const char *s, int *out_w, int *out_h) {
+    if (!s || !*s || !out_w || !out_h) return false;
     char *sep = NULL;
     long w = strtol(s, &sep, 10);
     if (sep == s || (*sep != 'x' && *sep != 'X')) return false;
@@ -186,7 +187,7 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
         }
 
         if (strcasecmp(key, "resolution") == 0) {
-            if (!parse_res(val, &cfg->width, &cfg->height)) {
+            if (!markee_parse_resolution(val, &cfg->width, &cfg->height)) {
                 if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid resolution '%s'", line_no, val);
                 return false;
             }

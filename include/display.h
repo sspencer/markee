@@ -230,9 +230,10 @@ void display_set_demo(MarkeeDisplay *disp, bool active);
 bool display_is_demo_active(MarkeeDisplay *disp);
 uint64_t display_get_frames_received(MarkeeDisplay *disp);
 
-/* PNG I/O: decode an exact WxH PNG into the framebuffer, decode any PNG to RGBA32 (caller frees
- * *out_rgba with free()), or encode current pixels as a WxH 24-bit PNG (caller frees *out_png
- * with display_free_buffer()). */
+/* PNG I/O: check PNG header signature, decode an exact WxH PNG into the framebuffer, decode any PNG
+ * to RGBA32 (caller frees *out_rgba with free()), or encode current pixels as a WxH 24-bit PNG
+ * (caller frees *out_png with display_free_buffer()). */
+bool display_has_png_magic(const uint8_t *data, size_t len);
 MarkeeResult display_load_png(MarkeeDisplay *disp, const uint8_t *png_data, size_t png_len,
                               int *actual_w, int *actual_h);
 bool display_decode_png_rgba(MarkeeDisplay *disp, const uint8_t *png_data, size_t png_len,
@@ -244,11 +245,6 @@ void display_free_buffer(uint8_t *buf);
  * small), compositing transparent pixels and margins over (fill_r, fill_g, fill_b).
  * Displays frame 0 immediately and advances frames in display_tick().
  * Pass loop_override < 0 to honor the GIF's own loop setting (0 = infinite, >0 = total plays). */
-MarkeeResult display_load_gif(MarkeeDisplay *disp, const uint8_t *gif_data, size_t gif_len,
-                              int loop_override,
-                              uint8_t fill_r, uint8_t fill_g, uint8_t fill_b,
-                              MarkeeGifStatus *out_status,
-                              char *err_buf, size_t err_size);
 MarkeeResult display_load_gif_ex(MarkeeDisplay *disp, const uint8_t *gif_data, size_t gif_len,
                                  int loop_override, MarkeeGifFitMode fit, double speed,
                                  uint8_t fill_r, uint8_t fill_g, uint8_t fill_b,
@@ -278,7 +274,6 @@ bool display_get_notify_status(MarkeeDisplay *disp, double *out_ttl, double *out
 void display_set_idle_dim(MarkeeDisplay *disp, double timeout_sec, uint8_t idle_brightness);
 void display_get_idle_dim(MarkeeDisplay *disp, double *timeout_sec,
                           uint8_t *idle_brightness, bool *is_dimmed);
-void display_wake_activity(MarkeeDisplay *disp);
 
 /* Event ring buffer & long-poll / SSE wakeup helpers. */
 const char *display_event_type_name(MarkeeEventType type);
@@ -304,8 +299,5 @@ int display_take_pending_alert(MarkeeDisplay *disp);
 
 /* Advance 60 Hz animations (startup demo, active GIF animation, widget, or scrolling text). */
 void display_tick(MarkeeDisplay *disp, double time_sec);
-
-/* Backward-compatible alias for display_tick(). */
-void display_tick_demo(MarkeeDisplay *disp, double time_sec);
 
 #endif /* MARKEE_DISPLAY_H */

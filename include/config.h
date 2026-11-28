@@ -9,9 +9,7 @@
 #define MARKEE_CHANNELS              3
 #define MARKEE_REFRESH_HZ            60
 
-/* Backward-compatible default aliases */
-#define MARKEE_WIDTH                 MARKEE_DEFAULT_WIDTH
-#define MARKEE_HEIGHT                MARKEE_DEFAULT_HEIGHT
+/* Default frame byte size (72x16 RGB24) */
 #define MARKEE_FRAME_BYTES           (MARKEE_DEFAULT_WIDTH * MARKEE_DEFAULT_HEIGHT * MARKEE_CHANNELS)
 
 /* Target physical width of the default 72x16 LED matrix on screen (inches) */
