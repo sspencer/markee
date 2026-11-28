@@ -4,13 +4,16 @@
 #include <assert.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "audio.h"
@@ -2768,6 +2771,170 @@ static void test_cli_client(void) {
     printf("[PASS] CLI client (markee draw, --transition-ms, config.ini host/port/token, env + flag precedence)\n");
 }
 
+typedef struct {
+    MarkeeDisplay *disp;
+    atomic_bool running;
+} TickerArg;
+
+static void *ticker_thread_main(void *arg) {
+    TickerArg *ta = (TickerArg *)arg;
+    double t = 0.0;
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 2000000L}; /* 2 ms */
+    while (atomic_load(&ta->running)) {
+        display_tick(ta->disp, t);
+        t += 0.05;
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+
+static void test_concurrency_and_security_regressions(void) {
+    MarkeeDisplay disp;
+    assert(display_init(&disp, 72, 16, false));
+
+    /* 1. Startup auth token is active immediately on server_start_ex() */
+    {
+        MarkeeServer *auth_srv = server_start_ex(&disp, NULL, "127.0.0.1", 0, "boot-secret");
+        assert(auth_srv != NULL);
+        uint16_t aport = server_get_port(auth_srv);
+        HttpResp r = do_request(aport, "GET", "/info", NULL, NULL, 0);
+        assert(r.status == 401);
+        free(r.body);
+        r = do_request(aport, "GET", "/info?token=boot-secret", NULL, NULL, 0);
+        assert(r.status == 200);
+        free(r.body);
+        server_stop(auth_srv);
+    }
+
+    MarkeeServer *srv = server_start(&disp, "127.0.0.1", 0);
+    assert(srv != NULL);
+    uint16_t port = server_get_port(srv);
+    uint8_t pr = 0, pg = 0, pb = 0;
+
+    /* 2. Chunked transfer: valid multi-chunk succeeds, overflow chunk header -> 400 */
+    {
+        const char *good =
+            "POST /draw HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Transfer-Encoding: chunked\r\n"
+            "Connection: close\r\n\r\n"
+            "10\r\n[{\"op\":\"clear\",\"\r\n"
+            "10\r\ncolor\":\"#112233\"\r\n"
+            "2\r\n}]\r\n"
+            "0\r\n\r\n";
+        char *resp = raw_exchange(port, good, strlen(good));
+        assert(strncmp(resp, "HTTP/1.1 200", 12) == 0);
+        free(resp);
+        assert(display_get_pixel(&disp, 0, 0, &pr, &pg, &pb) == MARKEE_OK);
+        assert(pr == 0x11 && pg == 0x22 && pb == 0x33);
+
+        const char *overflow =
+            "POST /draw HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Transfer-Encoding: chunked\r\n"
+            "Connection: close\r\n\r\n"
+            "1\r\n[\r\n"
+            "ffffffffffffffff\r\n"
+            "AAAA\r\n";
+        resp = raw_exchange(port, overflow, strlen(overflow));
+        assert(strncmp(resp, "HTTP/1.1 400", 12) == 0);
+        free(resp);
+    }
+
+    /* 3. Huge draw coordinates do not hang or overflow signed ints */
+    {
+        const char *huge =
+            "[{\"op\":\"clear\"},"
+            "{\"op\":\"line\",\"x1\":-2000000000,\"y1\":8,\"x2\":2000000000,\"y2\":8,\"color\":\"red\"},"
+            "{\"op\":\"rect\",\"x\":2147483640,\"y\":0,\"w\":20,\"h\":20,\"fill\":\"blue\"}]";
+        HttpResp r = do_request(port, "POST", "/draw", "application/json", huge, strlen(huge));
+        assert(r.status == 200);
+        free(r.body);
+        assert(display_get_pixel(&disp, 36, 8, &pr, &pg, &pb) == MARKEE_OK);
+        assert(pr == 255 && pg == 0 && pb == 0);
+    }
+
+    /* 4. NaN query parameters are rejected with 400 */
+    {
+        const char *clear_op = "[{\"op\":\"clear\"}]";
+        HttpResp r = do_request(port, "POST", "/draw?ttl=nan", "application/json",
+                                clear_op, strlen(clear_op));
+        assert(r.status == 400);
+        free(r.body);
+        r = do_request(port, "POST", "/idle?timeout=nan", NULL, NULL, 0);
+        assert(r.status == 400);
+        free(r.body);
+        const char *tiny_gif = "GIF89a";
+        r = do_request(port, "POST", "/animate?speed=nan", "image/gif", tiny_gif, 6);
+        assert(r.status == 400);
+        free(r.body);
+    }
+
+    /* 5. Direct writes cancel any active transition immediately */
+    {
+        HttpResp r = do_request(port, "POST", "/fill?color=red", NULL, NULL, 0);
+        assert(r.status == 200);
+        free(r.body);
+        display_tick(&disp, 1.0);
+        const char *to_blue = "[{\"op\":\"clear\",\"color\":\"blue\"}]";
+        r = do_request(port, "POST", "/draw?transition=fade&transition_ms=5000",
+                       "application/json", to_blue, strlen(to_blue));
+        assert(r.status == 200);
+        free(r.body);
+        r = do_request(port, "POST", "/fill?color=green", NULL, NULL, 0);
+        assert(r.status == 200);
+        free(r.body);
+        display_tick(&disp, 1.5);
+        uint8_t snap[MARKEE_FRAME_BYTES];
+        assert(display_get_raw_rgb(&disp, snap, sizeof(snap)));
+        assert(snap[0] == 0 && snap[1] == 255 && snap[2] == 0);
+    }
+
+    /* 6. Concurrent monochrome recording + 60 Hz ticking has no UAF/race */
+    {
+        display_set_monochrome(&disp, true, 255, 191, 0);
+        TickerArg ta = {.disp = &disp, .running = true};
+        pthread_t th;
+        assert(pthread_create(&th, NULL, ticker_thread_main, &ta) == 0);
+
+        for (int i = 0; i < 15; i++) {
+            HttpResp r = do_request(port, "POST", "/record?fps=30&max_frames=30", NULL, NULL, 0);
+            assert(r.status == 200);
+            free(r.body);
+            struct timespec nap = {.tv_sec = 0, .tv_nsec = 8000000L};
+            nanosleep(&nap, NULL);
+            r = do_request(port, "DELETE", "/record", NULL, NULL, 0);
+            assert(r.status == 200 || r.status == 400);
+            free(r.body);
+        }
+
+        atomic_store(&ta.running, false);
+        pthread_join(th, NULL);
+        display_set_monochrome(&disp, false, 0, 0, 0);
+    }
+
+    /* 7. server_stop() safely drains active Keep-Alive and SSE connections */
+    {
+        int ka_fd = connect_local(port);
+        HttpResp r = do_request_on_fd(ka_fd, "GET", "/info", NULL, NULL, 0, true);
+        assert(r.status == 200);
+        free(r.body);
+
+        int sse_fd = connect_local(port);
+        const char *sse = "GET /events?stream=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        send_all(sse_fd, sse, strlen(sse));
+        char tmp[128];
+        assert(recv(sse_fd, tmp, sizeof(tmp), 0) > 0);
+
+        server_stop(srv);
+        close(ka_fd);
+        close(sse_fd);
+    }
+
+    display_destroy(&disp);
+    printf("[PASS] security & concurrency regressions (chunked overflow, auth startup, draw clipping, NaN, transition cancel, mono record race, shutdown drain)\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     SetTraceLogLevel(LOG_ERROR);
@@ -2790,6 +2957,7 @@ int main(void) {
     test_widgets_api();
     test_ini_config();
     test_cli_client();
+    test_concurrency_and_security_regressions();
 
     printf("\nAll markee tests passed!\n");
     return 0;
