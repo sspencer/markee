@@ -19,7 +19,7 @@ Generated from `/ponytail-audit` on `markee`. Items are worked top-to-bottom and
 ## Should fix
 
 - [x] **12. Chunked HTTP parsing and concurrent display/HTTP paths lack tests** (`tests/test_api.c`) — Add tests for chunked transfer (including overflow rejection), concurrent monochrome recording + ticking, and `server_stop()` with an active SSE/Keep-Alive client.
-- [ ] **13. `POST /draw` blocks the 60 Hz display while decoding PNG and GIF images** (`src/draw.c:L1713-1775`) — Snapshot `disp->pixels` under a short lock, run draw/decoding unlocked, and lock only to commit.
+- [x] **13. `POST /draw` blocks the 60 Hz display while decoding PNG and GIF images** (`src/draw.c:L1713-1775`) — Snapshot `disp->pixels` under a short lock, run draw/decoding unlocked, and lock only to commit.
 - [ ] **14. `GET /events` can silently drop events while advancing `last_id`** (`src/server.c:L1902-1923`) — Allocate `128 + n * 256` bytes and bound `elen` safely so no returned event is dropped.
 - [ ] **15. CLI client swallows `--sound` errors and breaks JSON on control characters** (`src/cli.c:L55-78, L346-363, L476-482`) — Share `json_escape()` in `json.h`/`json.c`, propagate `/alert` failure in `say`, and validate numeric CLI flags.
 - [ ] **16. Homebrew formula has wrong repo URL and placeholder SHA256** (`packaging/markee.rb:L3-5`) — Fix GitHub repo URL to `sspencer/markee` and add clear release stamping / remove broken URL mismatch.

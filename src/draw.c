@@ -1778,14 +1778,18 @@ bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_
     StagedGifs staged_gifs;
     memset(&staged_gifs, 0, sizeof(staged_gifs));
 
+    const int bw = disp->width;
+    const int bh = disp->height;
+
     pthread_mutex_lock(&disp->lock);
     memcpy(stage, disp->pixels, frame_bytes);
     memcpy(static_bg, disp->pixels, frame_bytes);
+    pthread_mutex_unlock(&disp->lock);
 
     bool ok = true;
     int executed = 0;
     for (size_t i = 0; i < root->u.arr.count; i++) {
-        if (!exec_single_op_buf(disp, stage, static_bg, disp->width, disp->height, frame_bytes,
+        if (!exec_single_op_buf(disp, stage, static_bg, bw, bh, frame_bytes,
                                 &next_scroll, &next_widget, &staged_gifs,
                                 root->u.arr.items[i], err_buf, err_size)) {
             ok = false;
@@ -1795,6 +1799,7 @@ bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_
     }
 
     if (ok) {
+        pthread_mutex_lock(&disp->lock);
         if (ttl_sec > 0.0) {
             display_notify_begin_unlocked(disp, ttl_sec);
         } else {
@@ -1839,10 +1844,10 @@ bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_
         disp->frame_seq++;
         display_push_event_unlocked(disp, MARKEE_EVT_FRAME, -1, -1,
                                     ttl_sec > 0.0 ? "notify" : "draw");
+        pthread_mutex_unlock(&disp->lock);
     } else {
         staged_gifs_clear(&staged_gifs);
     }
-    pthread_mutex_unlock(&disp->lock);
 
     free(stage);
     free(static_bg);
