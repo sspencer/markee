@@ -247,8 +247,6 @@ def build_ops(mode: str, m: Optional[Meeting], now: datetime, w: int) -> List[Di
     title_op = {"op": "text", "x": 12, "y": 1, "text": text, "font": "3x5", "color": "#c8d0dc",
                 "clip": [12, 1, w - 13, 5], **({"scroll": True, "speed": 16} if long else {})}
     ops: List[Dict[str, Any]] = [{"op": "clear"}, {"op": "icon", "name": "clock", "x": 2, "y": 4, "color": color}]
-    if not long:
-        ops.append(title_op)  # static ops must come before the countdown widget, which keeps the screen beneath it
     if mode == "later":
         local = start.astimezone()
         when = f"AT {local:%H:%M}" if local.date() == now.date() else local.strftime("%a %H:%M").upper()
@@ -258,8 +256,7 @@ def build_ops(mode: str, m: Optional[Meeting], now: datetime, w: int) -> List[Di
         ops.append({"op": "countdown", "x": 12, "y": 8, "seconds": max(1, round((target - now).total_seconds())),
                     "color": color, "done_text": "NOW" if mode != "now" else "OVER",
                     **({} if mode == "now" else {"sound": "chime"})})
-    if long:
-        ops.append(title_op)  # a scrolling text op must be the last op in a batch
+    ops.append(title_op)  # last: a scrolling text op must be the last op in a batch
     return ops
 
 
