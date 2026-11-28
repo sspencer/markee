@@ -31,6 +31,7 @@ struct MarkeeServer {
     int listen_fd;
     uint16_t port;
     char host[64];
+    pthread_mutex_t auth_lock;
     char auth_token[256];
     atomic_bool running;
     atomic_int active_clients;
@@ -688,16 +689,21 @@ static bool const_time_eq(const char *a, const char *b) {
     return diff == 0;
 }
 
-static bool request_authorized(const MarkeeServer *srv, const HttpRequest *req) {
-    if (!srv || srv->auth_token[0] == '\0') return true;
+static bool request_authorized(MarkeeServer *srv, const HttpRequest *req) {
+    if (!srv) return true;
+    char expected[sizeof(srv->auth_token)];
+    pthread_mutex_lock(&srv->auth_lock);
+    memcpy(expected, srv->auth_token, sizeof(expected));
+    pthread_mutex_unlock(&srv->auth_lock);
+    if (expected[0] == '\0') return true;
     if (strncasecmp(req->authorization, "Bearer ", 7) == 0) {
         const char *tok = req->authorization + 7;
         while (*tok == ' ' || *tok == '\t') tok++;
-        if (const_time_eq(tok, srv->auth_token)) return true;
+        if (const_time_eq(tok, expected)) return true;
     }
     char qtok[256];
     if (query_get(req->query, "token", qtok, sizeof(qtok)) &&
-        const_time_eq(qtok, srv->auth_token)) {
+        const_time_eq(qtok, expected)) {
         return true;
     }
     return false;
@@ -2178,7 +2184,8 @@ static void *accept_thread_main(void *arg) {
 }
 
 MarkeeServer *server_start_ex(MarkeeDisplay *disp, MarkeeAudio *audio,
-                              const char *host, uint16_t port) {
+                              const char *host, uint16_t port,
+                              const char *auth_token) {
     if (!disp) return NULL;
     if (!host || !*host) host = MARKEE_DEFAULT_HOST;
 
@@ -2242,18 +2249,28 @@ MarkeeServer *server_start_ex(MarkeeDisplay *disp, MarkeeAudio *audio,
     srv->listen_fd = fd;
     srv->port = port;
     snprintf(srv->host, sizeof(srv->host), "%s", host);
+    if (auth_token && *auth_token) {
+        snprintf(srv->auth_token, sizeof(srv->auth_token), "%s", auth_token);
+    }
     atomic_store(&srv->running, true);
     atomic_store(&srv->active_clients, 0);
     for (int i = 0; i < MARKEE_MAX_CLIENTS; i++) {
         srv->client_fds[i] = -1;
     }
+    if (pthread_mutex_init(&srv->auth_lock, NULL) != 0) {
+        close(fd);
+        free(srv);
+        return NULL;
+    }
     if (pthread_mutex_init(&srv->clients_lock, NULL) != 0) {
+        pthread_mutex_destroy(&srv->auth_lock);
         close(fd);
         free(srv);
         return NULL;
     }
     if (pthread_cond_init(&srv->clients_cond, NULL) != 0) {
         pthread_mutex_destroy(&srv->clients_lock);
+        pthread_mutex_destroy(&srv->auth_lock);
         close(fd);
         free(srv);
         return NULL;
@@ -2263,6 +2280,7 @@ MarkeeServer *server_start_ex(MarkeeDisplay *disp, MarkeeAudio *audio,
         perror("pthread_create");
         pthread_cond_destroy(&srv->clients_cond);
         pthread_mutex_destroy(&srv->clients_lock);
+        pthread_mutex_destroy(&srv->auth_lock);
         close(fd);
         free(srv);
         return NULL;
@@ -2272,16 +2290,18 @@ MarkeeServer *server_start_ex(MarkeeDisplay *disp, MarkeeAudio *audio,
 }
 
 MarkeeServer *server_start(MarkeeDisplay *disp, const char *host, uint16_t port) {
-    return server_start_ex(disp, NULL, host, port);
+    return server_start_ex(disp, NULL, host, port, NULL);
 }
 
 void server_set_token(MarkeeServer *srv, const char *token) {
     if (!srv) return;
+    pthread_mutex_lock(&srv->auth_lock);
     if (token && *token) {
         snprintf(srv->auth_token, sizeof(srv->auth_token), "%s", token);
     } else {
         srv->auth_token[0] = '\0';
     }
+    pthread_mutex_unlock(&srv->auth_lock);
 }
 
 uint16_t server_get_port(const MarkeeServer *srv) {
@@ -2314,6 +2334,7 @@ void server_stop(MarkeeServer *srv) {
 
     pthread_cond_destroy(&srv->clients_cond);
     pthread_mutex_destroy(&srv->clients_lock);
+    pthread_mutex_destroy(&srv->auth_lock);
     free(srv);
 }
 

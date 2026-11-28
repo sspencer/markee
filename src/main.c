@@ -423,15 +423,12 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    MarkeeServer *srv = server_start_ex(&display, audio, host, port);
+    MarkeeServer *srv = server_start_ex(&display, audio, host, port, auth_token);
     if (!srv) {
         fprintf(stderr, "Failed to start API server on %s:%u\n", host, (unsigned)port);
         audio_destroy(audio);
         display_destroy(&display);
         return 1;
-    }
-    if (auth_token && *auth_token) {
-        server_set_token(srv, auth_token);
     }
 
     uint16_t actual_port = server_get_port(srv);

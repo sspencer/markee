@@ -1092,7 +1092,7 @@ static void test_alert_http_api(void) {
     assert(audio != NULL);
     assert(!audio_is_ready(audio));
 
-    MarkeeServer *srv = server_start_ex(&disp, audio, "127.0.0.1", 0);
+    MarkeeServer *srv = server_start_ex(&disp, audio, "127.0.0.1", 0, NULL);
     assert(srv != NULL);
     uint16_t port = server_get_port(srv);
 
@@ -2225,7 +2225,7 @@ static void test_notify_ttl_api(void) {
     assert(display_init(&disp, 72, 16, false));
     MarkeeAudio *audio = audio_create(false);
     assert(audio != NULL);
-    MarkeeServer *srv = server_start_ex(&disp, audio, "127.0.0.1", 0);
+    MarkeeServer *srv = server_start_ex(&disp, audio, "127.0.0.1", 0, NULL);
     assert(srv != NULL);
     uint16_t port = server_get_port(srv);
     uint8_t pr, pg, pb;

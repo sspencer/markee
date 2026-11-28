@@ -13,9 +13,11 @@ typedef struct MarkeeServer MarkeeServer;
  * Returns NULL on failure. */
 MarkeeServer *server_start(MarkeeDisplay *disp, const char *host, uint16_t port);
 
-/* Same as server_start(), also attaching an optional alert audio engine (may be NULL). */
+/* Same as server_start(), also attaching an optional alert audio engine and Bearer token
+ * (either may be NULL) before accepting connections. */
 MarkeeServer *server_start_ex(MarkeeDisplay *disp, MarkeeAudio *audio,
-                              const char *host, uint16_t port);
+                              const char *host, uint16_t port,
+                              const char *auth_token);
 
 /* Configure an optional Bearer API token (NULL or "" disables authentication). */
 void server_set_token(MarkeeServer *srv, const char *token);
