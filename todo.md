@@ -12,7 +12,7 @@ Generated from `/ponytail-audit` on `markee`. Items are worked top-to-bottom and
 - [x] **6. `NaN` numbers bypass range checks and produce broken JSON** (`src/server.c:L974-983, L1125-1134, L1593-1603`, `src/main.c:L49-57, L357`, `src/ini.c:L195, L232, L288`) — Reject `NaN`/non-finite floats in all CLI, INI, and HTTP range checks.
 - [x] **7. Headless mode clock drifts slower than real time** (`src/main.c:L465-475`) — Drive headless `display_tick()` time from `clock_gettime(CLOCK_MONOTONIC)`.
 - [x] **8. Saving window position can wipe `config.ini` on error** (`src/ini.c:L389-460`) — Abort if reading an existing config fails, and write atomically via temp file + `rename()`.
-- [ ] **9. Dragging a borderless window fires fake click events** (`src/renderer.c:L396-475`) — Compare screen-space coordinates in `renderer_poll_click()` so dragging never emits a click/bezel event.
+- [x] **9. Dragging a borderless window fires fake click events** (`src/renderer.c:L396-475`) — Compare screen-space coordinates in `renderer_poll_click()` so dragging never emits a click/bezel event.
 - [ ] **10. Active transitions bleed into later clears and frame writes** (`src/display.c:L757-867, L1202-1236`) — Cancel active transition state on direct writes, GIF loads, demo toggles, and notification restores.
 - [ ] **11. Standalone macOS app bundle crashes on launch on Apple Silicon** (`packaging/build-macos-app.sh:L45-55`) — Ad-hoc re-sign the bundled dylib and executable with `codesign --force --sign -` after `install_name_tool`.
 

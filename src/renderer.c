@@ -393,16 +393,20 @@ void renderer_set_always_on_top(bool enabled) {
     }
 }
 
+static bool g_borderless_drag_moved = false;
+
 bool renderer_handle_drag(const MarkeeLayout *L) {
     static bool dragging = false;
     static Vector2 grab_offset = {0.0f, 0.0f};
 
     if (!L || !L->borderless) {
         dragging = false;
+        g_borderless_drag_moved = false;
         return false;
     }
 
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        g_borderless_drag_moved = false;
         Vector2 mp = GetMousePosition();
         Rectangle body = {L->body_x, L->body_y, L->body_w, L->body_h};
         if (CheckCollisionPointRec(mp, body)) {
@@ -419,6 +423,7 @@ bool renderer_handle_drag(const MarkeeLayout *L) {
             int ny = (int)roundf(wp.y + mp.y - grab_offset.y);
             if (nx != (int)roundf(wp.x) || ny != (int)roundf(wp.y)) {
                 SetWindowPosition(nx, ny);
+                g_borderless_drag_moved = true;
             }
         } else {
             dragging = false;
@@ -439,13 +444,16 @@ int renderer_poll_click(const MarkeeLayout *L, int *out_x, int *out_y, const cha
     if (out_btn) *out_btn = "";
     if (!L) return 0;
 
+    Vector2 wp = GetWindowPosition();
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         left_down = true;
-        left_start = GetMousePosition();
+        Vector2 p = GetMousePosition();
+        left_start = (Vector2){wp.x + p.x, wp.y + p.y};
     }
     if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
         right_down = true;
-        right_start = GetMousePosition();
+        Vector2 p = GetMousePosition();
+        right_start = (Vector2){wp.x + p.x, wp.y + p.y};
     }
 
     bool clicked = false;
@@ -454,18 +462,20 @@ int renderer_poll_click(const MarkeeLayout *L, int *out_x, int *out_y, const cha
 
     if (left_down && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
         left_down = false;
+        bool moved = g_borderless_drag_moved;
+        g_borderless_drag_moved = false;
         mp = GetMousePosition();
-        float dx = mp.x - left_start.x;
-        float dy = mp.y - left_start.y;
-        if (dx * dx + dy * dy <= 36.0f) {
+        float dx = (wp.x + mp.x) - left_start.x;
+        float dy = (wp.y + mp.y) - left_start.y;
+        if (!moved && dx * dx + dy * dy <= 36.0f) {
             clicked = true;
             btn = "left";
         }
     } else if (right_down && IsMouseButtonReleased(MOUSE_BUTTON_RIGHT)) {
         right_down = false;
         mp = GetMousePosition();
-        float dx = mp.x - right_start.x;
-        float dy = mp.y - right_start.y;
+        float dx = (wp.x + mp.x) - right_start.x;
+        float dy = (wp.y + mp.y) - right_start.y;
         if (dx * dx + dy * dy <= 36.0f) {
             clicked = true;
             btn = "right";
