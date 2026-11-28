@@ -9,7 +9,7 @@ The screenshots are 72×16 frames read back from markee with `GET /frame?format=
 | | |
 |---|---|
 | **Status and alerts** | [claude_hook](#claude_hookpy) · [run](#runpy) · [git_watch](#git_watchpy) · [pr_watch](#pr_watchpy) · [uptime](#uptimepy) · [log_watch](#log_watchpy) · [mcp_server](#mcp_serverpy) |
-| **Everyday info** | [weather](#weatherpy) · [sky](#skypy) · [next_meeting](#next_meetingpy) · [pomodoro](#pomodoropy) · [now_playing](#now_playingpy) · [sysmon](#sysmonpy) · [carousel](#carouselpy) |
+| **Everyday info** | [led_clock](#led_clockpy) · [weather](#weatherpy) · [sky](#skypy) · [next_meeting](#next_meetingpy) · [pomodoro](#pomodoropy) · [now_playing](#now_playingpy) · [sysmon](#sysmonpy) · [carousel](#carouselpy) |
 | **Graphics and play** | [demo](#demopy) · [life](#lifepy) · [shapes](#shapespy) · [jump](#jumppy) · [ops.json](#opsjson) |
 
 ---
@@ -115,6 +115,17 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
 ---
 
 ## Everyday info
+
+### led_clock.py
+
+![led_clock.py: red seven-segment 2:58 with the PM dot](examples/led_clock.png)
+
+A clock as large as the display allows, drawn in a seven-segment font like an old LED alarm clock, with faint unlit segments and a colon that blinks every second. In 12-hour mode (the default) a small dot after the time means PM; no dot means AM. Click the display, press `Space` or `Enter` in the markee window, or tap the bezel to cycle the color: red, green, amber, blue, white.
+
+```bash
+python3 examples/led_clock.py
+python3 examples/led_clock.py --24h --color green   # colors: red, green, amber, blue, white
+```
 
 ### weather.py
 

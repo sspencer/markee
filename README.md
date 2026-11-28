@@ -324,6 +324,7 @@ Zero-dependency Python 3 integrations live in `examples/`. **[docs/examples.md](
 - [`examples/pr_watch.py`](examples/pr_watch.py) — GitHub pull request monitor via the `gh` CLI: title, review state, CI summary, and a per-check pass/fail/running strip, with a sound when CI finishes or the PR merges (`python3 examples/pr_watch.py 42`)
 - [`examples/shapes.py`](examples/shapes.py) — Randomly placed rects and ovals with random fill and outline colors, added at a steady rate (`python3 examples/shapes.py --count 25 --rate 10`; count `1..1000`, rate `1..60` per second)
 - [`examples/carousel.py`](examples/carousel.py) — Rotating status carousel daemon (`clock`, `date`, `sys`, `git`, `weather`, custom `--card` slides) with smooth transitions and `Space`/bezel advance (`python3 examples/carousel.py --cards clock,date,sys,git`)
+- [`examples/led_clock.py`](examples/led_clock.py) — Big seven-segment LED alarm-clock face with a blinking colon and a PM dot; click to cycle red, green, amber, blue and white (`python3 examples/led_clock.py --24h --color amber`)
 - [`examples/weather.py`](examples/weather.py) — Current conditions, temperature, a 12-hour temperature line and rain chances from Open-Meteo, no API key (`python3 examples/weather.py --city London`)
 - [`examples/sky.py`](examples/sky.py) — Sunrise, sunset, day length, a daylight bar and the moon phase, computed locally (`python3 examples/sky.py --lat 51.48 --lon 0.0`)
 - [`examples/next_meeting.py`](examples/next_meeting.py) — Next meeting from any `.ics` calendar, with a live countdown, a two-minute warning and a chime at the start (`python3 examples/next_meeting.py --ics ~/calendar.ics`)
@@ -440,6 +441,7 @@ markee/
 │   ├── pr_watch.py      # GitHub pull request monitor via the gh CLI
 │   ├── shapes.py        # Random colored rects and ovals
 │   ├── carousel.py      # Rotating status carousel daemon with transitions
+│   ├── led_clock.py     # Seven-segment LED alarm clock, click to change color
 │   ├── weather.py       # Open-Meteo weather with temperature trend
 │   ├── sky.py           # Sunrise, sunset, day length, and moon phase
 │   ├── next_meeting.py  # Next meeting countdown from an .ics calendar
