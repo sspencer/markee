@@ -673,6 +673,15 @@ static bool request_authorized(MarkeeServer *srv, const HttpRequest *req) {
     return false;
 }
 
+/* An /events request that asks for a Server-Sent Events stream instead of a JSON list. */
+static bool is_sse_request(const HttpRequest *req) {
+    char val[32];
+    return contains_ci(req->accept, "text/event-stream") ||
+           (query_get(req->query, "stream", val, sizeof(val)) &&
+            strcmp(val, "0") != 0 && strcasecmp(val, "false") != 0) ||
+           (query_get(req->query, "format", val, sizeof(val)) && strcasecmp(val, "sse") == 0);
+}
+
 /* Without a token, any web page the user visits could drive the display through open CORS.
  * So browser requests (they carry Origin) must come from a loopback page or from markee's own
  * origin (the /ui page). Non-browser clients send no Origin and are unaffected.
@@ -1873,13 +1882,7 @@ static bool handle_events(MarkeeServer *srv, int fd, const HttpRequest *req) {
             since_id = (uint64_t)v;
         }
 
-        bool want_sse = contains_ci(req->accept, "text/event-stream") ||
-                        (query_get(req->query, "stream", val, sizeof(val)) &&
-                         strcmp(val, "0") != 0 && strcasecmp(val, "false") != 0) ||
-                        (query_get(req->query, "format", val, sizeof(val)) &&
-                         strcasecmp(val, "sse") == 0);
-
-        if (want_sse) {
+        if (is_sse_request(req)) {
             int max_events = 0; /* 0 = unlimited */
             if (query_get(req->query, "max", val, sizeof(val))) {
                 if (!parse_int_param(val, &max_events) || max_events < 0) {
@@ -2162,9 +2165,7 @@ static void *client_thread_main(void *arg) {
         handle_request(srv, fd, &req);
         bool sse_close = (strcmp(req.method, "GET") == 0 &&
                           (strcmp(req.path, "/events") == 0 || strcmp(req.path, "/api/events") == 0) &&
-                          (contains_ci(req.accept, "text/event-stream") ||
-                           strstr(req.query, "stream=") != NULL ||
-                           strstr(req.query, "format=sse") != NULL));
+                          is_sse_request(&req));
         free(req.body);
 
         if (!req.keep_alive || sse_close) {

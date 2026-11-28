@@ -3010,11 +3010,23 @@ static void test_audit2_fixes(void) {
         server_stop(tsrv);
     }
 
+    /* 3. /events?stream=0 returns JSON and keeps the connection alive */
+    {
+        int fd = connect_local(port);
+        HttpResp r = do_request_on_fd(fd, "GET", "/events?stream=0", NULL, NULL, 0, true);
+        assert(r.status == 200);
+        free(r.body);
+        r = do_request_on_fd(fd, "GET", "/info", NULL, NULL, 0, true);
+        assert(r.status == 200);
+        free(r.body);
+        close(fd);
+    }
+
     /* AUDIT2_NEXT */
 
     server_stop(srv);
     display_destroy(&disp);
-    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin)\n");
+    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive)\n");
 }
 
 int main(void) {
