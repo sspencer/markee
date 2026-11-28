@@ -672,21 +672,9 @@ static bool request_authorized(MarkeeServer *srv, const HttpRequest *req) {
     return false;
 }
 
-static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
+static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req) {
     MarkeeDisplay *disp = srv->disp;
     bool ka = req->keep_alive;
-
-    if (strcmp(req->method, "OPTIONS") == 0) {
-        send_response(fd, 204, "No Content", "text/plain", "", 0, ka);
-        return;
-    }
-
-    if (!request_authorized(srv, req)) {
-        const char *body = "{\"error\":\"unauthorized; provide Authorization: Bearer <token> or ?token=\"}";
-        send_response_ex(fd, 401, "Unauthorized", "application/json",
-                         body, strlen(body), ka, "WWW-Authenticate: Bearer\r\n");
-        return;
-    }
 
     /* GET /ui: embedded single-page Web Playground */
     if (strcmp(req->method, "GET") == 0 &&
@@ -694,7 +682,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         size_t html_len = 0;
         const char *html = webui_html(&html_len);
         send_response(fd, 200, "OK", "text/html; charset=utf-8", html, html_len, ka);
-        return;
+        return true;
     }
 
     /* GET / or GET /info */
@@ -738,8 +726,15 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                  audio_is_ready(srv->audio) ? "true" : "false",
                  MARKEE_ALERT_COUNT);
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
+
+    return false;
+}
+
+static bool handle_frame_io(MarkeeServer *srv, int fd, const HttpRequest *req) {
+    MarkeeDisplay *disp = srv->disp;
+    bool ka = req->keep_alive;
 
     /* GET /frame, /frame.png, /frame.rgb, /api/frame */
     if (strcmp(req->method, "GET") == 0 &&
@@ -756,12 +751,12 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             if (!raw) {
                 send_json(fd, 500, "Internal Server Error",
                           "{\"error\":\"out of memory\"}", ka);
-                return;
+                return true;
             }
             display_get_raw_rgb(disp, raw, disp->frame_bytes);
             send_response(fd, 200, "OK", "application/octet-stream", raw, disp->frame_bytes, ka);
             free(raw);
-            return;
+            return true;
         }
 
         uint8_t *png = NULL;
@@ -769,11 +764,11 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         if (display_encode_png(disp, &png, &png_len) != MARKEE_OK) {
             send_json(fd, 500, "Internal Server Error",
                       "{\"error\":\"failed to encode PNG\"}", ka);
-            return;
+            return true;
         }
         send_response(fd, 200, "OK", "image/png", png, png_len, ka);
         display_free_buffer(png);
-        return;
+        return true;
     }
 
     /* POST or PUT /frame, /frame.png, /frame.rgb, /api/frame */
@@ -786,7 +781,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                      "{\"error\":\"empty body; send a %dx%d PNG or %zu raw RGB bytes\"}",
                      disp->width, disp->height, disp->frame_bytes);
             send_json(fd, 400, "Bad Request", err, ka);
-            return;
+            return true;
         }
 
         bool is_raw_path = (strcmp(req->path, "/frame.rgb") == 0);
@@ -802,7 +797,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                          "{\"ok\":true,\"format\":\"png\",\"width\":%d,\"height\":%d}",
                          disp->width, disp->height);
                 send_json(fd, 200, "OK", ok, ka);
-                return;
+                return true;
             }
             char err[192];
             if (res == MARKEE_ERR_WRONG_DIMENSIONS) {
@@ -813,7 +808,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                 snprintf(err, sizeof(err), "{\"error\":\"invalid PNG data\"}");
             }
             send_json(fd, 400, "Bad Request", err, ka);
-            return;
+            return true;
         }
 
         /* Raw 24-bit RGB payload (W * H * 3 bytes) */
@@ -824,7 +819,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                      "{\"ok\":true,\"format\":\"rgb24\",\"width\":%d,\"height\":%d}",
                      disp->width, disp->height);
             send_json(fd, 200, "OK", ok, ka);
-            return;
+            return true;
         }
 
         char err[192];
@@ -832,8 +827,15 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                  "{\"error\":\"expected %dx%d PNG or %zu raw RGB bytes, got %zu bytes\"}",
                  disp->width, disp->height, disp->frame_bytes, req->body_len);
         send_json(fd, 400, "Bad Request", err, ka);
-        return;
+        return true;
     }
+
+    return false;
+}
+
+static bool handle_animate(MarkeeServer *srv, int fd, const HttpRequest *req) {
+    MarkeeDisplay *disp = srv->disp;
+    bool ka = req->keep_alive;
 
     /* POST /animate/pause or /animate/resume */
     if (strcmp(req->method, "POST") == 0 &&
@@ -843,7 +845,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         char json[96];
         snprintf(json, sizeof(json), "{\"ok\":true,\"paused\":%s}", paused ? "true" : "false");
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* POST or PUT /animate/speed */
@@ -872,13 +874,13 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         if (!ok) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"speed must be a number in 0.1..10.0\"}", ka);
-            return;
+            return true;
         }
         display_set_gif_speed(disp, spd);
         char json[96];
         snprintf(json, sizeof(json), "{\"ok\":true,\"speed\":%.2f}", spd);
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* GET /animate or /api/animate */
@@ -905,7 +907,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         } else {
             send_json(fd, 200, "OK", "{\"active\":false}", ka);
         }
-        return;
+        return true;
     }
 
     /* DELETE /animate or /api/animate */
@@ -913,7 +915,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         (strcmp(req->path, "/animate") == 0 || strcmp(req->path, "/api/animate") == 0)) {
         display_stop_gif(disp);
         send_json(fd, 200, "OK", "{\"ok\":true,\"active\":false}", ka);
-        return;
+        return true;
     }
 
     /* POST or PUT /animate or /api/animate: animated or static GIF payload */
@@ -922,7 +924,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         if (!req->body || req->body_len == 0) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"empty body; send a GIF image payload\"}", ka);
-            return;
+            return true;
         }
 
         int loop_override = -1;
@@ -933,7 +935,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"loop must be a non-negative integer (0 = infinite)\"}",
                           ka);
-                return;
+                return true;
             }
             loop_override = lv;
         }
@@ -944,7 +946,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             if (!gif_parse_fit_mode(fit_val, &fit)) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"fit must be 'crop', 'contain', or 'stretch'\"}", ka);
-                return;
+                return true;
             }
         }
 
@@ -956,7 +958,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             if (end == spd_val || *end != '\0' || !(d >= 0.1 && d <= 10.0)) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"speed must be a number in 0.1..10.0\"}", ka);
-                return;
+                return true;
             }
             speed = d;
         }
@@ -968,7 +970,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"invalid fill color (expected RRGGBB, 0xRRGGBB, RGB, or color name)\"}",
                           ka);
-                return;
+                return true;
             }
         }
 
@@ -978,7 +980,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                                 fill_r, fill_g, fill_b,
                                 &st, err, sizeof(err)) != MARKEE_OK) {
             send_error(fd, 400, "Bad Request", err[0] ? err : "invalid GIF data", ka);
-            return;
+            return true;
         }
 
         char json[360];
@@ -996,8 +998,15 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                  st.fill_r, st.fill_g, st.fill_b,
                  st.active ? "true" : "false");
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
+
+    return false;
+}
+
+static bool handle_pixel_ops(MarkeeServer *srv, int fd, const HttpRequest *req) {
+    MarkeeDisplay *disp = srv->disp;
+    bool ka = req->keep_alive;
 
     /* DELETE /frame or POST /clear */
     if ((strcmp(req->method, "DELETE") == 0 &&
@@ -1005,7 +1014,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/clear") == 0)) {
         display_clear(disp, true);
         send_json(fd, 200, "OK", "{\"ok\":true}", ka);
-        return;
+        return true;
     }
 
     /* POST /fill */
@@ -1018,7 +1027,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"provide ?color=(RRGGBB, 0xRRGGBB, RGB, or name), ?r=..&g=..&b=.., or JSON {color} / {r,g,b}\"}",
                       ka);
-            return;
+            return true;
         }
         display_fill(disp, r, g, b, true);
         char json[128];
@@ -1026,7 +1035,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                  "{\"ok\":true,\"r\":%u,\"g\":%u,\"b\":%u,\"hex\":\"#%02x%02x%02x\"}",
                  r, g, b, r, g, b);
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* GET /pixel?x=..&y=.. */
@@ -1037,7 +1046,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             !query_get(req->query, "y", yv, sizeof(yv)) || !parse_int_param(yv, &y)) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"provide integer query parameters x and y\"}", ka);
-            return;
+            return true;
         }
         uint8_t r = 0, g = 0, b = 0;
         if (display_get_pixel(disp, x, y, &r, &g, &b) != MARKEE_OK) {
@@ -1046,14 +1055,14 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                      "{\"error\":\"pixel coordinates out of range (0..%d, 0..%d)\"}",
                      disp->width - 1, disp->height - 1);
             send_json(fd, 400, "Bad Request", err, ka);
-            return;
+            return true;
         }
         char json[128];
         snprintf(json, sizeof(json),
                  "{\"x\":%d,\"y\":%d,\"r\":%u,\"g\":%u,\"b\":%u,\"hex\":\"#%02x%02x%02x\"}",
                  x, y, r, g, b, r, g, b);
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* POST or PUT /pixel */
@@ -1073,7 +1082,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         if (!got) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"provide x, y and color (RRGGBB, 0xRRGGBB, RGB, name, or r,g,b)\"}", ka);
-            return;
+            return true;
         }
         if (display_set_pixel(disp, x, y, r, g, b, true) != MARKEE_OK) {
             char err[128];
@@ -1081,15 +1090,22 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                      "{\"error\":\"pixel coordinates out of range (0..%d, 0..%d)\"}",
                      disp->width - 1, disp->height - 1);
             send_json(fd, 400, "Bad Request", err, ka);
-            return;
+            return true;
         }
         char json[128];
         snprintf(json, sizeof(json),
                  "{\"ok\":true,\"x\":%d,\"y\":%d,\"r\":%u,\"g\":%u,\"b\":%u}",
                  x, y, r, g, b);
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
+
+    return false;
+}
+
+static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest *req) {
+    MarkeeDisplay *disp = srv->disp;
+    bool ka = req->keep_alive;
 
     /* POST or PUT /draw (and /api/draw): JSON array of one or more draw ops (optional ?ttl=<sec>) */
     if ((strcmp(req->method, "POST") == 0 || strcmp(req->method, "PUT") == 0) &&
@@ -1097,7 +1113,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         if (!req->body || req->body_len == 0) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"empty body; send a JSON array of one or more draw operations\"}", ka);
-            return;
+            return true;
         }
         double ttl_sec = 0.0;
         char ttl_val[32];
@@ -1107,7 +1123,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             if (end == ttl_val || *end != '\0' || !(d >= 0.0 && d <= 86400.0)) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"ttl must be a number in 0..86400 seconds\"}", ka);
-                return;
+                return true;
             }
             ttl_sec = d;
         }
@@ -1117,7 +1133,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"invalid transition (fade, dip, slide-left, slide-right, slide-up, slide-down, wipe, wipe-left, wipe-up, wipe-down, split, center-out, blinds, dissolve) or transition_ms (50..5000)\"}",
                       ka);
-            return;
+            return true;
         }
         uint8_t *tr_from = NULL;
         if (tr_type != MARKEE_TRANS_NONE) {
@@ -1131,7 +1147,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                                 &executed, err, sizeof(err))) {
             free(tr_from);
             send_error(fd, 400, "Bad Request", err[0] ? err : "invalid draw request", ka);
-            return;
+            return true;
         }
         if (tr_from) {
             display_activate_transition(disp, tr_from, tr_type, tr_ms);
@@ -1144,7 +1160,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             snprintf(json, sizeof(json), "{\"ok\":true,\"ops\":%d}", executed);
         }
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* GET /notify or /api/notify */
@@ -1159,7 +1175,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         } else {
             send_json(fd, 200, "OK", "{\"active\":false}", ka);
         }
-        return;
+        return true;
     }
 
     /* DELETE /notify or /api/notify: dismiss active notification and restore prior display */
@@ -1170,7 +1186,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         snprintf(json, sizeof(json), "{\"ok\":true,\"dismissed\":%s}",
                  dismissed ? "true" : "false");
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* POST or PUT /notify or /api/notify: transient notification banner or draw batch with TTL */
@@ -1184,7 +1200,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             if (end == val || *end != '\0' || !(d > 0.0) || d > 86400.0) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"ttl must be > 0 and <= 86400 seconds\"}", ka);
-                return;
+                return true;
             }
             ttl_sec = d;
         }
@@ -1198,13 +1214,13 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             if (!draw_exec_json_ttl(disp, (const char *)req->body, req->body_len, ttl_sec,
                                     &executed, err, sizeof(err))) {
                 send_error(fd, 400, "Bad Request", err[0] ? err : "invalid notify draw batch", ka);
-                return;
+                return true;
             }
             char json[128];
             snprintf(json, sizeof(json), "{\"ok\":true,\"ops\":%d,\"ttl_sec\":%.2f}",
                      executed, ttl_sec);
             send_json(fd, 200, "OK", json, ka);
-            return;
+            return true;
         }
 
         char text[256] = {0};
@@ -1239,14 +1255,14 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                 json_free(bj);
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"sound must be 1..3 or ding, chime, bell\"}", ka);
-                return;
+                return true;
             }
         }
         if (!extract_alert_volume(req, bj, &volume)) {
             json_free(bj);
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"volume must be an integer 0..100\"}", ka);
-            return;
+            return true;
         }
 
         if (bj && bj->type == JSON_OBJECT) {
@@ -1273,7 +1289,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                     json_free(bj);
                     send_json(fd, 400, "Bad Request",
                               "{\"error\":\"ttl must be > 0 and <= 86400 seconds\"}", ka);
-                    return;
+                    return true;
                 }
                 ttl_sec = d;
             }
@@ -1293,7 +1309,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                     json_free(bj);
                     send_json(fd, 400, "Bad Request",
                               "{\"error\":\"sound must be 1..3 or ding, chime, bell\"}", ka);
-                    return;
+                    return true;
                 }
             }
         } else if (!text[0] && req->body && req->body_len > 0 && !bj) {
@@ -1312,7 +1328,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"provide notification 'text', plain-text body, or a /draw JSON array\"}",
                       ka);
-            return;
+            return true;
         }
 
         int tw = draw_measure_text(text, font);
@@ -1354,7 +1370,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         if (!draw_exec_json_ttl(disp, batch, strlen(batch), ttl_sec,
                                 &executed, err, sizeof(err))) {
             send_error(fd, 400, "Bad Request", err[0] ? err : "invalid notification parameters", ka);
-            return;
+            return true;
         }
         if (sound_id > 0) {
             audio_trigger(srv->audio, sound_id, (uint8_t)volume);
@@ -1364,8 +1380,15 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         snprintf(json, sizeof(json), "{\"ok\":true,\"ttl_sec\":%.2f,\"scroll\":%s}",
                  ttl_sec, do_scroll ? "true" : "false");
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
+
+    return false;
+}
+
+static bool handle_display_controls(MarkeeServer *srv, int fd, const HttpRequest *req) {
+    MarkeeDisplay *disp = srv->disp;
+    bool ka = req->keep_alive;
 
     /* GET /monochrome */
     if (strcmp(req->method, "GET") == 0 &&
@@ -1382,7 +1405,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             snprintf(json, sizeof(json), "{\"enabled\":false,\"color\":null}");
         }
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* DELETE /monochrome */
@@ -1390,7 +1413,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         (strcmp(req->path, "/monochrome") == 0 || strcmp(req->path, "/mono") == 0)) {
         display_set_monochrome(disp, false, 0, 0, 0);
         send_json(fd, 200, "OK", "{\"ok\":true,\"enabled\":false,\"color\":null}", ka);
-        return;
+        return true;
     }
 
     /* POST or PUT /monochrome (also /mono):
@@ -1472,13 +1495,13 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"provide a 24-bit color (e.g. #00ff00, #ffbf00, amber) or 'off'/'none' to disable\"}",
                       ka);
-            return;
+            return true;
         }
 
         if (disable) {
             display_set_monochrome(disp, false, 0, 0, 0);
             send_json(fd, 200, "OK", "{\"ok\":true,\"enabled\":false,\"color\":null}", ka);
-            return;
+            return true;
         }
 
         display_set_monochrome(disp, true, mc.r, mc.g, mc.b);
@@ -1487,7 +1510,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                  "{\"ok\":true,\"enabled\":true,\"r\":%u,\"g\":%u,\"b\":%u,\"hex\":\"#%02x%02x%02x\"}",
                  mc.r, mc.g, mc.b, mc.r, mc.g, mc.b);
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* GET /brightness */
@@ -1496,7 +1519,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         snprintf(json, sizeof(json), "{\"brightness\":%u}",
                  (unsigned)display_get_brightness(disp));
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* POST or PUT /brightness */
@@ -1524,13 +1547,13 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         if (!ok || b < 0 || b > 100) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"brightness must be an integer 0..100\"}", ka);
-            return;
+            return true;
         }
         display_set_brightness(disp, (uint8_t)b);
         char json[64];
         snprintf(json, sizeof(json), "{\"ok\":true,\"brightness\":%d}", b);
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* GET /idle */
@@ -1545,7 +1568,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                  timeout > 0.0 ? "true" : "false", timeout, (unsigned)ib,
                  dimmed ? "true" : "false");
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* DELETE /idle */
@@ -1555,7 +1578,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         display_get_idle_dim(disp, &timeout, &ib, NULL);
         display_set_idle_dim(disp, 0.0, ib);
         send_json(fd, 200, "OK", "{\"ok\":true,\"enabled\":false,\"timeout_sec\":0}", ka);
-        return;
+        return true;
     }
 
     /* POST or PUT /idle */
@@ -1612,7 +1635,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"provide timeout (0..86400 sec) and/or brightness (0..100)\"}",
                       ka);
-            return;
+            return true;
         }
 
         display_set_idle_dim(disp, timeout, (uint8_t)ib);
@@ -1621,7 +1644,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                  "{\"ok\":true,\"enabled\":%s,\"timeout_sec\":%.2f,\"brightness\":%d}",
                  timeout > 0.0 ? "true" : "false", timeout, ib);
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* POST /demo */
@@ -1636,8 +1659,14 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         snprintf(json, sizeof(json), "{\"ok\":true,\"demo_active\":%s}",
                  enabled ? "true" : "false");
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
+
+    return false;
+}
+
+static bool handle_alert(MarkeeServer *srv, int fd, const HttpRequest *req) {
+    bool ka = req->keep_alive;
 
     /* GET /alert, /alerts, /api/alert, /api/alerts */
     if (strcmp(req->method, "GET") == 0 &&
@@ -1659,7 +1688,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             snprintf(json + off, sizeof(json) - (size_t)off, "]}");
         }
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* POST /alert/<id|name> or POST /api/alert/<id|name> */
@@ -1672,7 +1701,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                 snprintf(msg, sizeof(msg),
                          "unknown alert sound '%s' (valid: 1/ding, 2/chime, 3/bell)", seg);
                 send_error(fd, 404, "Not Found", msg, ka);
-                return;
+                return true;
             }
             JsonValue *bj = NULL;
             if (req->body && req->body_len > 0) {
@@ -1685,7 +1714,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                         send_json(fd, 400, "Bad Request",
                                   "{\"error\":\"optional body must be a JSON object (e.g. {\\\"volume\\\":80})\"}",
                                   ka);
-                        return;
+                        return true;
                     }
                 }
             }
@@ -1695,7 +1724,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             if (!vol_ok) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"volume must be an integer 0..100\"}", ka);
-                return;
+                return true;
             }
             const MarkeeAlertInfo *info = audio_get_alert_info(sound_id);
             bool played = audio_trigger(srv->audio, sound_id, (uint8_t)volume);
@@ -1704,7 +1733,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                      "{\"ok\":true,\"id\":%d,\"name\":\"%s\",\"volume\":%d,\"played\":%s}",
                      info->id, info->name, volume, played ? "true" : "false");
             send_json(fd, 200, "OK", json, ka);
-            return;
+            return true;
         }
     }
 
@@ -1721,7 +1750,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             json_free(bj);
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"volume must be an integer 0..100\"}", ka);
-            return;
+            return true;
         }
 
         /* Optional custom melody sequence: ?melody=C5:120,E5:120,G5:240 or JSON {"melody":"..."} */
@@ -1738,7 +1767,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"invalid melody syntax (e.g. C5:120,E5:120,G5:240; R for rest)\"}",
                           ka);
-                return;
+                return true;
             }
             char esc[320], json[448];
             json_escape(melody, esc, sizeof(esc));
@@ -1746,7 +1775,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                      "{\"ok\":true,\"melody\":\"%s\",\"volume\":%d,\"played\":%s}",
                      esc, volume, played ? "true" : "false");
             send_json(fd, 200, "OK", json, ka);
-            return;
+            return true;
         }
 
         if (query_get(req->query, "sound", val, sizeof(val)) ||
@@ -1782,7 +1811,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         if (!sound_ok) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"sound must be 1..3 or one of: ding, chime, bell\"}", ka);
-            return;
+            return true;
         }
 
         const MarkeeAlertInfo *info = audio_get_alert_info(sound_id);
@@ -1792,8 +1821,15 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                  "{\"ok\":true,\"id\":%d,\"name\":\"%s\",\"volume\":%d,\"played\":%s}",
                  info->id, info->name, volume, played ? "true" : "false");
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
+
+    return false;
+}
+
+static bool handle_events(MarkeeServer *srv, int fd, const HttpRequest *req) {
+    MarkeeDisplay *disp = srv->disp;
+    bool ka = req->keep_alive;
 
     /* GET /events or /api/events (JSON polling, long-poll ?wait=ms, or SSE ?stream=1 / Accept: text/event-stream) */
     if (strcmp(req->method, "GET") == 0 &&
@@ -1806,7 +1842,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             if (end == val || *end != '\0') {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"since must be a non-negative integer\"}", ka);
-                return;
+                return true;
             }
             since_id = (uint64_t)v;
         }
@@ -1823,7 +1859,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                 if (!parse_int_param(val, &max_events) || max_events < 0) {
                     send_json(fd, 400, "Bad Request",
                               "{\"error\":\"max must be a non-negative integer\"}", ka);
-                    return;
+                    return true;
                 }
             }
             const char *sse_hdr =
@@ -1833,7 +1869,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                 "Access-Control-Allow-Origin: *\r\n"
                 "Connection: close\r\n"
                 "\r\n";
-            if (!send_all(fd, sse_hdr, strlen(sse_hdr))) return;
+            if (!send_all(fd, sse_hdr, strlen(sse_hdr))) return true;
 
             int sent = 0;
             while (atomic_load(&srv->running)) {
@@ -1854,13 +1890,13 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                                         (unsigned long long)evs[i].id,
                                         display_event_type_name(evs[i].type),
                                         ev_json);
-                    if (clen <= 0 || !send_all(fd, chunk, (size_t)clen)) return;
+                    if (clen <= 0 || !send_all(fd, chunk, (size_t)clen)) return true;
                     since_id = evs[i].id;
                     sent++;
-                    if (max_events > 0 && sent >= max_events) return;
+                    if (max_events > 0 && sent >= max_events) return true;
                 }
             }
-            return;
+            return true;
         }
 
         int wait_ms = 0;
@@ -1868,7 +1904,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             if (!parse_int_param(val, &wait_ms) || wait_ms < 0 || wait_ms > 5000) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"wait must be an integer 0..5000 (ms)\"}", ka);
-                return;
+                return true;
             }
         }
 
@@ -1882,7 +1918,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         char *buf = malloc(cap);
         if (!buf) {
             send_json(fd, 500, "Internal Server Error", "{\"error\":\"out of memory\"}", ka);
-            return;
+            return true;
         }
         size_t off = (size_t)snprintf(buf, cap, "{\"last_id\":%llu,\"events\":[",
                                       (unsigned long long)last_id);
@@ -1906,7 +1942,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         }
         send_json(fd, 200, "OK", buf, ka);
         free(buf);
-        return;
+        return true;
     }
 
     /* POST /events or /api/events: inject a button/click event (useful for automation & headless tests) */
@@ -1935,8 +1971,15 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         snprintf(json, sizeof(json), "{\"ok\":true,\"id\":%llu}",
                  (unsigned long long)display_get_last_event_id(disp));
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
+
+    return false;
+}
+
+static bool handle_record(MarkeeServer *srv, int fd, const HttpRequest *req) {
+    MarkeeDisplay *disp = srv->disp;
+    bool ka = req->keep_alive;
 
     /* GET /record or /api/record */
     if (strcmp(req->method, "GET") == 0 &&
@@ -1950,7 +1993,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                  "{\"recording\":%s,\"frames\":%zu,\"fps\":%d,\"max_frames\":%zu}",
                  active ? "true" : "false", frames, fps, max_f);
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* POST /record or /api/record: start capturing frames into an animated GIF */
@@ -1963,14 +2006,14 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             if (!parse_int_param(val, &fps) || fps < 2 || fps > 30) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"fps must be an integer 2..30\"}", ka);
-                return;
+                return true;
             }
         }
         if (query_get(req->query, "max_frames", val, sizeof(val))) {
             if (!parse_int_param(val, &max_f) || max_f < 1 || max_f > 1200) {
                 send_json(fd, 400, "Bad Request",
                           "{\"error\":\"max_frames must be an integer 1..1200\"}", ka);
-                return;
+                return true;
             }
         }
         display_record_start(disp, fps, (size_t)max_f);
@@ -1979,7 +2022,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
                  "{\"ok\":true,\"recording\":true,\"fps\":%d,\"max_frames\":%d}",
                  fps, max_f);
         send_json(fd, 200, "OK", json, ka);
-        return;
+        return true;
     }
 
     /* DELETE /record or /api/record: stop recording and return animated image/gif */
@@ -1991,12 +2034,41 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
             send_json(fd, 400, "Bad Request",
                       "{\"error\":\"no recorded frames available (call POST /record first)\"}",
                       ka);
-            return;
+            return true;
         }
         send_response(fd, 200, "OK", "image/gif", gif, gif_len, ka);
         free(gif);
+        return true;
+    }
+
+    return false;
+}
+
+static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
+    bool ka = req->keep_alive;
+
+
+    if (strcmp(req->method, "OPTIONS") == 0) {
+        send_response(fd, 204, "No Content", "text/plain", "", 0, ka);
         return;
     }
+
+    if (!request_authorized(srv, req)) {
+        const char *body = "{\"error\":\"unauthorized; provide Authorization: Bearer <token> or ?token=\"}";
+        send_response_ex(fd, 401, "Unauthorized", "application/json",
+                         body, strlen(body), ka, "WWW-Authenticate: Bearer\r\n");
+        return;
+    }
+
+    if (handle_info_and_ui(srv, fd, req)) return;
+    if (handle_frame_io(srv, fd, req)) return;
+    if (handle_animate(srv, fd, req)) return;
+    if (handle_pixel_ops(srv, fd, req)) return;
+    if (handle_draw_and_notify(srv, fd, req)) return;
+    if (handle_display_controls(srv, fd, req)) return;
+    if (handle_alert(srv, fd, req)) return;
+    if (handle_events(srv, fd, req)) return;
+    if (handle_record(srv, fd, req)) return;
 
     const char *allow = route_allow(req->path);
     if (allow) {
