@@ -460,14 +460,18 @@ int main(int argc, char **argv) {
 
     if (headless) {
         struct timespec ts = {.tv_sec = 0, .tv_nsec = 16666667L}; /* ~60 Hz */
-        double t = 0.0;
+        struct timespec t0 = {0, 0};
+        clock_gettime(CLOCK_MONOTONIC, &t0);
         while (!atomic_load(&g_quit)) {
+            struct timespec now = {0, 0};
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            double t = (double)(now.tv_sec - t0.tv_sec) +
+                       (double)(now.tv_nsec - t0.tv_nsec) * 1e-9;
             display_tick(&display, t);
             int pending_snd = display_take_pending_alert(&display);
             if (pending_snd > 0) audio_trigger(audio, pending_snd, 100);
             audio_tick(audio);
             nanosleep(&ts, NULL);
-            t += 1.0 / (double)MARKEE_REFRESH_HZ;
         }
     } else {
         uint8_t *frame_buf = malloc(display.frame_bytes);
