@@ -637,16 +637,14 @@ static void record_maybe_capture(MarkeeDisplay *disp, double time_sec) {
     uint8_t *dst = disp->rec.frames + disp->rec.frame_count * disp->frame_bytes;
     memcpy(dst, disp->pixels, disp->frame_bytes);
     apply_transition_unlocked(disp, dst);
-    bool mono = disp->mono_enabled;
-    uint8_t tr = disp->mono_r, tg = disp->mono_g, tb = disp->mono_b;
+    if (disp->mono_enabled) {
+        apply_monochrome_buffer(dst, disp->frame_bytes,
+                                disp->mono_r, disp->mono_g, disp->mono_b);
+    }
     disp->rec.frame_count++;
     disp->rec.last_capture_time = time_sec;
     disp->rec.has_last_capture = true;
     pthread_mutex_unlock(&disp->lock);
-
-    if (mono) {
-        apply_monochrome_buffer(dst, disp->frame_bytes, tr, tg, tb);
-    }
 }
 
 const char *display_event_type_name(MarkeeEventType type) {
