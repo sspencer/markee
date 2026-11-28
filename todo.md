@@ -29,4 +29,4 @@ Generated from `/ponytail-audit` on `markee`. Items are worked top-to-bottom and
 ## Nice to have
 
 - [x] **19. Monochrome filter runs `powf()` three times per pixel at 60 Hz** (`src/display.c:L26-70`) — Add a precomputed 4096-entry linear-to-sRGB lookup table.
-- [ ] **20. Demo mode allocates and frees a full frame buffer 60 times a second** (`src/display.c:L1597-1661`) — Reuse a pre-allocated `demo_buf` on `MarkeeDisplay`.
+- [x] **20. Demo mode allocates and frees a full frame buffer 60 times a second** (`src/display.c:L1597-1661`) — Reuse a pre-allocated `demo_buf` on `MarkeeDisplay`.

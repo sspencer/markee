@@ -460,6 +460,7 @@ bool display_init(MarkeeDisplay *disp, int width, int height, bool start_demo) {
     memset(disp, 0, sizeof(*disp));
     size_t frame_bytes = (size_t)width * (size_t)height * MARKEE_CHANNELS;
     uint8_t *pixels = calloc(frame_bytes, 1);
+    uint8_t *demo_buf = calloc(frame_bytes, 1);
     uint8_t *bg_pixels = calloc(frame_bytes, 1);
     uint8_t *gif_bg_pixels = calloc(frame_bytes, 1);
     uint8_t *widget_bg_pixels = calloc(frame_bytes, 1);
@@ -468,7 +469,7 @@ bool display_init(MarkeeDisplay *disp, int width, int height, bool start_demo) {
     uint8_t *notify_gif_bg = calloc(frame_bytes, 1);
     uint8_t *notify_widget_bg = calloc(frame_bytes, 1);
     uint8_t *trans_from = calloc(frame_bytes, 1);
-    if (!pixels || !bg_pixels || !gif_bg_pixels || !widget_bg_pixels ||
+    if (!pixels || !demo_buf || !bg_pixels || !gif_bg_pixels || !widget_bg_pixels ||
         !notify_px || !notify_scroll_bg || !notify_gif_bg || !notify_widget_bg || !trans_from) {
         goto fail_bufs;
     }
@@ -490,6 +491,7 @@ bool display_init(MarkeeDisplay *disp, int width, int height, bool start_demo) {
     disp->height = height;
     disp->frame_bytes = frame_bytes;
     disp->pixels = pixels;
+    disp->demo_buf = demo_buf;
     disp->scroll.bg_pixels = bg_pixels;
     disp->gif.bg_pixels = gif_bg_pixels;
     disp->widget.bg_pixels = widget_bg_pixels;
@@ -506,6 +508,7 @@ bool display_init(MarkeeDisplay *disp, int width, int height, bool start_demo) {
 
 fail_bufs:
     free(pixels);
+    free(demo_buf);
     free(bg_pixels);
     free(gif_bg_pixels);
     free(widget_bg_pixels);
@@ -526,6 +529,7 @@ void display_destroy(MarkeeDisplay *disp) {
     pthread_cond_destroy(&disp->event_cond);
     pthread_mutex_destroy(&disp->lock);
     free(disp->pixels);
+    free(disp->demo_buf);
     free(disp->scroll.bg_pixels);
     free(disp->gif.bg_pixels);
     free(disp->widget.bg_pixels);
@@ -536,6 +540,7 @@ void display_destroy(MarkeeDisplay *disp) {
     free(disp->notify.saved_widget_bg);
     free(disp->rec.frames);
     disp->pixels = NULL;
+    disp->demo_buf = NULL;
     disp->scroll.bg_pixels = NULL;
     disp->gif.bg_pixels = NULL;
     disp->widget.bg_pixels = NULL;
@@ -1558,8 +1563,9 @@ void display_tick(MarkeeDisplay *disp, double time_sec) {
 
     const int w = disp->width;
     const int h = disp->height;
-    uint8_t *buf = calloc(disp->frame_bytes, 1);
+    uint8_t *buf = disp->demo_buf;
     if (!buf) return;
+    memset(buf, 0, disp->frame_bytes);
 
     if (w >= MARKEE_DEFAULT_WIDTH && h >= MARKEE_DEFAULT_HEIGHT) {
         for (int x = 0; x < w; x++) {
@@ -1622,6 +1628,5 @@ void display_tick(MarkeeDisplay *disp, double time_sec) {
         disp->frame_seq++;
     }
     pthread_mutex_unlock(&disp->lock);
-    free(buf);
     record_maybe_capture(disp, time_sec);
 }

@@ -173,6 +173,7 @@ typedef struct {
     int height;
     size_t frame_bytes;                 /* width * height * 3 */
     uint8_t *pixels;                    /* Row-major WxH 24-bit RGB */
+    uint8_t *demo_buf;                  /* Reusable scratch buffer for 60 Hz demo animation */
     uint8_t brightness;                 /* 0..100 */
     bool mono_enabled;                  /* Non-destructive BT.709 monochrome tint filter */
     uint8_t mono_r;
