@@ -228,11 +228,11 @@ cat examples/ops.json | ./markee draw              # ...or piped on stdin
 |---|---|---|
 | `say <text>` | Clears the display and draws centered text (`POST /draw`) | `-c`/`--color` (default `warmwhite`), `--bg` (default `black`), `--font` (default `6x8`), `--scroll`, `--speed <px/s>` (scroll speed, default `24`), `--transition fade\|dip\|slide-left\|slide-right\|slide-up\|slide-down\|wipe\|wipe-left\|wipe-up\|wipe-down\|split\|center-out\|blinds\|dissolve`, `--transition-ms 50..5000` (default `250`), `--sound <name>` or `--ding`/`--chime`/`--bell`, `--volume 0..100` |
 | `notify <text>` | Shows a temporary banner, then restores the previous screen (`POST /notify`) | `--ttl <sec>` (default `5`), `-c`/`--color`, `--bg`, `--border`, `--font`, `--sound <name>` or `--ding`/`--chime`/`--bell` |
-| `gif <file.gif>` | Uploads and plays a GIF, up to 4 MiB (`POST /animate`) | `--fill <color>`, `--fit crop\|contain\|stretch` (default `crop`), `--speed <x>` (default `1.0`), `--loop <n>` |
+| `gif <file.gif>` | Uploads and plays a GIF, up to 1 MiB (`POST /animate`) | `--fill <color>`, `--fit crop\|contain\|stretch` (default `crop`), `--speed <x>` (default `1.0`), `--loop <n>` |
 | `timer <duration>` | Starts an autonomous `countdown` widget. Durations look like `90s`, `25m`, or `1h30m` | `-c`/`--color`, `--bg`, `--font`, `--no-bar`, `--sound <name>` or `--ding`/`--chime`/`--bell` (plays when the timer finishes) |
 | `clock` | Starts the autonomous `clock` widget | `-c`/`--color`, `--bg`, `--font`, `--format 24h\|24hm\|12h\|12hm` (default `24h`) |
 | `alert [ding\|chime\|bell]` | Plays an alert sound (default `ding`) | `--volume 0..100` (default `100`) |
-| `draw [file\|-\|json]` | Sends a raw [`/draw`](docs/API.md#post-draw) JSON op list from a file, stdin (`-`, or no argument when piped), or an inline argument starting with `[` or `{`; up to 4 MiB (`POST /draw`) | `--transition fade\|dip\|slide-left\|slide-right\|slide-up\|slide-down\|wipe\|wipe-left\|wipe-up\|wipe-down\|split\|center-out\|blinds\|dissolve`, `--transition-ms 50..5000` (default `250`) |
+| `draw [file\|-\|json]` | Sends a raw [`/draw`](docs/API.md#post-draw) JSON op list from a file, stdin (`-`, or no argument when piped), or an inline argument starting with `[` or `{`; up to 1 MiB (`POST /draw`) | `--transition fade\|dip\|slide-left\|slide-right\|slide-up\|slide-down\|wipe\|wipe-left\|wipe-up\|wipe-down\|split\|center-out\|blinds\|dissolve`, `--transition-ms 50..5000` (default `250`) |
 | `clear` | Clears the display | — |
 | `info` | Prints the `GET /info` JSON | — |
 

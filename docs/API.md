@@ -1122,6 +1122,7 @@ Access-Control-Allow-Headers: Content-Type, Accept, Authorization
 | `200 OK` | Request succeeded |
 | `204 No Content` | `OPTIONS` CORS preflight |
 | `403 Forbidden` | Browser request from a foreign `Origin` while no `--token` is set |
+| `413 Payload Too Large` | `Content-Length` over 1 MiB (closes the connection) |
 | `401 Unauthorized` | `--token` is set and the request has no valid `Authorization: Bearer` header or `?token=` (response includes `WWW-Authenticate: Bearer`) |
 | `400 Bad Request` | Missing/invalid parameter, wrong frame dimensions, invalid PNG/JSON, or malformed HTTP (malformed HTTP also closes the connection) |
 | `404 Not Found` | Unknown path or unknown `/alert/<id\|name>` sound |
@@ -1138,7 +1139,7 @@ Access-Control-Allow-Headers: Content-Type, Accept, Authorization
 | Keep-Alive | Enabled by default for HTTP/1.1, disabled for HTTP/1.0 (overridden by `Connection` header) |
 | Idle / read / write timeout | 5 seconds |
 | Max concurrent connections | 32 (additional connections receive `503`) |
-| Max request body | 4 MiB (`Content-Length` or `Transfer-Encoding: chunked`; honors `Expect: 100-continue`) |
+| Max request body | 1 MiB, `413` above that (`Content-Length` or `Transfer-Encoding: chunked`; honors `Expect: 100-continue`) |
 | Max total request headers | 16 KiB |
 | Max request line / path / query | 1,023 / 255 / 511 bytes |
 | Bind addresses | IPv4, IPv6, or hostname via `--host` (defaults to `127.0.0.1`) |

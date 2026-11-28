@@ -374,9 +374,10 @@ static bool read_chunked_body(SockReader *r, uint8_t **out_buf, size_t *out_len)
 #define READ_EOF 0
 #define READ_BAD -1
 #define READ_URI_TOO_LONG -2
+#define READ_TOO_LARGE -3
 
 /* Read one HTTP request. Returns READ_OK, READ_EOF (clean close / timeout),
- * READ_BAD (protocol or size error), or READ_URI_TOO_LONG. */
+ * READ_BAD (protocol or size error), READ_URI_TOO_LONG, or READ_TOO_LARGE. */
 static int read_http_request(SockReader *r, HttpRequest *req) {
     memset(req, 0, sizeof(*req));
     r->overflow = false;
@@ -427,7 +428,8 @@ static int read_http_request(SockReader *r, HttpRequest *req) {
         if (strcasecmp(line, "Content-Length") == 0) {
             char *end = NULL;
             unsigned long cl = strtoul(val, &end, 10);
-            if (end == val || cl > MARKEE_MAX_BODY_BYTES) return -1;
+            if (end == val) return READ_BAD;
+            if (cl > MARKEE_MAX_BODY_BYTES) return READ_TOO_LARGE;
             req->content_length = (size_t)cl;
             req->has_content_length = true;
         } else if (strcasecmp(line, "Content-Type") == 0) {
@@ -2165,6 +2167,12 @@ static void *client_thread_main(void *arg) {
             send_json(fd, 414, "URI Too Long",
                       "{\"error\":\"request target too long (max 255-byte path, 511-byte query)\"}",
                       false);
+            free(req.body);
+            break;
+        }
+        if (rc == READ_TOO_LARGE) {
+            send_json(fd, 413, "Payload Too Large",
+                      "{\"error\":\"request body exceeds 1 MiB\"}", false);
             free(req.body);
             break;
         }

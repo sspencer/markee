@@ -3099,11 +3099,22 @@ static void test_audit2_fixes(void) {
         free(r.body);
     }
 
-    /* AUDIT2_NEXT */
+    /* 7. Bodies over 1 MiB are refused before being read */
+    {
+        char req[256];
+        snprintf(req, sizeof(req),
+                 "POST /frame HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n"
+                 "Connection: close\r\n\r\n", MARKEE_MAX_BODY_BYTES + 1);
+        char *resp = raw_exchange(port, req, strlen(req));
+        assert(strncmp(resp, "HTTP/1.1 413", 12) == 0);
+        free(resp);
+        assert(MARKEE_MAX_BODY_BYTES == 1024 * 1024);
+    }
+
 
     server_stop(srv);
     display_destroy(&disp);
-    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive, int range, scroll speed, long text)\n");
+    printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive, int range, scroll speed, long text, 1 MiB cap)\n");
 }
 
 int main(void) {
