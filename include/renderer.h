@@ -8,7 +8,8 @@
 
 typedef enum {
     MARKEE_PIXEL_SQUARE = 0,
-    MARKEE_PIXEL_CIRCLE
+    MARKEE_PIXEL_CIRCLE,
+    MARKEE_PIXEL_COUNT
 } MarkeePixelShape;
 
 typedef enum {
@@ -80,6 +81,10 @@ typedef struct {
     MarkeeWindowCorner corner;
     MarkeeCaseTheme case_theme;
 } MarkeeWindowOpts;
+
+/* Parse a pixel style name (case-insensitive), and name one; P cycles through them in enum order. */
+bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape);
+const char *renderer_pixel_shape_name(MarkeePixelShape shape);
 
 /* Parse an enclosure color theme ("white", "charcoal"/"black"/"dark", "orange", "retro"/"beige"). */
 bool renderer_parse_case_theme(const char *s, MarkeeCaseTheme *out_theme);

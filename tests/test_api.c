@@ -171,6 +171,19 @@ static void test_layout_sizing(void) {
     assert(fabsf(Lc.matrix_w - L.matrix_w) < 0.001f);
     assert(fabsf(Lc.matrix_h - L.matrix_h) < 0.001f);
 
+    /* Every pixel style parses from its own name, case-insensitively */
+    for (int s = 0; s < MARKEE_PIXEL_COUNT; s++) {
+        MarkeePixelShape ps;
+        const char *name = renderer_pixel_shape_name((MarkeePixelShape)s);
+        assert(renderer_parse_pixel_shape(name, &ps) && ps == (MarkeePixelShape)s);
+        MarkeeLayout Ls = renderer_compute_layout(72, 16, 1.0f, ps, 0.0f, 1512, 302);
+        assert(fabsf(Ls.matrix_w - L.matrix_w) < 0.001f);
+    }
+    MarkeePixelShape bad;
+    assert(renderer_parse_pixel_shape("CIRCLE", &bad) && bad == MARKEE_PIXEL_CIRCLE);
+    assert(!renderer_parse_pixel_shape("hexagon", &bad));
+    assert(!renderer_parse_pixel_shape(NULL, &bad));
+
     /* Zoom scaling: 2.0x doubles matrix, cell pitch, and body dimensions */
     MarkeeLayout Lz2 = renderer_compute_layout(72, 16, 2.0f, MARKEE_PIXEL_SQUARE, 0.0f, 1512, 302);
     assert(fabsf(Lz2.matrix_w - L.matrix_w * 2.0f) < 0.01f);

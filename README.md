@@ -116,7 +116,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `-r, --resolution <WxH>` | Matrix dimensions in LEDs (`1..1024` per axis, e.g. `128x32`, `64x64`) | `72x16` |
 | `-z, --zoom <factor>` | Window zoom multiplier (`0.1..10.0`) | `1.0` |
 | `--square`, `--circle` | Render LEDs as squares or circles | `--square` |
-| `-s, --shape <style>` | Pixel shape: `square` or `circle` | `square` |
+| `-s, --shape <style>` | Pixel style: `square`, `circle` (see [Pixel styles](#pixel-styles)) | `square` |
 | `-m, --monochrome <color>` | Start with the BT.709 monochrome tint filter on (`#rrggbb`, `0xrrggbb`, `#rgb`, or a [color name](docs/API.md#color-formats) like `amber`). Alias: `--mono` | Off |
 | `-H, --host <addr>` | Bind address: IPv4, IPv6 (`::1`, `::`), or hostname (`localhost`). Without `--token` the API is unauthenticated, so keep the default loopback address unless you set a token | `127.0.0.1` |
 | `-p, --port <port>` | TCP port (`0..65535`; `0` picks a free ephemeral port). Overrides `MARKEE_PORT` | `8080` (or `$MARKEE_PORT`) |
@@ -147,6 +147,15 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 ./markee -m amber                    # Amber phosphor monochrome look
 ./markee --headless --mute -p 0      # Silent API-only mode on any free port (CI/scripts)
 ```
+
+### Pixel styles
+
+`--shape` (or `P` at runtime) picks what each pixel looks like. The frame and the API stay the same; only the drawing changes.
+
+| Style | Looks like |
+|---|---|
+| `square` | Square LED dies behind a smoked diffuser (default) |
+| `circle` | Round LED dies behind a smoked diffuser |
 
 ### Configuration file
 
@@ -247,7 +256,7 @@ Available when running in GUI mode:
 | `D` | Toggle the built-in demo animation |
 | `K` | Cycle enclosure color theme (`white` / `charcoal` / `orange` / `retro`) |
 | `M` | Toggle the monochrome filter (reuses last tint color, or amber `#ffbf00`) |
-| `P` | Toggle pixel shape (`square` / `circle`) |
+| `P` | Cycle pixel style (see [Pixel styles](#pixel-styles)) |
 | `R` | Start/stop animated GIF recording (saves `recording.gif` in the working directory) |
 | `T` | Toggle always-on-top window mode |
 | `F12` | Save current frame to `snapshot.png` in the working directory (includes monochrome filter if on) |

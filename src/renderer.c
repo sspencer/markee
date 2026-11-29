@@ -39,6 +39,26 @@ const char *renderer_case_theme_name(MarkeeCaseTheme theme) {
     }
 }
 
+static const char *const PIXEL_SHAPE_NAMES[MARKEE_PIXEL_COUNT] = {
+    [MARKEE_PIXEL_SQUARE] = "square",
+    [MARKEE_PIXEL_CIRCLE] = "circle",
+};
+
+bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape) {
+    if (!s || !out_shape) return false;
+    for (int i = 0; i < MARKEE_PIXEL_COUNT; i++) {
+        if (strcasecmp(s, PIXEL_SHAPE_NAMES[i]) == 0) {
+            *out_shape = (MarkeePixelShape)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *renderer_pixel_shape_name(MarkeePixelShape shape) {
+    return (shape >= 0 && shape < MARKEE_PIXEL_COUNT) ? PIXEL_SHAPE_NAMES[shape] : "square";
+}
+
 bool renderer_parse_corner(const char *s, MarkeeWindowCorner *out_corner) {
     if (!s || !*s || !out_corner) return false;
     if (strcasecmp(s, "center") == 0 || strcasecmp(s, "middle") == 0 || strcasecmp(s, "c") == 0) {
@@ -365,7 +385,7 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
     printf("Display calibrated: %dx%d LEDs, zoom=%.2fx, pixels=%s, case=%s, monitor=%dx%d (%d mm physical), "
            "logical DPI=%.1f, LED matrix=%.1fx%.1f pts (%.2f\" wide), refresh=%d Hz%s%s\n",
            layout.width, layout.height, layout.zoom,
-           layout.pixel_shape == MARKEE_PIXEL_CIRCLE ? "circle" : "square",
+           renderer_pixel_shape_name(layout.pixel_shape),
            renderer_case_theme_name(layout.case_theme),
            mon_w, mon_h, phys_w_mm, layout.dpi,
            layout.matrix_w, layout.matrix_h, layout.matrix_w / layout.dpi,
@@ -512,6 +532,139 @@ static float scale_roundness(float base_roundness, float ref_short_side, float a
     return r;
 }
 
+/* What each pixel-style painter gets: the layout, the frame, and the recessed cavity behind it. */
+typedef struct {
+    const MarkeeLayout *L;
+    const uint8_t *pixels;
+    float bright; /* 0..1 */
+    Rectangle cavity;
+    float cavity_r;
+} MatrixPaint;
+
+/* square and circle: LED dies behind a smoked diffuser */
+static void draw_leds(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const uint8_t *pixels = p->pixels;
+    const float bright = p->bright;
+    const int w = L->width;
+    const int h = L->height;
+    const float pitch = L->cell_pitch;
+    const float led_size = pitch * 0.72f;
+    const float led_inset = (pitch - led_size) * 0.5f;
+    const float core_size = led_size * 0.46f;
+    const float core_inset = (pitch - core_size) * 0.5f;
+    const float circle_r = fmaxf(0.5f, pitch * 0.38f);
+    const float circle_core_r = circle_r * 0.46f;
+    const bool is_circle = (L->pixel_shape == MARKEE_PIXEL_CIRCLE);
+    const bool detailed = (pitch >= 3.0f);
+
+    /* Pass A: Unlit diffuser cells */
+    const Color unlit = {20, 22, 26, 255};
+    for (int y = 0; y < h; y++) {
+        float cell_y = L->matrix_y + (float)y * pitch;
+        float cy = cell_y + pitch * 0.5f;
+        float py = cell_y + led_inset;
+        for (int x = 0; x < w; x++) {
+            float cell_x = L->matrix_x + (float)x * pitch;
+            if (is_circle) {
+                DrawCircleV((Vector2){cell_x + pitch * 0.5f, cy}, circle_r, unlit);
+            } else if (detailed) {
+                DrawRectangleRounded((Rectangle){cell_x + led_inset, py, led_size, led_size}, 0.28f, 4, unlit);
+            } else {
+                DrawRectangleRec((Rectangle){cell_x + led_inset, py, fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)}, unlit);
+            }
+        }
+    }
+
+    /* Pass B: Soft polycarbonate diffuser halos for lit pixels */
+    if (bright > 0.0f && detailed) {
+        for (int y = 0; y < h; y++) {
+            float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
+            for (int x = 0; x < w; x++) {
+                size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 3;
+                uint8_t r = (uint8_t)roundf((float)pixels[idx + 0] * bright);
+                uint8_t g = (uint8_t)roundf((float)pixels[idx + 1] * bright);
+                uint8_t b = (uint8_t)roundf((float)pixels[idx + 2] * bright);
+
+                int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                if (maxc < 10) continue;
+
+                float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
+                unsigned char halo_alpha = (unsigned char)(18 + (maxc * 52) / 255);
+                DrawCircleV((Vector2){cx, cy}, pitch * 0.88f, (Color){r, g, b, halo_alpha});
+            }
+        }
+    }
+
+    /* Pass C: Illuminated LED dies */
+    if (bright > 0.0f) {
+        for (int y = 0; y < h; y++) {
+            float cell_y = L->matrix_y + (float)y * pitch;
+            float cy = cell_y + pitch * 0.5f;
+            for (int x = 0; x < w; x++) {
+                size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 3;
+                uint8_t r = (uint8_t)roundf((float)pixels[idx + 0] * bright);
+                uint8_t g = (uint8_t)roundf((float)pixels[idx + 1] * bright);
+                uint8_t b = (uint8_t)roundf((float)pixels[idx + 2] * bright);
+
+                if (r == 0 && g == 0 && b == 0) continue;
+
+                float cell_x = L->matrix_x + (float)x * pitch;
+
+                Color led_col = {
+                    clamp_u8(r + (20 * (255 - r)) / 2550),
+                    clamp_u8(g + (22 * (255 - g)) / 2550),
+                    clamp_u8(b + (26 * (255 - b)) / 2550),
+                    255
+                };
+
+                if (is_circle) {
+                    Vector2 center = {cell_x + pitch * 0.5f, cy};
+                    DrawCircleV(center, circle_r, led_col);
+
+                    if (detailed) {
+                        int lum = (r * 3 + g * 6 + b) / 10;
+                        if (lum > 70) {
+                            int boost = (lum - 70) / 5;
+                            Color core_col = {
+                                clamp_u8(r + boost),
+                                clamp_u8(g + boost),
+                                clamp_u8(b + boost),
+                                160
+                            };
+                            DrawCircleV(center, circle_core_r, core_col);
+                        }
+                    }
+                } else if (detailed) {
+                    DrawRectangleRounded(
+                        (Rectangle){cell_x + led_inset, cell_y + led_inset, led_size, led_size},
+                        0.28f, 4, led_col);
+
+                    int lum = (r * 3 + g * 6 + b) / 10;
+                    if (lum > 70) {
+                        int boost = (lum - 70) / 5;
+                        Color core_col = {
+                            clamp_u8(r + boost),
+                            clamp_u8(g + boost),
+                            clamp_u8(b + boost),
+                            160
+                        };
+                        DrawRectangleRounded(
+                            (Rectangle){cell_x + core_inset, cell_y + core_inset, core_size, core_size},
+                            0.45f, 4, core_col);
+                    }
+                } else {
+                    DrawRectangleRec(
+                        (Rectangle){cell_x + led_inset, cell_y + led_inset,
+                                    fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)},
+                        led_col);
+                }
+            }
+        }
+    }
+
+}
+
 void renderer_draw(const MarkeeLayout *L,
                    const uint8_t *pixels,
                    uint8_t brightness) {
@@ -624,121 +777,9 @@ void renderer_draw(const MarkeeLayout *L,
     DrawRectangleRoundedLinesEx(cavity, cavity_r, 8, fmaxf(1.0f, 1.0f * z), (Color){28, 30, 36, 255});
 
     /* 5. WxH LED Matrix rendering */
-    const int w = L->width;
-    const int h = L->height;
-    const float pitch = L->cell_pitch;
-    const float led_size = pitch * 0.72f;
-    const float led_inset = (pitch - led_size) * 0.5f;
-    const float core_size = led_size * 0.46f;
-    const float core_inset = (pitch - core_size) * 0.5f;
-    const float circle_r = fmaxf(0.5f, pitch * 0.38f);
-    const float circle_core_r = circle_r * 0.46f;
-    const bool is_circle = (L->pixel_shape == MARKEE_PIXEL_CIRCLE);
-    const bool detailed = (pitch >= 3.0f);
-
-    /* Pass A: Unlit diffuser cells */
-    const Color unlit = {20, 22, 26, 255};
-    for (int y = 0; y < h; y++) {
-        float cell_y = L->matrix_y + (float)y * pitch;
-        float cy = cell_y + pitch * 0.5f;
-        float py = cell_y + led_inset;
-        for (int x = 0; x < w; x++) {
-            float cell_x = L->matrix_x + (float)x * pitch;
-            if (is_circle) {
-                DrawCircleV((Vector2){cell_x + pitch * 0.5f, cy}, circle_r, unlit);
-            } else if (detailed) {
-                DrawRectangleRounded((Rectangle){cell_x + led_inset, py, led_size, led_size}, 0.28f, 4, unlit);
-            } else {
-                DrawRectangleRec((Rectangle){cell_x + led_inset, py, fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)}, unlit);
-            }
-        }
-    }
-
-    /* Pass B: Soft polycarbonate diffuser halos for lit pixels */
-    if (brightness > 0 && detailed) {
-        for (int y = 0; y < h; y++) {
-            float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
-            for (int x = 0; x < w; x++) {
-                size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 3;
-                uint8_t r = (uint8_t)roundf((float)pixels[idx + 0] * bright);
-                uint8_t g = (uint8_t)roundf((float)pixels[idx + 1] * bright);
-                uint8_t b = (uint8_t)roundf((float)pixels[idx + 2] * bright);
-
-                int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
-                if (maxc < 10) continue;
-
-                float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
-                unsigned char halo_alpha = (unsigned char)(18 + (maxc * 52) / 255);
-                DrawCircleV((Vector2){cx, cy}, pitch * 0.88f, (Color){r, g, b, halo_alpha});
-            }
-        }
-    }
-
-    /* Pass C: Illuminated LED dies */
-    if (brightness > 0) {
-        for (int y = 0; y < h; y++) {
-            float cell_y = L->matrix_y + (float)y * pitch;
-            float cy = cell_y + pitch * 0.5f;
-            for (int x = 0; x < w; x++) {
-                size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 3;
-                uint8_t r = (uint8_t)roundf((float)pixels[idx + 0] * bright);
-                uint8_t g = (uint8_t)roundf((float)pixels[idx + 1] * bright);
-                uint8_t b = (uint8_t)roundf((float)pixels[idx + 2] * bright);
-
-                if (r == 0 && g == 0 && b == 0) continue;
-
-                float cell_x = L->matrix_x + (float)x * pitch;
-
-                Color led_col = {
-                    clamp_u8(r + (20 * (255 - r)) / 2550),
-                    clamp_u8(g + (22 * (255 - g)) / 2550),
-                    clamp_u8(b + (26 * (255 - b)) / 2550),
-                    255
-                };
-
-                if (is_circle) {
-                    Vector2 center = {cell_x + pitch * 0.5f, cy};
-                    DrawCircleV(center, circle_r, led_col);
-
-                    if (detailed) {
-                        int lum = (r * 3 + g * 6 + b) / 10;
-                        if (lum > 70) {
-                            int boost = (lum - 70) / 5;
-                            Color core_col = {
-                                clamp_u8(r + boost),
-                                clamp_u8(g + boost),
-                                clamp_u8(b + boost),
-                                160
-                            };
-                            DrawCircleV(center, circle_core_r, core_col);
-                        }
-                    }
-                } else if (detailed) {
-                    DrawRectangleRounded(
-                        (Rectangle){cell_x + led_inset, cell_y + led_inset, led_size, led_size},
-                        0.28f, 4, led_col);
-
-                    int lum = (r * 3 + g * 6 + b) / 10;
-                    if (lum > 70) {
-                        int boost = (lum - 70) / 5;
-                        Color core_col = {
-                            clamp_u8(r + boost),
-                            clamp_u8(g + boost),
-                            clamp_u8(b + boost),
-                            160
-                        };
-                        DrawRectangleRounded(
-                            (Rectangle){cell_x + core_inset, cell_y + core_inset, core_size, core_size},
-                            0.45f, 4, core_col);
-                    }
-                } else {
-                    DrawRectangleRec(
-                        (Rectangle){cell_x + led_inset, cell_y + led_inset,
-                                    fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)},
-                        led_col);
-                }
-            }
-        }
+    MatrixPaint paint = {L, pixels, bright, cavity, cavity_r};
+    switch (L->pixel_shape) {
+        default: draw_leds(&paint); break;
     }
 
     /* 6. Subtle smoked polycarbonate top-surface sheen */
