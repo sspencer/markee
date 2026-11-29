@@ -98,6 +98,17 @@ def done_ops(label: str, elapsed: float, ok: bool, w: int) -> List[Dict[str, Any
     ]
 
 
+def center_band(ops: List[Dict[str, Any]], h: int) -> List[Dict[str, Any]]:
+    """Move a layout made for a 16-row display to the vertical middle of a taller one."""
+    top = max(0, (h - 16) // 2)
+    for op in ops:
+        if "y" in op:
+            op["y"] += top
+        if "clip" in op:
+            op["clip"][1] += top
+    return ops
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run a command and show its status on markee",
                                      usage="%(prog)s [options] -- command [args...]")
@@ -113,9 +124,9 @@ def main() -> int:
     label = args.label or " ".join(command)
 
     client: Optional[MarkeeClient] = MarkeeClient(args.url, args.token)
-    w = 72
+    w, h = 72, 16
     try:
-        w = client.display_size()[0]
+        w, h = client.display_size()
     except (urllib.error.URLError, OSError, ValueError) as exc:
         print(f"run.py: markee not reachable at {args.url} ({exc}); running without the display",
               file=sys.stderr)
@@ -125,7 +136,7 @@ def main() -> int:
         nonlocal client
         if client:
             try:
-                client.draw(ops, transition)
+                client.draw(center_band(ops, h), transition)
             except (urllib.error.URLError, OSError) as exc:
                 print(f"run.py: markee request failed ({exc}); continuing without the display",
                       file=sys.stderr)
