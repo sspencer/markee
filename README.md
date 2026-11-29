@@ -157,6 +157,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `square` | Square LED dies behind a smoked diffuser (default) |
 | `circle` | Round LED dies behind a smoked diffuser |
 | `smd` | Bare SMD chips on a black LED-wall tile: small, sharp, no glow |
+| `bulb` | Large diffused round LEDs with a wide glow, like a marquee sign |
 
 ### Configuration file
 
@@ -181,7 +182,7 @@ Each line is `key = value`. Lines starting with `#` or `;` are comments, `[secti
 |---|---|---|
 | `resolution` | `--resolution` | `128x32` |
 | `zoom` | `--zoom` | `1.25` |
-| `shape` (`pixel_shape`) | `--shape` | `square`, `circle`, `smd` |
+| `shape` (`pixel_shape`) | `--shape` | `square`, `circle`, `smd`, `bulb` |
 | `monochrome` (`mono`) | `--monochrome` | `amber`, `#00ff00`; `off`/`none` disables |
 | `host` | `--host` | `127.0.0.1` |
 | `port` | `--port` | `8080` |

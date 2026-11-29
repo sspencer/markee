@@ -17,7 +17,7 @@ _markee() {
 
     local positions="nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right"
     local colors="white warmwhite red green blue cyan magenta yellow amber orange purple pink black"
-    local shapes="square circle smd"
+    local shapes="square circle smd bulb"
     local cases="white charcoal orange retro"
     local sounds="ding chime bell"
     local fonts="4x6 5x7 6x8 8x8 prop"

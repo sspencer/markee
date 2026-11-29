@@ -43,6 +43,7 @@ static const char *const PIXEL_SHAPE_NAMES[MARKEE_PIXEL_COUNT] = {
     [MARKEE_PIXEL_SQUARE] = "square",
     [MARKEE_PIXEL_CIRCLE] = "circle",
     [MARKEE_PIXEL_SMD] = "smd",
+    [MARKEE_PIXEL_BULB] = "bulb",
 };
 
 bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape) {
@@ -698,6 +699,43 @@ static void draw_smd(const MatrixPaint *p) {
     }
 }
 
+/* bulb: big diffused round LEDs, like a marquee sign: a milky lens and a wide glow */
+static void draw_bulb(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float lens_r = fmaxf(0.5f, pitch * 0.44f);
+    const bool detailed = (pitch >= 3.0f);
+
+    for (int pass = 0; pass < 2; pass++) { /* 0: glows, 1: lenses on top */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                Vector2 c = {L->matrix_x + ((float)x + 0.5f) * pitch, L->matrix_y + ((float)y + 0.5f) * pitch};
+                uint8_t r, g, b;
+                lit_rgb(p, x, y, &r, &g, &b);
+                int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                if (pass == 0) {
+                    if (detailed && maxc >= 10) {
+                        DrawCircleV(c, pitch * 1.25f, (Color){r, g, b, (unsigned char)(24 + maxc * 56 / 255)});
+                    }
+                    continue;
+                }
+                if (maxc == 0) {
+                    DrawCircleV(c, lens_r, (Color){34, 32, 30, 255});
+                    if (detailed) DrawCircleLinesV(c, lens_r, (Color){54, 52, 48, 255});
+                    continue;
+                }
+                /* the milky lens scatters some white into the colour */
+                int milk = maxc * 38 / 255;
+                DrawCircleV(c, lens_r, (Color){clamp_u8(r + milk), clamp_u8(g + milk), clamp_u8(b + milk), 255});
+                if (detailed) {
+                    int hot = maxc * 110 / 255;
+                    DrawCircleV(c, lens_r * 0.5f, (Color){clamp_u8(r + hot), clamp_u8(g + hot), clamp_u8(b + hot), 200});
+                }
+            }
+        }
+    }
+}
+
 void renderer_draw(const MarkeeLayout *L,
                    const uint8_t *pixels,
                    uint8_t brightness) {
@@ -813,6 +851,7 @@ void renderer_draw(const MarkeeLayout *L,
     MatrixPaint paint = {L, pixels, bright, cavity, cavity_r};
     switch (L->pixel_shape) {
         case MARKEE_PIXEL_SMD: draw_smd(&paint); break;
+        case MARKEE_PIXEL_BULB: draw_bulb(&paint); break;
         default: draw_leds(&paint); break;
     }
 
