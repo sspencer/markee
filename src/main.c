@@ -55,19 +55,6 @@ static bool parse_dpi(const char *s, float *out_dpi) {
     return true;
 }
 
-static bool parse_pixel_shape(const char *s, MarkeePixelShape *out_shape) {
-    if (!s || !out_shape) return false;
-    if (strcmp(s, "square") == 0) {
-        *out_shape = MARKEE_PIXEL_SQUARE;
-        return true;
-    }
-    if (strcmp(s, "circle") == 0) {
-        *out_shape = MARKEE_PIXEL_CIRCLE;
-        return true;
-    }
-    return false;
-}
-
 static void print_usage(const char *prog) {
     printf("Usage: %s [options]\n\n"
            "Simulated 24-bit RGB LED matrix display (default %dx%d, 6.35\" wide, 60 Hz)\n"
@@ -79,7 +66,9 @@ static void print_usage(const char *prog) {
            "                          range: %.1f..%.1f, e.g. 0.5, 1.5, 2.0)\n"
            "      --square            Render each LED pixel as a square (default)\n"
            "      --circle            Render each LED pixel as a circle\n"
-           "  -s, --shape <style>     Pixel display style: square or circle (default: square)\n"
+           "  -s, --shape <style>     Pixel style (default: square):\n"
+           "                          square, circle, smd, bulb, lcd, vfd, incandescent,\n"
+           "                          plasma, crt, flipdot\n"
            "  -m, --monochrome <hex>  Apply BT.709 perceptual monochrome filter (e.g. #00ff00,\n"
            "                          #ffbf00, amber, red, green)\n"
            "  -H, --host <addr>       Bind address: IPv4, IPv6, or hostname (default: %s)\n"
@@ -121,7 +110,7 @@ static void print_usage(const char *prog) {
            "  D                       Toggle built-in demo animation\n"
            "  K                       Cycle enclosure case color theme\n"
            "  M                       Toggle monochrome filter on/off (default amber #ffbf00)\n"
-           "  P                       Toggle pixel shape (square / circle)\n"
+           "  P                       Cycle pixel style (see --shape)\n"
            "  R                       Start/stop recording animated GIF (saves recording.gif)\n"
            "  T                       Toggle always-on-top window mode\n"
            "  F12                     Save current frame to snapshot.png\n"
@@ -273,9 +262,12 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--circle") == 0) {
             pixel_shape = MARKEE_PIXEL_CIRCLE;
         } else if ((strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--shape") == 0) && i + 1 < argc) {
-            if (!parse_pixel_shape(argv[++i], &pixel_shape)) {
-                fprintf(stderr, "Invalid pixel shape '%s' (expected 'square' or 'circle')\n",
-                        argv[i]);
+            if (!renderer_parse_pixel_shape(argv[++i], &pixel_shape)) {
+                fprintf(stderr, "Invalid pixel shape '%s' (expected one of:", argv[i]);
+                for (int s = 0; s < MARKEE_PIXEL_COUNT; s++) {
+                    fprintf(stderr, " %s", renderer_pixel_shape_name((MarkeePixelShape)s));
+                }
+                fprintf(stderr, ")\n");
                 return 1;
             }
         } else if ((strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "--monochrome") == 0 ||
@@ -427,13 +419,13 @@ int main(int argc, char **argv) {
     if (mono_enabled) {
         printf("markee (%dx%d, zoom=%.2fx, pixels=%s, monochrome=#%02x%02x%02x) API listening on http://%s%s%s:%u\n",
                width, height, zoom,
-               pixel_shape == MARKEE_PIXEL_CIRCLE ? "circle" : "square",
+               renderer_pixel_shape_name(pixel_shape),
                mono_color.r, mono_color.g, mono_color.b,
                lb, host, rb, (unsigned)actual_port);
     } else {
         printf("markee (%dx%d, zoom=%.2fx, pixels=%s) API listening on http://%s%s%s:%u\n",
                width, height, zoom,
-               pixel_shape == MARKEE_PIXEL_CIRCLE ? "circle" : "square",
+               renderer_pixel_shape_name(pixel_shape),
                lb, host, rb, (unsigned)actual_port);
     }
     printf("  POST /frame   Upload %dx%d PNG (or %zu-byte raw RGB24)\n",
@@ -540,9 +532,7 @@ int main(int argc, char **argv) {
                 }
             }
             if (hotkey(KEY_P)) {
-                layout.pixel_shape = (layout.pixel_shape == MARKEE_PIXEL_SQUARE)
-                                         ? MARKEE_PIXEL_CIRCLE
-                                         : MARKEE_PIXEL_SQUARE;
+                layout.pixel_shape = (MarkeePixelShape)((layout.pixel_shape + 1) % MARKEE_PIXEL_COUNT);
             }
             if (hotkey(KEY_R)) {
                 bool rec_active = false;

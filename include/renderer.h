@@ -8,7 +8,16 @@
 
 typedef enum {
     MARKEE_PIXEL_SQUARE = 0,
-    MARKEE_PIXEL_CIRCLE
+    MARKEE_PIXEL_CIRCLE,
+    MARKEE_PIXEL_SMD,
+    MARKEE_PIXEL_BULB,
+    MARKEE_PIXEL_LCD,
+    MARKEE_PIXEL_VFD,
+    MARKEE_PIXEL_INCANDESCENT,
+    MARKEE_PIXEL_PLASMA,
+    MARKEE_PIXEL_CRT,
+    MARKEE_PIXEL_FLIPDOT,
+    MARKEE_PIXEL_COUNT
 } MarkeePixelShape;
 
 typedef enum {
@@ -81,6 +90,10 @@ typedef struct {
     MarkeeCaseTheme case_theme;
 } MarkeeWindowOpts;
 
+/* Parse a pixel style name (case-insensitive), and name one; P cycles through them in enum order. */
+bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape);
+const char *renderer_pixel_shape_name(MarkeePixelShape shape);
+
 /* Parse an enclosure color theme ("white", "charcoal"/"black"/"dark", "orange", "retro"/"beige"). */
 bool renderer_parse_case_theme(const char *s, MarkeeCaseTheme *out_theme);
 const char *renderer_case_theme_name(MarkeeCaseTheme theme);
@@ -132,6 +145,10 @@ bool renderer_handle_drag(const MarkeeLayout *layout);
  * Returns: 0 = no click, 1 = LED matrix click (sets *out_x, *out_y, *out_btn),
  *          2 = bezel click (sets *out_btn). */
 int renderer_poll_click(const MarkeeLayout *layout, int *out_x, int *out_y, const char **out_btn);
+
+/* One frame of an exponential fade from cur toward target: rise_s / fall_s are the time constants
+ * for going up and down (filament bulbs heat faster than they cool). */
+float renderer_fade_step(float cur, float target, float dt, float rise_s, float fall_s);
 
 /* Draw one frame of the plastic-encased LED display. */
 void renderer_draw(const MarkeeLayout *layout,

@@ -116,7 +116,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `-r, --resolution <WxH>` | Matrix dimensions in LEDs (`1..1024` per axis, e.g. `128x32`, `64x64`) | `72x16` |
 | `-z, --zoom <factor>` | Window zoom multiplier (`0.1..10.0`) | `1.0` |
 | `--square`, `--circle` | Render LEDs as squares or circles | `--square` |
-| `-s, --shape <style>` | Pixel shape: `square` or `circle` | `square` |
+| `-s, --shape <style>` | Pixel style: `square`, `circle` (see [Pixel styles](#pixel-styles)) | `square` |
 | `-m, --monochrome <color>` | Start with the BT.709 monochrome tint filter on (`#rrggbb`, `0xrrggbb`, `#rgb`, or a [color name](docs/API.md#color-formats) like `amber`). Alias: `--mono` | Off |
 | `-H, --host <addr>` | Bind address: IPv4, IPv6 (`::1`, `::`), or hostname (`localhost`). Without `--token` the API is unauthenticated, so keep the default loopback address unless you set a token | `127.0.0.1` |
 | `-p, --port <port>` | TCP port (`0..65535`; `0` picks a free ephemeral port). Overrides `MARKEE_PORT` | `8080` (or `$MARKEE_PORT`) |
@@ -148,6 +148,23 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 ./markee --headless --mute -p 0      # Silent API-only mode on any free port (CI/scripts)
 ```
 
+### Pixel styles
+
+`--shape` (or `P` at runtime) picks what each pixel looks like. The frame and the API stay the same; only the drawing changes. **[docs/pixel-styles.md](docs/pixel-styles.md) has a screenshot of each style.**
+
+| Style | Looks like |
+|---|---|
+| `square` | Square LED dies behind a smoked diffuser (default) |
+| `circle` | Round LED dies behind a smoked diffuser |
+| `smd` | Bare SMD chips on a black LED-wall tile: small, sharp, no glow |
+| `bulb` | Large diffused round LEDs with a wide glow, like a marquee sign |
+| `lcd` | Monochrome reflective LCD: dark pixels on a yellow-green backlight (colour ignored) |
+| `vfd` | Vacuum-fluorescent dot matrix: teal-cyan phosphor behind a fine wire mesh (colour ignored) |
+| `incandescent` | Filament bulbs in sockets, like an old scoreboard: warm colour, slow fade on and off |
+| `plasma` | Neon-orange gas-plasma cells with a heavy glow and faint flicker (colour ignored) |
+| `crt` | Colour CRT: aperture-grille stripes, scanline gaps, bloom and darker corners |
+| `flipdot` | Electromechanical flip-dot discs, yellow on one face and black on the other, that flip when a pixel changes (colour ignored) |
+
 ### Configuration file
 
 `markee` automatically reads `$XDG_CONFIG_HOME/markee/config.ini` (falling back to `~/.config/markee/config.ini`) on startup when the file exists. Use `--config <path>` to load a different file, or `--no-config` to skip it.
@@ -171,7 +188,7 @@ Each line is `key = value`. Lines starting with `#` or `;` are comments, `[secti
 |---|---|---|
 | `resolution` | `--resolution` | `128x32` |
 | `zoom` | `--zoom` | `1.25` |
-| `shape` (`pixel_shape`) | `--shape` | `square`, `circle` |
+| `shape` (`pixel_shape`) | `--shape` | `square`, `circle`, `smd`, `bulb`, `lcd`, `vfd`, `incandescent`, `plasma`, `crt`, `flipdot` |
 | `monochrome` (`mono`) | `--monochrome` | `amber`, `#00ff00`; `off`/`none` disables |
 | `host` | `--host` | `127.0.0.1` |
 | `port` | `--port` | `8080` |
@@ -247,7 +264,7 @@ Available when running in GUI mode:
 | `D` | Toggle the built-in demo animation |
 | `K` | Cycle enclosure color theme (`white` / `charcoal` / `orange` / `retro`) |
 | `M` | Toggle the monochrome filter (reuses last tint color, or amber `#ffbf00`) |
-| `P` | Toggle pixel shape (`square` / `circle`) |
+| `P` | Cycle pixel style (see [Pixel styles](#pixel-styles)) |
 | `R` | Start/stop animated GIF recording (saves `recording.gif` in the working directory) |
 | `T` | Toggle always-on-top window mode |
 | `F12` | Save current frame to `snapshot.png` in the working directory (includes monochrome filter if on) |
@@ -418,6 +435,8 @@ markee/
 │   ├── API.md           # Complete HTTP API reference and recipes
 │   ├── examples.md      # Screenshot and usage of every example
 │   ├── examples/        # Example screenshots for examples.md
+│   ├── pixel-styles.md  # Screenshot of each pixel style
+│   ├── pixel-styles/    # Pixel style screenshots for pixel-styles.md
 │   ├── markee.1         # Manual page (`man markee`)
 │   ├── ideas.md         # Product & engineering roadmap (all items done)
 │   └── demo.png         # Screenshot of markee running in --demo mode

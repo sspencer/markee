@@ -39,6 +39,34 @@ const char *renderer_case_theme_name(MarkeeCaseTheme theme) {
     }
 }
 
+static const char *const PIXEL_SHAPE_NAMES[MARKEE_PIXEL_COUNT] = {
+    [MARKEE_PIXEL_SQUARE] = "square",
+    [MARKEE_PIXEL_CIRCLE] = "circle",
+    [MARKEE_PIXEL_SMD] = "smd",
+    [MARKEE_PIXEL_BULB] = "bulb",
+    [MARKEE_PIXEL_LCD] = "lcd",
+    [MARKEE_PIXEL_VFD] = "vfd",
+    [MARKEE_PIXEL_INCANDESCENT] = "incandescent",
+    [MARKEE_PIXEL_PLASMA] = "plasma",
+    [MARKEE_PIXEL_CRT] = "crt",
+    [MARKEE_PIXEL_FLIPDOT] = "flipdot",
+};
+
+bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape) {
+    if (!s || !out_shape) return false;
+    for (int i = 0; i < MARKEE_PIXEL_COUNT; i++) {
+        if (strcasecmp(s, PIXEL_SHAPE_NAMES[i]) == 0) {
+            *out_shape = (MarkeePixelShape)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *renderer_pixel_shape_name(MarkeePixelShape shape) {
+    return (shape >= 0 && shape < MARKEE_PIXEL_COUNT) ? PIXEL_SHAPE_NAMES[shape] : "square";
+}
+
 bool renderer_parse_corner(const char *s, MarkeeWindowCorner *out_corner) {
     if (!s || !*s || !out_corner) return false;
     if (strcasecmp(s, "center") == 0 || strcasecmp(s, "middle") == 0 || strcasecmp(s, "c") == 0) {
@@ -365,7 +393,7 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
     printf("Display calibrated: %dx%d LEDs, zoom=%.2fx, pixels=%s, case=%s, monitor=%dx%d (%d mm physical), "
            "logical DPI=%.1f, LED matrix=%.1fx%.1f pts (%.2f\" wide), refresh=%d Hz%s%s\n",
            layout.width, layout.height, layout.zoom,
-           layout.pixel_shape == MARKEE_PIXEL_CIRCLE ? "circle" : "square",
+           renderer_pixel_shape_name(layout.pixel_shape),
            renderer_case_theme_name(layout.case_theme),
            mon_w, mon_h, phys_w_mm, layout.dpi,
            layout.matrix_w, layout.matrix_h, layout.matrix_w / layout.dpi,
@@ -512,6 +540,519 @@ static float scale_roundness(float base_roundness, float ref_short_side, float a
     return r;
 }
 
+/* What each pixel-style painter gets: the layout, the frame, and the recessed cavity behind it. */
+typedef struct {
+    const MarkeeLayout *L;
+    const uint8_t *pixels;
+    float bright; /* 0..1 */
+    Rectangle cavity;
+    float cavity_r;
+} MatrixPaint;
+
+/* square and circle: LED dies behind a smoked diffuser */
+static void draw_leds(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const uint8_t *pixels = p->pixels;
+    const float bright = p->bright;
+    const int w = L->width;
+    const int h = L->height;
+    const float pitch = L->cell_pitch;
+    const float led_size = pitch * 0.72f;
+    const float led_inset = (pitch - led_size) * 0.5f;
+    const float core_size = led_size * 0.46f;
+    const float core_inset = (pitch - core_size) * 0.5f;
+    const float circle_r = fmaxf(0.5f, pitch * 0.38f);
+    const float circle_core_r = circle_r * 0.46f;
+    const bool is_circle = (L->pixel_shape == MARKEE_PIXEL_CIRCLE);
+    const bool detailed = (pitch >= 3.0f);
+
+    /* Pass A: Unlit diffuser cells */
+    const Color unlit = {20, 22, 26, 255};
+    for (int y = 0; y < h; y++) {
+        float cell_y = L->matrix_y + (float)y * pitch;
+        float cy = cell_y + pitch * 0.5f;
+        float py = cell_y + led_inset;
+        for (int x = 0; x < w; x++) {
+            float cell_x = L->matrix_x + (float)x * pitch;
+            if (is_circle) {
+                DrawCircleV((Vector2){cell_x + pitch * 0.5f, cy}, circle_r, unlit);
+            } else if (detailed) {
+                DrawRectangleRounded((Rectangle){cell_x + led_inset, py, led_size, led_size}, 0.28f, 4, unlit);
+            } else {
+                DrawRectangleRec((Rectangle){cell_x + led_inset, py, fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)}, unlit);
+            }
+        }
+    }
+
+    /* Pass B: Soft polycarbonate diffuser halos for lit pixels */
+    if (bright > 0.0f && detailed) {
+        for (int y = 0; y < h; y++) {
+            float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
+            for (int x = 0; x < w; x++) {
+                size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 3;
+                uint8_t r = (uint8_t)roundf((float)pixels[idx + 0] * bright);
+                uint8_t g = (uint8_t)roundf((float)pixels[idx + 1] * bright);
+                uint8_t b = (uint8_t)roundf((float)pixels[idx + 2] * bright);
+
+                int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                if (maxc < 10) continue;
+
+                float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
+                unsigned char halo_alpha = (unsigned char)(18 + (maxc * 52) / 255);
+                DrawCircleV((Vector2){cx, cy}, pitch * 0.88f, (Color){r, g, b, halo_alpha});
+            }
+        }
+    }
+
+    /* Pass C: Illuminated LED dies */
+    if (bright > 0.0f) {
+        for (int y = 0; y < h; y++) {
+            float cell_y = L->matrix_y + (float)y * pitch;
+            float cy = cell_y + pitch * 0.5f;
+            for (int x = 0; x < w; x++) {
+                size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 3;
+                uint8_t r = (uint8_t)roundf((float)pixels[idx + 0] * bright);
+                uint8_t g = (uint8_t)roundf((float)pixels[idx + 1] * bright);
+                uint8_t b = (uint8_t)roundf((float)pixels[idx + 2] * bright);
+
+                if (r == 0 && g == 0 && b == 0) continue;
+
+                float cell_x = L->matrix_x + (float)x * pitch;
+
+                Color led_col = {
+                    clamp_u8(r + (20 * (255 - r)) / 2550),
+                    clamp_u8(g + (22 * (255 - g)) / 2550),
+                    clamp_u8(b + (26 * (255 - b)) / 2550),
+                    255
+                };
+
+                if (is_circle) {
+                    Vector2 center = {cell_x + pitch * 0.5f, cy};
+                    DrawCircleV(center, circle_r, led_col);
+
+                    if (detailed) {
+                        int lum = (r * 3 + g * 6 + b) / 10;
+                        if (lum > 70) {
+                            int boost = (lum - 70) / 5;
+                            Color core_col = {
+                                clamp_u8(r + boost),
+                                clamp_u8(g + boost),
+                                clamp_u8(b + boost),
+                                160
+                            };
+                            DrawCircleV(center, circle_core_r, core_col);
+                        }
+                    }
+                } else if (detailed) {
+                    DrawRectangleRounded(
+                        (Rectangle){cell_x + led_inset, cell_y + led_inset, led_size, led_size},
+                        0.28f, 4, led_col);
+
+                    int lum = (r * 3 + g * 6 + b) / 10;
+                    if (lum > 70) {
+                        int boost = (lum - 70) / 5;
+                        Color core_col = {
+                            clamp_u8(r + boost),
+                            clamp_u8(g + boost),
+                            clamp_u8(b + boost),
+                            160
+                        };
+                        DrawRectangleRounded(
+                            (Rectangle){cell_x + core_inset, cell_y + core_inset, core_size, core_size},
+                            0.45f, 4, core_col);
+                    }
+                } else {
+                    DrawRectangleRec(
+                        (Rectangle){cell_x + led_inset, cell_y + led_inset,
+                                    fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)},
+                        led_col);
+                }
+            }
+        }
+    }
+
+}
+
+/* Pixel (x, y) scaled by the brightness setting. */
+static void lit_rgb(const MatrixPaint *p, int x, int y, uint8_t *r, uint8_t *g, uint8_t *b) {
+    size_t idx = ((size_t)y * (size_t)p->L->width + (size_t)x) * 3;
+    *r = (uint8_t)roundf((float)p->pixels[idx + 0] * p->bright);
+    *g = (uint8_t)roundf((float)p->pixels[idx + 1] * p->bright);
+    *b = (uint8_t)roundf((float)p->pixels[idx + 2] * p->bright);
+}
+
+/* smd: bare 3-in-1 SMD chips on a black LED-wall tile; no diffuser, so no glow */
+static void draw_smd(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float chip = fmaxf(1.0f, pitch * 0.56f);
+    const float inset = (pitch - chip) * 0.5f;
+    const float edge = fmaxf(1.0f, pitch * 0.06f);
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){4, 4, 5, 255});
+    for (int y = 0; y < L->height; y++) {
+        for (int x = 0; x < L->width; x++) {
+            Rectangle c = {L->matrix_x + (float)x * pitch + inset, L->matrix_y + (float)y * pitch + inset, chip, chip};
+            uint8_t r, g, b;
+            lit_rgb(p, x, y, &r, &g, &b);
+            if ((r | g | b) == 0) {
+                DrawRectangleRec(c, (Color){26, 26, 28, 255});
+                continue;
+            }
+            DrawRectangleRec(c, (Color){r, g, b, 255});
+            if (pitch >= 6.0f) DrawRectangleLinesEx(c, edge, (Color){0, 0, 0, 90}); /* package edge */
+        }
+    }
+}
+
+/* bulb: big diffused round LEDs, like a marquee sign: a milky lens and a wide glow */
+static void draw_bulb(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float lens_r = fmaxf(0.5f, pitch * 0.44f);
+    const bool detailed = (pitch >= 3.0f);
+
+    for (int pass = 0; pass < 2; pass++) { /* 0: glows, 1: lenses on top */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                Vector2 c = {L->matrix_x + ((float)x + 0.5f) * pitch, L->matrix_y + ((float)y + 0.5f) * pitch};
+                uint8_t r, g, b;
+                lit_rgb(p, x, y, &r, &g, &b);
+                int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                if (pass == 0) {
+                    if (detailed && maxc >= 10) {
+                        DrawCircleV(c, pitch * 1.25f, (Color){r, g, b, (unsigned char)(24 + maxc * 56 / 255)});
+                    }
+                    continue;
+                }
+                if (maxc == 0) {
+                    DrawCircleV(c, lens_r, (Color){34, 32, 30, 255});
+                    if (detailed) DrawCircleLinesV(c, lens_r, (Color){54, 52, 48, 255});
+                    continue;
+                }
+                /* the milky lens scatters some white into the colour */
+                int milk = maxc * 38 / 255;
+                DrawCircleV(c, lens_r, (Color){clamp_u8(r + milk), clamp_u8(g + milk), clamp_u8(b + milk), 255});
+                if (detailed) {
+                    int hot = maxc * 110 / 255;
+                    DrawCircleV(c, lens_r * 0.5f, (Color){clamp_u8(r + hot), clamp_u8(g + hot), clamp_u8(b + hot), 200});
+                }
+            }
+        }
+    }
+}
+
+static int luma(uint8_t r, uint8_t g, uint8_t b) {
+    return (r * 3 + g * 6 + b) / 10;
+}
+
+/* lcd: a monochrome STN LCD. Brighter pixels are darker segments on a yellow-green backlight, each
+ * casting a faint shadow on the reflector behind it; colour is ignored and brightness dims the backlight. */
+static void draw_lcd(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float seg = fmaxf(1.0f, pitch * 0.9f);
+    const float inset = (pitch - seg) * 0.5f;
+    const float shadow = pitch * 0.12f;
+    const float k = 0.25f + 0.75f * p->bright;
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8,
+                         (Color){(unsigned char)(150 * k), (unsigned char)(168 * k), (unsigned char)(120 * k), 255});
+    for (int pass = 0; pass < 2; pass++) { /* 0: shadows, 1: segments */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                const uint8_t *px = &p->pixels[((size_t)y * (size_t)L->width + (size_t)x) * 3];
+                int lum = luma(px[0], px[1], px[2]);
+                Rectangle c = {L->matrix_x + (float)x * pitch + inset, L->matrix_y + (float)y * pitch + inset, seg, seg};
+                if (pass == 0) {
+                    if (lum > 0) {
+                        c.x += shadow;
+                        c.y += shadow;
+                        DrawRectangleRec(c, (Color){0, 0, 0, (unsigned char)(lum * 50 / 255)});
+                    }
+                    continue;
+                }
+                /* off segments stay faintly visible, as on a real panel */
+                DrawRectangleRec(c, (Color){38, 46, 30, (unsigned char)(12 + lum * 218 / 255)});
+            }
+        }
+    }
+}
+
+/* vfd: a vacuum-fluorescent dot matrix: teal-cyan phosphor dots glowing behind a fine wire mesh;
+ * colour is ignored (luma only), as a VFD has a single phosphor */
+static void draw_vfd(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float dot = fmaxf(1.0f, pitch * 0.66f);
+    const float inset = (pitch - dot) * 0.5f;
+    const bool detailed = (pitch >= 4.0f);
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){6, 14, 14, 255});
+    for (int pass = 0; pass < 2; pass++) { /* 0: glows, 1: dots */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                uint8_t r, g, b;
+                lit_rgb(p, x, y, &r, &g, &b);
+                int lum = luma(r, g, b);
+                float cx = L->matrix_x + (float)x * pitch, cy = L->matrix_y + (float)y * pitch;
+                if (pass == 0) {
+                    if (detailed && lum >= 10) {
+                        DrawCircleV((Vector2){cx + pitch * 0.5f, cy + pitch * 0.5f}, pitch * 0.8f,
+                                    (Color){60, 255, 210, (unsigned char)(10 + lum * 45 / 255)});
+                    }
+                    continue;
+                }
+                Rectangle c = {cx + inset, cy + inset, dot, dot};
+                if (lum == 0) {
+                    DrawRectangleRounded(c, 0.3f, 4, (Color){14, 32, 30, 255});
+                    continue;
+                }
+                float k = 0.1f + 0.9f * sqrtf((float)lum / 255.0f); /* phosphor is bright even when driven low */
+                DrawRectangleRounded(c, 0.3f, 4, (Color){(unsigned char)(60 * k), (unsigned char)(255 * k), (unsigned char)(210 * k), 255});
+                if (detailed && lum > 140) { /* hot phosphor saturates toward white */
+                    unsigned char a = (unsigned char)((lum - 140) * 120 / 115);
+                    float core = dot * 0.5f;
+                    DrawRectangleRounded((Rectangle){c.x + (dot - core) * 0.5f, c.y + (dot - core) * 0.5f, core, core},
+                                         0.4f, 4, (Color){220, 255, 245, a});
+                }
+            }
+        }
+    }
+    /* the control-grid mesh sits in front of the phosphor, two wires per cell */
+    if (detailed) {
+        const float t = fmaxf(1.0f, pitch * 0.05f);
+        const Color wire = {0, 0, 0, 34};
+        for (int i = 0; i <= L->width * 2; i++) {
+            float x = L->matrix_x + (float)i * pitch * 0.5f;
+            DrawLineEx((Vector2){x, L->matrix_y}, (Vector2){x, L->matrix_y + L->matrix_h}, t, wire);
+        }
+        for (int i = 0; i <= L->height * 2; i++) {
+            float y = L->matrix_y + (float)i * pitch * 0.5f;
+            DrawLineEx((Vector2){L->matrix_x, y}, (Vector2){L->matrix_x + L->matrix_w, y}, t, wire);
+        }
+    }
+}
+
+float renderer_fade_step(float cur, float target, float dt, float rise_s, float fall_s) {
+    float tau = target > cur ? rise_s : fall_s;
+    if (dt <= 0.0f) return cur;
+    if (tau <= 0.0f) return target;
+    return cur + (target - cur) * (1.0f - expf(-dt / tau));
+}
+
+/* A per-pixel float buffer for styles that animate between frames; zeroed when the size changes. */
+static float *anim_buffer(float **buf, size_t *len, size_t n) {
+    if (*len != n) {
+        float *nb = realloc(*buf, n * sizeof(float));
+        if (!nb) return NULL;
+        memset(nb, 0, n * sizeof(float));
+        *buf = nb;
+        *len = n;
+    }
+    return *buf;
+}
+
+/* incandescent: filament bulbs in sockets, like an old scoreboard. A warm filter tints every colour,
+ * and each bulb heats in ~50 ms and cools in ~180 ms instead of switching instantly. */
+static void draw_incandescent(const MatrixPaint *p) {
+    static float *heat;
+    static size_t heat_len;
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const bool detailed = (pitch >= 3.0f);
+    const size_t n = (size_t)L->width * (size_t)L->height * 3;
+    float *h = anim_buffer(&heat, &heat_len, n);
+    if (!h) {
+        draw_leds(p);
+        return;
+    }
+    const float dt = fminf(GetFrameTime(), 0.1f);
+
+    for (int pass = 0; pass < 3; pass++) { /* 0: sockets, 1: glows (and heat update), 2: bulbs */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                Vector2 c = {L->matrix_x + ((float)x + 0.5f) * pitch, L->matrix_y + ((float)y + 0.5f) * pitch};
+                if (pass == 0) {
+                    DrawCircleV(c, pitch * 0.45f, (Color){44, 42, 40, 255});
+                    DrawCircleV(c, pitch * 0.37f, (Color){20, 19, 18, 255});
+                    continue;
+                }
+                float *hp = &h[((size_t)y * (size_t)L->width + (size_t)x) * 3];
+                if (pass == 1) {
+                    uint8_t r, g, b;
+                    lit_rgb(p, x, y, &r, &g, &b);
+                    hp[0] = renderer_fade_step(hp[0], (float)r / 255.0f, dt, 0.05f, 0.18f);
+                    hp[1] = renderer_fade_step(hp[1], (float)g / 255.0f, dt, 0.05f, 0.18f);
+                    hp[2] = renderer_fade_step(hp[2], (float)b / 255.0f, dt, 0.05f, 0.18f);
+                }
+                float m = fmaxf(hp[0], fmaxf(hp[1], hp[2]));
+                if (m < 0.02f) continue;
+                /* warm filter: white comes out as a 2700 K-ish warm white */
+                unsigned char r = (unsigned char)(255.0f * hp[0]);
+                unsigned char g = (unsigned char)(219.0f * hp[1]);
+                unsigned char b = (unsigned char)(158.0f * hp[2]);
+                if (pass == 1) {
+                    if (detailed) DrawCircleV(c, pitch * 1.05f, (Color){r, g, b, (unsigned char)(20 + 70 * m)});
+                    continue;
+                }
+                DrawCircleV(c, pitch * 0.34f, (Color){r, g, b, 255});
+                if (detailed && m > 0.15f) { /* the glowing filament */
+                    unsigned char a = (unsigned char)(255 * m);
+                    float fw = pitch * 0.14f;
+                    DrawLineEx((Vector2){c.x - fw, c.y}, (Vector2){c.x + fw, c.y}, fmaxf(1.0f, pitch * 0.07f),
+                               (Color){255, 246, 220, a});
+                }
+            }
+        }
+    }
+}
+
+/* Cheap per-pixel noise in 0..1 for flicker. */
+static float hash01(int x, int y, unsigned frame) {
+    uint32_t h = (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ frame * 83492791u;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return (float)(h & 1023u) / 1023.0f;
+}
+
+/* plasma: a neon-orange gas-plasma panel: round-cornered cells, a heavy glow, and a faint flicker;
+ * colour is ignored (luma only), as neon gas has one colour */
+static void draw_plasma(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float cell = fmaxf(1.0f, pitch * 0.74f);
+    const float inset = (pitch - cell) * 0.5f;
+    const bool detailed = (pitch >= 3.0f);
+    const unsigned frame = (unsigned)(GetTime() * 30.0);
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){10, 4, 3, 255});
+    for (int pass = 0; pass < 2; pass++) { /* 0: glows, 1: cells */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                uint8_t r, g, b;
+                lit_rgb(p, x, y, &r, &g, &b);
+                float k = (float)luma(r, g, b) / 255.0f * (0.95f + 0.05f * hash01(x, y, frame));
+                float cx = L->matrix_x + (float)x * pitch, cy = L->matrix_y + (float)y * pitch;
+                if (pass == 0) {
+                    if (detailed && k > 0.04f) {
+                        DrawCircleV((Vector2){cx + pitch * 0.5f, cy + pitch * 0.5f}, pitch * 1.15f,
+                                    (Color){255, 90, 20, (unsigned char)(14 + 70 * k)});
+                    }
+                    continue;
+                }
+                Rectangle c = {cx + inset, cy + inset, cell, cell};
+                if (k <= 0.0f) {
+                    DrawRectangleRounded(c, 0.5f, 4, (Color){28, 10, 7, 255});
+                    continue;
+                }
+                float v = 0.12f + 0.88f * sqrtf(k);
+                DrawRectangleRounded(c, 0.5f, 4, (Color){(unsigned char)(255 * v), (unsigned char)(96 * v), (unsigned char)(28 * v), 255});
+                if (detailed && k > 0.6f) { /* the hottest gas glows yellow-white at the core */
+                    float core = cell * 0.5f;
+                    DrawRectangleRounded((Rectangle){c.x + (cell - core) * 0.5f, c.y + (cell - core) * 0.5f, core, core},
+                                         0.5f, 4, (Color){255, 196, 130, (unsigned char)(300 * (k - 0.6f))});
+                }
+            }
+        }
+    }
+}
+
+/* crt: a colour CRT: each pixel is an RGB aperture-grille triad with a dark scanline gap below it,
+ * a soft bloom around bright pixels, and a vignette toward the edges of the glass.
+ * shortcut: flat glass and no afterglow; a fragment shader would add barrel distortion and phosphor decay. */
+static void draw_crt(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float line_h = fmaxf(1.0f, pitch * 0.78f);
+    const bool detailed = (pitch >= 3.0f);
+    const bool triads = (pitch >= 6.0f);
+    const float stripe = pitch / 3.0f;
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){14, 16, 16, 255});
+    for (int pass = 0; pass < 2; pass++) { /* 0: bloom, 1: phosphor */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                uint8_t r, g, b;
+                lit_rgb(p, x, y, &r, &g, &b);
+                if ((r | g | b) == 0) continue;
+                float cx = L->matrix_x + (float)x * pitch, cy = L->matrix_y + (float)y * pitch;
+                if (pass == 0) {
+                    int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                    if (detailed) {
+                        float s = pitch * 0.3f;
+                        DrawRectangleRec((Rectangle){cx - s, cy - s, pitch + 2 * s, pitch + 2 * s},
+                                         (Color){r, g, b, (unsigned char)(maxc * 40 / 255)});
+                    }
+                    continue;
+                }
+                DrawRectangleRec((Rectangle){cx, cy, pitch, line_h}, (Color){r, g, b, 255});
+                if (triads) { /* aperture-grille wires split each pixel into its three phosphor stripes */
+                    const float wire = fmaxf(1.0f, pitch * 0.05f);
+                    for (int s = 1; s <= 3; s++) {
+                        DrawRectangleRec((Rectangle){cx + (float)s * stripe - wire, cy, wire, line_h}, (Color){0, 0, 0, 80});
+                    }
+                }
+            }
+        }
+    }
+    /* vignette: the glass darkens toward its edges */
+    Rectangle v = p->cavity;
+    const Color dark = {0, 0, 0, 120};
+    int vw = (int)(v.width * 0.12f), vh = (int)(v.height * 0.2f);
+    DrawRectangleGradientH((int)v.x, (int)v.y, vw, (int)v.height, dark, BLANK);
+    DrawRectangleGradientH((int)(v.x + v.width) - vw, (int)v.y, vw, (int)v.height, BLANK, dark);
+    DrawRectangleGradientV((int)v.x, (int)v.y, (int)v.width, vh, dark, BLANK);
+    DrawRectangleGradientV((int)v.x, (int)(v.y + v.height) - vh, (int)v.width, vh, BLANK, dark);
+}
+
+/* flipdot: electromechanical flip discs, fluorescent yellow on one face and black on the other.
+ * A pixel brighter than 25% shows yellow; a change flips the disc edge-on and over in ~80 ms.
+ * Discs reflect room light rather than glowing, so brightness only dims them, like ambient light. */
+static void draw_flipdot(const MatrixPaint *p) {
+    static float *face;
+    static size_t face_len;
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float disc_r = fmaxf(0.5f, pitch * 0.42f);
+    const float housing = pitch * 0.94f;
+    const float hinset = (pitch - housing) * 0.5f;
+    const bool detailed = (pitch >= 4.0f);
+    float *f = anim_buffer(&face, &face_len, (size_t)L->width * (size_t)L->height);
+    if (!f) {
+        draw_leds(p);
+        return;
+    }
+    const float step = fminf(GetFrameTime(), 0.1f) / 0.08f;
+    const float amb = 0.35f + 0.65f * p->bright;
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){8, 8, 8, 255});
+    for (int y = 0; y < L->height; y++) {
+        for (int x = 0; x < L->width; x++) {
+            const uint8_t *px = &p->pixels[((size_t)y * (size_t)L->width + (size_t)x) * 3];
+            float target = luma(px[0], px[1], px[2]) > 64 ? 1.0f : 0.0f;
+            float *t = &f[(size_t)y * (size_t)L->width + (size_t)x];
+            *t = target > *t ? fminf(target, *t + step) : fmaxf(target, *t - step);
+
+            float cx0 = L->matrix_x + (float)x * pitch, cy0 = L->matrix_y + (float)y * pitch;
+            DrawRectangleRec((Rectangle){cx0 + hinset, cy0 + hinset, housing, housing},
+                             (Color){(unsigned char)(34 * amb), (unsigned char)(34 * amb), (unsigned char)(34 * amb), 255});
+            /* rotating about a vertical axle: the disc narrows to edge-on, then shows its other face */
+            float rx = fmaxf(disc_r * 0.08f, disc_r * fabsf(cosf(*t * PI)));
+            Color c = *t >= 0.5f
+                ? (Color){(unsigned char)(228 * amb), (unsigned char)(218 * amb), (unsigned char)(40 * amb), 255}
+                : (Color){(unsigned char)(16 * amb), (unsigned char)(16 * amb), (unsigned char)(16 * amb), 255};
+            Vector2 c0 = {cx0 + pitch * 0.5f, cy0 + pitch * 0.5f};
+            DrawEllipse((int)roundf(c0.x), (int)roundf(c0.y), rx, disc_r, c);
+            if (detailed) {
+                DrawLineEx((Vector2){c0.x, c0.y - disc_r * 1.05f}, (Vector2){c0.x, c0.y + disc_r * 1.05f},
+                           fmaxf(1.0f, pitch * 0.04f), (Color){70, 70, 70, 160});
+            }
+        }
+    }
+}
+
 void renderer_draw(const MarkeeLayout *L,
                    const uint8_t *pixels,
                    uint8_t brightness) {
@@ -624,121 +1165,17 @@ void renderer_draw(const MarkeeLayout *L,
     DrawRectangleRoundedLinesEx(cavity, cavity_r, 8, fmaxf(1.0f, 1.0f * z), (Color){28, 30, 36, 255});
 
     /* 5. WxH LED Matrix rendering */
-    const int w = L->width;
-    const int h = L->height;
-    const float pitch = L->cell_pitch;
-    const float led_size = pitch * 0.72f;
-    const float led_inset = (pitch - led_size) * 0.5f;
-    const float core_size = led_size * 0.46f;
-    const float core_inset = (pitch - core_size) * 0.5f;
-    const float circle_r = fmaxf(0.5f, pitch * 0.38f);
-    const float circle_core_r = circle_r * 0.46f;
-    const bool is_circle = (L->pixel_shape == MARKEE_PIXEL_CIRCLE);
-    const bool detailed = (pitch >= 3.0f);
-
-    /* Pass A: Unlit diffuser cells */
-    const Color unlit = {20, 22, 26, 255};
-    for (int y = 0; y < h; y++) {
-        float cell_y = L->matrix_y + (float)y * pitch;
-        float cy = cell_y + pitch * 0.5f;
-        float py = cell_y + led_inset;
-        for (int x = 0; x < w; x++) {
-            float cell_x = L->matrix_x + (float)x * pitch;
-            if (is_circle) {
-                DrawCircleV((Vector2){cell_x + pitch * 0.5f, cy}, circle_r, unlit);
-            } else if (detailed) {
-                DrawRectangleRounded((Rectangle){cell_x + led_inset, py, led_size, led_size}, 0.28f, 4, unlit);
-            } else {
-                DrawRectangleRec((Rectangle){cell_x + led_inset, py, fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)}, unlit);
-            }
-        }
-    }
-
-    /* Pass B: Soft polycarbonate diffuser halos for lit pixels */
-    if (brightness > 0 && detailed) {
-        for (int y = 0; y < h; y++) {
-            float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
-            for (int x = 0; x < w; x++) {
-                size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 3;
-                uint8_t r = (uint8_t)roundf((float)pixels[idx + 0] * bright);
-                uint8_t g = (uint8_t)roundf((float)pixels[idx + 1] * bright);
-                uint8_t b = (uint8_t)roundf((float)pixels[idx + 2] * bright);
-
-                int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
-                if (maxc < 10) continue;
-
-                float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
-                unsigned char halo_alpha = (unsigned char)(18 + (maxc * 52) / 255);
-                DrawCircleV((Vector2){cx, cy}, pitch * 0.88f, (Color){r, g, b, halo_alpha});
-            }
-        }
-    }
-
-    /* Pass C: Illuminated LED dies */
-    if (brightness > 0) {
-        for (int y = 0; y < h; y++) {
-            float cell_y = L->matrix_y + (float)y * pitch;
-            float cy = cell_y + pitch * 0.5f;
-            for (int x = 0; x < w; x++) {
-                size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 3;
-                uint8_t r = (uint8_t)roundf((float)pixels[idx + 0] * bright);
-                uint8_t g = (uint8_t)roundf((float)pixels[idx + 1] * bright);
-                uint8_t b = (uint8_t)roundf((float)pixels[idx + 2] * bright);
-
-                if (r == 0 && g == 0 && b == 0) continue;
-
-                float cell_x = L->matrix_x + (float)x * pitch;
-
-                Color led_col = {
-                    clamp_u8(r + (20 * (255 - r)) / 2550),
-                    clamp_u8(g + (22 * (255 - g)) / 2550),
-                    clamp_u8(b + (26 * (255 - b)) / 2550),
-                    255
-                };
-
-                if (is_circle) {
-                    Vector2 center = {cell_x + pitch * 0.5f, cy};
-                    DrawCircleV(center, circle_r, led_col);
-
-                    if (detailed) {
-                        int lum = (r * 3 + g * 6 + b) / 10;
-                        if (lum > 70) {
-                            int boost = (lum - 70) / 5;
-                            Color core_col = {
-                                clamp_u8(r + boost),
-                                clamp_u8(g + boost),
-                                clamp_u8(b + boost),
-                                160
-                            };
-                            DrawCircleV(center, circle_core_r, core_col);
-                        }
-                    }
-                } else if (detailed) {
-                    DrawRectangleRounded(
-                        (Rectangle){cell_x + led_inset, cell_y + led_inset, led_size, led_size},
-                        0.28f, 4, led_col);
-
-                    int lum = (r * 3 + g * 6 + b) / 10;
-                    if (lum > 70) {
-                        int boost = (lum - 70) / 5;
-                        Color core_col = {
-                            clamp_u8(r + boost),
-                            clamp_u8(g + boost),
-                            clamp_u8(b + boost),
-                            160
-                        };
-                        DrawRectangleRounded(
-                            (Rectangle){cell_x + core_inset, cell_y + core_inset, core_size, core_size},
-                            0.45f, 4, core_col);
-                    }
-                } else {
-                    DrawRectangleRec(
-                        (Rectangle){cell_x + led_inset, cell_y + led_inset,
-                                    fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)},
-                        led_col);
-                }
-            }
-        }
+    MatrixPaint paint = {L, pixels, bright, cavity, cavity_r};
+    switch (L->pixel_shape) {
+        case MARKEE_PIXEL_SMD: draw_smd(&paint); break;
+        case MARKEE_PIXEL_BULB: draw_bulb(&paint); break;
+        case MARKEE_PIXEL_LCD: draw_lcd(&paint); break;
+        case MARKEE_PIXEL_VFD: draw_vfd(&paint); break;
+        case MARKEE_PIXEL_INCANDESCENT: draw_incandescent(&paint); break;
+        case MARKEE_PIXEL_PLASMA: draw_plasma(&paint); break;
+        case MARKEE_PIXEL_CRT: draw_crt(&paint); break;
+        case MARKEE_PIXEL_FLIPDOT: draw_flipdot(&paint); break;
+        default: draw_leds(&paint); break;
     }
 
     /* 6. Subtle smoked polycarbonate top-surface sheen */

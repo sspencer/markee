@@ -200,9 +200,7 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
             }
             cfg->zoom = z;
         } else if (strcasecmp(key, "shape") == 0 || strcasecmp(key, "pixel_shape") == 0) {
-            if (strcasecmp(val, "square") == 0) cfg->pixel_shape = MARKEE_PIXEL_SQUARE;
-            else if (strcasecmp(val, "circle") == 0) cfg->pixel_shape = MARKEE_PIXEL_CIRCLE;
-            else {
+            if (!renderer_parse_pixel_shape(val, &cfg->pixel_shape)) {
                 if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid shape '%s'", line_no, val);
                 return false;
             }
