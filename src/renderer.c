@@ -49,6 +49,7 @@ static const char *const PIXEL_SHAPE_NAMES[MARKEE_PIXEL_COUNT] = {
     [MARKEE_PIXEL_INCANDESCENT] = "incandescent",
     [MARKEE_PIXEL_PLASMA] = "plasma",
     [MARKEE_PIXEL_CRT] = "crt",
+    [MARKEE_PIXEL_FLIPDOT] = "flipdot",
 };
 
 bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape) {
@@ -1006,6 +1007,52 @@ static void draw_crt(const MatrixPaint *p) {
     DrawRectangleGradientV((int)v.x, (int)(v.y + v.height) - vh, (int)v.width, vh, BLANK, dark);
 }
 
+/* flipdot: electromechanical flip discs, fluorescent yellow on one face and black on the other.
+ * A pixel brighter than 25% shows yellow; a change flips the disc edge-on and over in ~80 ms.
+ * Discs reflect room light rather than glowing, so brightness only dims them, like ambient light. */
+static void draw_flipdot(const MatrixPaint *p) {
+    static float *face;
+    static size_t face_len;
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float disc_r = fmaxf(0.5f, pitch * 0.42f);
+    const float housing = pitch * 0.94f;
+    const float hinset = (pitch - housing) * 0.5f;
+    const bool detailed = (pitch >= 4.0f);
+    float *f = anim_buffer(&face, &face_len, (size_t)L->width * (size_t)L->height);
+    if (!f) {
+        draw_leds(p);
+        return;
+    }
+    const float step = fminf(GetFrameTime(), 0.1f) / 0.08f;
+    const float amb = 0.35f + 0.65f * p->bright;
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){8, 8, 8, 255});
+    for (int y = 0; y < L->height; y++) {
+        for (int x = 0; x < L->width; x++) {
+            const uint8_t *px = &p->pixels[((size_t)y * (size_t)L->width + (size_t)x) * 3];
+            float target = luma(px[0], px[1], px[2]) > 64 ? 1.0f : 0.0f;
+            float *t = &f[(size_t)y * (size_t)L->width + (size_t)x];
+            *t = target > *t ? fminf(target, *t + step) : fmaxf(target, *t - step);
+
+            float cx0 = L->matrix_x + (float)x * pitch, cy0 = L->matrix_y + (float)y * pitch;
+            DrawRectangleRec((Rectangle){cx0 + hinset, cy0 + hinset, housing, housing},
+                             (Color){(unsigned char)(34 * amb), (unsigned char)(34 * amb), (unsigned char)(34 * amb), 255});
+            /* rotating about a vertical axle: the disc narrows to edge-on, then shows its other face */
+            float rx = fmaxf(disc_r * 0.08f, disc_r * fabsf(cosf(*t * PI)));
+            Color c = *t >= 0.5f
+                ? (Color){(unsigned char)(228 * amb), (unsigned char)(218 * amb), (unsigned char)(40 * amb), 255}
+                : (Color){(unsigned char)(16 * amb), (unsigned char)(16 * amb), (unsigned char)(16 * amb), 255};
+            Vector2 c0 = {cx0 + pitch * 0.5f, cy0 + pitch * 0.5f};
+            DrawEllipse((int)roundf(c0.x), (int)roundf(c0.y), rx, disc_r, c);
+            if (detailed) {
+                DrawLineEx((Vector2){c0.x, c0.y - disc_r * 1.05f}, (Vector2){c0.x, c0.y + disc_r * 1.05f},
+                           fmaxf(1.0f, pitch * 0.04f), (Color){70, 70, 70, 160});
+            }
+        }
+    }
+}
+
 void renderer_draw(const MarkeeLayout *L,
                    const uint8_t *pixels,
                    uint8_t brightness) {
@@ -1127,6 +1174,7 @@ void renderer_draw(const MarkeeLayout *L,
         case MARKEE_PIXEL_INCANDESCENT: draw_incandescent(&paint); break;
         case MARKEE_PIXEL_PLASMA: draw_plasma(&paint); break;
         case MARKEE_PIXEL_CRT: draw_crt(&paint); break;
+        case MARKEE_PIXEL_FLIPDOT: draw_flipdot(&paint); break;
         default: draw_leds(&paint); break;
     }
 
