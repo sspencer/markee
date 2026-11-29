@@ -47,6 +47,7 @@ static const char *const PIXEL_SHAPE_NAMES[MARKEE_PIXEL_COUNT] = {
     [MARKEE_PIXEL_LCD] = "lcd",
     [MARKEE_PIXEL_VFD] = "vfd",
     [MARKEE_PIXEL_INCANDESCENT] = "incandescent",
+    [MARKEE_PIXEL_PLASMA] = "plasma",
 };
 
 bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape) {
@@ -905,6 +906,57 @@ static void draw_incandescent(const MatrixPaint *p) {
     }
 }
 
+/* Cheap per-pixel noise in 0..1 for flicker. */
+static float hash01(int x, int y, unsigned frame) {
+    uint32_t h = (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ frame * 83492791u;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return (float)(h & 1023u) / 1023.0f;
+}
+
+/* plasma: a neon-orange gas-plasma panel: round-cornered cells, a heavy glow, and a faint flicker;
+ * colour is ignored (luma only), as neon gas has one colour */
+static void draw_plasma(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float cell = fmaxf(1.0f, pitch * 0.74f);
+    const float inset = (pitch - cell) * 0.5f;
+    const bool detailed = (pitch >= 3.0f);
+    const unsigned frame = (unsigned)(GetTime() * 30.0);
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){10, 4, 3, 255});
+    for (int pass = 0; pass < 2; pass++) { /* 0: glows, 1: cells */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                uint8_t r, g, b;
+                lit_rgb(p, x, y, &r, &g, &b);
+                float k = (float)luma(r, g, b) / 255.0f * (0.95f + 0.05f * hash01(x, y, frame));
+                float cx = L->matrix_x + (float)x * pitch, cy = L->matrix_y + (float)y * pitch;
+                if (pass == 0) {
+                    if (detailed && k > 0.04f) {
+                        DrawCircleV((Vector2){cx + pitch * 0.5f, cy + pitch * 0.5f}, pitch * 1.15f,
+                                    (Color){255, 90, 20, (unsigned char)(14 + 70 * k)});
+                    }
+                    continue;
+                }
+                Rectangle c = {cx + inset, cy + inset, cell, cell};
+                if (k <= 0.0f) {
+                    DrawRectangleRounded(c, 0.5f, 4, (Color){28, 10, 7, 255});
+                    continue;
+                }
+                float v = 0.12f + 0.88f * sqrtf(k);
+                DrawRectangleRounded(c, 0.5f, 4, (Color){(unsigned char)(255 * v), (unsigned char)(96 * v), (unsigned char)(28 * v), 255});
+                if (detailed && k > 0.6f) { /* the hottest gas glows yellow-white at the core */
+                    float core = cell * 0.5f;
+                    DrawRectangleRounded((Rectangle){c.x + (cell - core) * 0.5f, c.y + (cell - core) * 0.5f, core, core},
+                                         0.5f, 4, (Color){255, 196, 130, (unsigned char)(300 * (k - 0.6f))});
+                }
+            }
+        }
+    }
+}
+
 void renderer_draw(const MarkeeLayout *L,
                    const uint8_t *pixels,
                    uint8_t brightness) {
@@ -1024,6 +1076,7 @@ void renderer_draw(const MarkeeLayout *L,
         case MARKEE_PIXEL_LCD: draw_lcd(&paint); break;
         case MARKEE_PIXEL_VFD: draw_vfd(&paint); break;
         case MARKEE_PIXEL_INCANDESCENT: draw_incandescent(&paint); break;
+        case MARKEE_PIXEL_PLASMA: draw_plasma(&paint); break;
         default: draw_leds(&paint); break;
     }
 
