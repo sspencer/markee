@@ -42,6 +42,7 @@ const char *renderer_case_theme_name(MarkeeCaseTheme theme) {
 static const char *const PIXEL_SHAPE_NAMES[MARKEE_PIXEL_COUNT] = {
     [MARKEE_PIXEL_SQUARE] = "square",
     [MARKEE_PIXEL_CIRCLE] = "circle",
+    [MARKEE_PIXEL_SMD] = "smd",
 };
 
 bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape) {
@@ -665,6 +666,38 @@ static void draw_leds(const MatrixPaint *p) {
 
 }
 
+/* Pixel (x, y) scaled by the brightness setting. */
+static void lit_rgb(const MatrixPaint *p, int x, int y, uint8_t *r, uint8_t *g, uint8_t *b) {
+    size_t idx = ((size_t)y * (size_t)p->L->width + (size_t)x) * 3;
+    *r = (uint8_t)roundf((float)p->pixels[idx + 0] * p->bright);
+    *g = (uint8_t)roundf((float)p->pixels[idx + 1] * p->bright);
+    *b = (uint8_t)roundf((float)p->pixels[idx + 2] * p->bright);
+}
+
+/* smd: bare 3-in-1 SMD chips on a black LED-wall tile; no diffuser, so no glow */
+static void draw_smd(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float chip = fmaxf(1.0f, pitch * 0.56f);
+    const float inset = (pitch - chip) * 0.5f;
+    const float edge = fmaxf(1.0f, pitch * 0.06f);
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){4, 4, 5, 255});
+    for (int y = 0; y < L->height; y++) {
+        for (int x = 0; x < L->width; x++) {
+            Rectangle c = {L->matrix_x + (float)x * pitch + inset, L->matrix_y + (float)y * pitch + inset, chip, chip};
+            uint8_t r, g, b;
+            lit_rgb(p, x, y, &r, &g, &b);
+            if ((r | g | b) == 0) {
+                DrawRectangleRec(c, (Color){26, 26, 28, 255});
+                continue;
+            }
+            DrawRectangleRec(c, (Color){r, g, b, 255});
+            if (pitch >= 6.0f) DrawRectangleLinesEx(c, edge, (Color){0, 0, 0, 90}); /* package edge */
+        }
+    }
+}
+
 void renderer_draw(const MarkeeLayout *L,
                    const uint8_t *pixels,
                    uint8_t brightness) {
@@ -779,6 +812,7 @@ void renderer_draw(const MarkeeLayout *L,
     /* 5. WxH LED Matrix rendering */
     MatrixPaint paint = {L, pixels, bright, cavity, cavity_r};
     switch (L->pixel_shape) {
+        case MARKEE_PIXEL_SMD: draw_smd(&paint); break;
         default: draw_leds(&paint); break;
     }
 

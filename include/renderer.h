@@ -9,6 +9,7 @@
 typedef enum {
     MARKEE_PIXEL_SQUARE = 0,
     MARKEE_PIXEL_CIRCLE,
+    MARKEE_PIXEL_SMD,
     MARKEE_PIXEL_COUNT
 } MarkeePixelShape;
 
