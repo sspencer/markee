@@ -150,7 +150,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 
 ### Pixel styles
 
-`--shape` (or `P` at runtime) picks what each pixel looks like. The frame and the API stay the same; only the drawing changes.
+`--shape` (or `P` at runtime) picks what each pixel looks like. The frame and the API stay the same; only the drawing changes. **[docs/pixel-styles.md](docs/pixel-styles.md) has a screenshot of each style.**
 
 | Style | Looks like |
 |---|---|
@@ -435,6 +435,8 @@ markee/
 │   ├── API.md           # Complete HTTP API reference and recipes
 │   ├── examples.md      # Screenshot and usage of every example
 │   ├── examples/        # Example screenshots for examples.md
+│   ├── pixel-styles.md  # Screenshot of each pixel style
+│   ├── pixel-styles/    # Pixel style screenshots for pixel-styles.md
 │   ├── markee.1         # Manual page (`man markee`)
 │   ├── ideas.md         # Product & engineering roadmap (all items done)
 │   └── demo.png         # Screenshot of markee running in --demo mode
