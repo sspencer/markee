@@ -44,6 +44,7 @@ static const char *const PIXEL_SHAPE_NAMES[MARKEE_PIXEL_COUNT] = {
     [MARKEE_PIXEL_CIRCLE] = "circle",
     [MARKEE_PIXEL_SMD] = "smd",
     [MARKEE_PIXEL_BULB] = "bulb",
+    [MARKEE_PIXEL_LCD] = "lcd",
 };
 
 bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape) {
@@ -736,6 +737,43 @@ static void draw_bulb(const MatrixPaint *p) {
     }
 }
 
+static int luma(uint8_t r, uint8_t g, uint8_t b) {
+    return (r * 3 + g * 6 + b) / 10;
+}
+
+/* lcd: a monochrome STN LCD. Brighter pixels are darker segments on a yellow-green backlight, each
+ * casting a faint shadow on the reflector behind it; colour is ignored and brightness dims the backlight. */
+static void draw_lcd(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float seg = fmaxf(1.0f, pitch * 0.9f);
+    const float inset = (pitch - seg) * 0.5f;
+    const float shadow = pitch * 0.12f;
+    const float k = 0.25f + 0.75f * p->bright;
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8,
+                         (Color){(unsigned char)(150 * k), (unsigned char)(168 * k), (unsigned char)(120 * k), 255});
+    for (int pass = 0; pass < 2; pass++) { /* 0: shadows, 1: segments */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                const uint8_t *px = &p->pixels[((size_t)y * (size_t)L->width + (size_t)x) * 3];
+                int lum = luma(px[0], px[1], px[2]);
+                Rectangle c = {L->matrix_x + (float)x * pitch + inset, L->matrix_y + (float)y * pitch + inset, seg, seg};
+                if (pass == 0) {
+                    if (lum > 0) {
+                        c.x += shadow;
+                        c.y += shadow;
+                        DrawRectangleRec(c, (Color){0, 0, 0, (unsigned char)(lum * 50 / 255)});
+                    }
+                    continue;
+                }
+                /* off segments stay faintly visible, as on a real panel */
+                DrawRectangleRec(c, (Color){38, 46, 30, (unsigned char)(12 + lum * 218 / 255)});
+            }
+        }
+    }
+}
+
 void renderer_draw(const MarkeeLayout *L,
                    const uint8_t *pixels,
                    uint8_t brightness) {
@@ -852,6 +890,7 @@ void renderer_draw(const MarkeeLayout *L,
     switch (L->pixel_shape) {
         case MARKEE_PIXEL_SMD: draw_smd(&paint); break;
         case MARKEE_PIXEL_BULB: draw_bulb(&paint); break;
+        case MARKEE_PIXEL_LCD: draw_lcd(&paint); break;
         default: draw_leds(&paint); break;
     }
 
