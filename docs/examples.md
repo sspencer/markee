@@ -8,7 +8,7 @@ The screenshots are 72×16 frames read back from markee with `GET /frame?format=
 
 | | |
 |---|---|
-| **Status and alerts** | [claude_hook](#claude_hookpy) · [run](#runpy) · [git_watch](#git_watchpy) · [pr_watch](#pr_watchpy) · [uptime](#uptimepy) · [log_watch](#log_watchpy) · [mcp_server](#mcp_serverpy) |
+| **Status and alerts** | [claude_hook](#claude_hookpy) · [antigravity_hook](#antigravity_hookpy) · [run](#runpy) · [git_watch](#git_watchpy) · [pr_watch](#pr_watchpy) · [uptime](#uptimepy) · [log_watch](#log_watchpy) · [mcp_server](#mcp_serverpy) |
 | **Everyday info** | [led_clock](#led_clockpy) · [weather](#weatherpy) · [sky](#skypy) · [next_meeting](#next_meetingpy) · [pomodoro](#pomodoropy) · [now_playing](#now_playingpy) · [sysmon](#sysmonpy) · [carousel](#carouselpy) |
 | **Graphics and play** | [demo](#demopy) · [life](#lifepy) · [shapes](#shapespy) · [jump](#jumppy) · [ops.json](#opsjson) |
 
@@ -38,6 +38,46 @@ Try it without Claude Code:
 
 ```bash
 echo '{"hook_event_name":"Notification","cwd":"/src/myapp","session_id":"t"}' | python3 examples/claude_hook.py
+```
+
+Add `--mute` to the command for silent updates.
+
+### antigravity_hook.py
+
+![antigravity_hook.py: lightning bolt, MYAPP, WORKING](examples/antigravity_hook.png)
+
+A [Google Antigravity hook](https://antigravity.google/docs/hooks) that shows what the agent is doing: **READY** (blue) on `SessionStart`, **WORKING** (amber) on `PreInvocation`, **NEEDS YOU** (orange, with a chime) when Antigravity calls `ask_question`, and **DONE** with the turn's duration (green, with a ding), **CANCELED** (slate), or **ERROR** (red, with a bell) on `Stop`. The top line names the project folder. The hook never blocks Antigravity: it waits at most 2 seconds for markee, always writes valid hook JSON to stdout, and always exits 0.
+
+Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (project-specific), with the real path to the script:
+
+```json
+{
+  "markee": {
+    "SessionStart": [
+      {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+    ],
+    "PreInvocation": [
+      {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "ask_question",
+        "hooks": [
+          {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+        ]
+      }
+    ],
+    "Stop": [
+      {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+    ]
+  }
+}
+```
+
+Try it without Antigravity:
+
+```bash
+echo '{"hookEventName":"PreInvocation","cwd":"/src/myapp","conversationId":"t"}' | python3 examples/antigravity_hook.py
 ```
 
 Add `--mute` to the command for silent updates.

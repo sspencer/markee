@@ -331,6 +331,7 @@ Zero-dependency Python 3 integrations live in `examples/`. **[docs/examples.md](
 - [`examples/sky.py`](examples/sky.py) — Sunrise, sunset, day length, a daylight bar and the moon phase, computed locally (`python3 examples/sky.py --lat 51.48 --lon 0.0`)
 - [`examples/next_meeting.py`](examples/next_meeting.py) — Next meeting from any `.ics` calendar, with a live countdown, a two-minute warning and a chime at the start (`python3 examples/next_meeting.py --ics ~/calendar.ics`)
 - [`examples/claude_hook.py`](examples/claude_hook.py) — Claude Code hook: WORKING, NEEDS YOU and DONE (with the turn's time) for each project; see [docs/examples.md](docs/examples.md#claude_hookpy) for the `settings.json` setup
+- [`examples/antigravity_hook.py`](examples/antigravity_hook.py) — Google Antigravity hook: READY, WORKING, NEEDS YOU, DONE (with turn time), CANCELED and ERROR for each project; see [docs/examples.md](docs/examples.md#antigravity_hookpy) for the `hooks.json` setup
 - [`examples/run.py`](examples/run.py) — Wrap any command with a spinner, an elapsed timer and an OK/FAIL result with sound, passing its exit code through (`python3 examples/run.py -- make test`)
 - [`examples/uptime.py`](examples/uptime.py) — Parallel HTTP and TCP uptime checks with an up/down strip and notifications on changes (`python3 examples/uptime.py https://example.com db.internal:5432`)
 - [`examples/log_watch.py`](examples/log_watch.py) — Follow a log file like `tail -F` and flash matching lines (`python3 examples/log_watch.py app.log --match "deploy failed"`)
@@ -448,6 +449,7 @@ markee/
 │   ├── sky.py           # Sunrise, sunset, day length, and moon phase
 │   ├── next_meeting.py  # Next meeting countdown from an .ics calendar
 │   ├── claude_hook.py   # Claude Code hook status display
+│   ├── antigravity_hook.py # Google Antigravity hook status display
 │   ├── run.py           # Command wrapper with spinner, timer, and result
 │   ├── uptime.py        # HTTP/TCP uptime monitor
 │   ├── log_watch.py     # tail -F a log and flash matching lines
