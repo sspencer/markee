@@ -135,6 +135,17 @@ def build_ops(lat: float, lon: float, now: datetime, w: int) -> List[Dict[str, A
     return ops
 
 
+def center_band(ops: List[Dict[str, Any]], h: int) -> List[Dict[str, Any]]:
+    """Move a layout made for a 16-row display to the vertical middle of a taller one."""
+    top = max(0, (h - 16) // 2)
+    for op in ops:
+        if "y" in op:
+            op["y"] += top
+        if "clip" in op:
+            op["clip"][1] += top
+    return ops
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Show sunrise, sunset and the moon phase on markee")
     parser.add_argument("--lat", type=float, required=True, help="Latitude in degrees, north positive")
@@ -148,9 +159,9 @@ def main() -> int:
 
     client = MarkeeClient(args.url, args.token)
     try:
-        w, _ = client.display_size()
+        w, h = client.display_size()
         while True:
-            client.draw(build_ops(args.lat, args.lon, datetime.now(), w))
+            client.draw(center_band(build_ops(args.lat, args.lon, datetime.now(), w), h))
             if args.once:
                 return 0
             time.sleep(60 - time.time() % 60)  # redraw on the minute

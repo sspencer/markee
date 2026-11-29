@@ -235,6 +235,17 @@ def view(items: List[Meeting], now: datetime) -> Tuple[str, Optional[Meeting]]:
     return ("urgent" if left <= 300 else "soon" if left < 3600 else "later"), items[0]
 
 
+def center_band(ops: List[Dict[str, Any]], h: int) -> List[Dict[str, Any]]:
+    """Move a layout made for a 16-row display to the vertical middle of a taller one."""
+    top = max(0, (h - 16) // 2)
+    for op in ops:
+        if "y" in op:
+            op["y"] += top
+        if "clip" in op:
+            op["clip"][1] += top
+    return ops
+
+
 def build_ops(mode: str, m: Optional[Meeting], now: datetime, w: int) -> List[Dict[str, Any]]:
     if m is None:
         return [{"op": "clear"},
@@ -271,7 +282,7 @@ def main() -> int:
 
     client = MarkeeClient(args.url, args.token)
     try:
-        w, _ = client.display_size()
+        w, h = client.display_size()
     except (urllib.error.URLError, OSError, ValueError) as exc:
         print(f"Error: cannot reach markee at {args.url} ({exc})", file=sys.stderr)
         return 1
@@ -296,7 +307,7 @@ def main() -> int:
             key = (mode, m)
             try:
                 if key != last_key:
-                    ops = build_ops(mode, m, now, w)
+                    ops = center_band(build_ops(mode, m, now, w), h)
                     if args.mute:
                         ops = [{k: v for k, v in op.items() if k != "sound"} for op in ops]
                     client.draw(ops, transition="fade")

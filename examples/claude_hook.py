@@ -34,7 +34,7 @@ import sys
 import tempfile
 import time
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 TIMEOUT = 2.0
 
@@ -47,14 +47,17 @@ def default_url() -> str:
     return f"http://{host}:{port}"
 
 
-def post(base_url: str, token: Optional[str], path: str, payload: Any) -> None:
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(f"{base_url}{path}", data=json.dumps(payload).encode("utf-8"),
-                                 headers=headers, method="POST")
+def request(base_url: str, token: Optional[str], path: str, payload: Any = None) -> Any:
+    """GET path, or POST payload as JSON; returns the parsed reply."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers,
+                                 method="POST" if data is not None else "GET")
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        resp.read()
+        return json.loads(resp.read().decode("utf-8") or "null")
 
 
 def start_file(session_id: str) -> str:
@@ -71,14 +74,26 @@ def elapsed_text(seconds: float) -> str:
     return f"{s // 3600}H{s % 3600 // 60:02d}M"
 
 
-def screen(project: str, icon: str, color: str, text: str) -> List[Dict[str, Any]]:
-    return [
+def center_band(ops: List[Dict[str, Any]], h: int) -> List[Dict[str, Any]]:
+    """Move a layout made for a 16-row display to the vertical middle of a taller one."""
+    top = max(0, (h - 16) // 2)
+    for op in ops:
+        if "y" in op:
+            op["y"] += top
+        if "clip" in op:
+            op["clip"][1] += top
+    return ops
+
+
+def screen(project: str, icon: str, color: str, text: str, size: Tuple[int, int]) -> List[Dict[str, Any]]:
+    w, h = size
+    return center_band([
         {"op": "clear"},
         {"op": "icon", "name": icon, "x": 2, "y": 4, "color": color},
         {"op": "text", "x": 12, "y": 1, "text": project.upper(), "font": "3x5", "color": "#8899aa",
-         "clip": [12, 1, 59, 5]},
-        {"op": "text", "x": 12, "y": 8, "text": text, "color": color, "clip": [12, 8, 60, 8]},
-    ]
+         "clip": [12, 1, w - 13, 5]},
+        {"op": "text", "x": 12, "y": 8, "text": text, "color": color, "clip": [12, 8, w - 12, 8]},
+    ], h)
 
 
 def handle(event: Dict[str, Any], base_url: str, token: Optional[str], mute: bool) -> None:
@@ -86,13 +101,15 @@ def handle(event: Dict[str, Any], base_url: str, token: Optional[str], mute: boo
     project = os.path.basename(str(event.get("cwd") or "").rstrip("/")) or "CLAUDE"
     marker = start_file(str(event.get("session_id") or ""))
     sound = None
+    info = request(base_url, token, "/info")
+    size = (int(info["width"]), int(info["height"]))
 
     if name == "UserPromptSubmit":
         with open(marker, "w", encoding="utf-8") as f:
             f.write(str(time.time()))
-        ops = screen(project, "bolt", "#ffb000", "WORKING")
+        ops = screen(project, "bolt", "#ffb000", "WORKING", size)
     elif name == "Notification":
-        ops = screen(project, "bell", "#ff8833", "NEEDS YOU")
+        ops = screen(project, "bell", "#ff8833", "NEEDS YOU", size)
         sound = "chime"
     elif name == "Stop":
         took = ""
@@ -101,14 +118,14 @@ def handle(event: Dict[str, Any], base_url: str, token: Optional[str], mute: boo
                 took = " " + elapsed_text(time.time() - float(f.read()))
         except (OSError, ValueError):
             pass  # no start marker (or an unreadable one): show DONE without the elapsed time
-        ops = screen(project, "check", "#22ee88", "DONE" + took)
+        ops = screen(project, "check", "#22ee88", "DONE" + took, size)
         sound = "ding"
     else:
         return
 
-    post(base_url, token, "/draw", ops)
+    request(base_url, token, "/draw", ops)
     if sound and not mute:
-        post(base_url, token, f"/alert/{sound}", {})
+        request(base_url, token, f"/alert/{sound}", {})
 
 
 def main() -> int:

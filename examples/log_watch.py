@@ -111,17 +111,28 @@ def clean(line: str) -> str:
     return " ".join(text.split())[:200] or "(empty line)"
 
 
+def center_band(ops: List[Dict[str, Any]], h: int) -> List[Dict[str, Any]]:
+    """Move a layout made for a 16-row display to the vertical middle of a taller one."""
+    top = max(0, (h - 16) // 2)
+    for op in ops:
+        if "y" in op:
+            op["y"] += top
+        if "clip" in op:
+            op["clip"][1] += top
+    return ops
+
+
 def build_ops(name: str, count: int, last: Optional[str], size: Tuple[int, int]) -> List[Dict[str, Any]]:
-    w, _ = size
+    w, h = size
     color = "#ff4433" if count else "#22ee88"
     status = f"{count} {'MATCH' if count == 1 else 'MATCHES'}" + (f" {last}" if last else "")
-    return [
+    return center_band([
         {"op": "clear"},
         {"op": "icon", "name": "bell" if count else "check", "x": 2, "y": 4, "color": color},
         {"op": "text", "x": 12, "y": 2, "text": name.upper(), "font": "3x5", "color": "#8899aa",
          "clip": [12, 2, w - 13, 5]},
         {"op": "text", "x": 12, "y": 9, "text": status, "font": "3x5", "color": color, "clip": [12, 9, w - 13, 5]},
-    ]
+    ], h)
 
 
 def main() -> int:
