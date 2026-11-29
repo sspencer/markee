@@ -46,6 +46,7 @@ static const char *const PIXEL_SHAPE_NAMES[MARKEE_PIXEL_COUNT] = {
     [MARKEE_PIXEL_BULB] = "bulb",
     [MARKEE_PIXEL_LCD] = "lcd",
     [MARKEE_PIXEL_VFD] = "vfd",
+    [MARKEE_PIXEL_INCANDESCENT] = "incandescent",
 };
 
 bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape) {
@@ -830,6 +831,80 @@ static void draw_vfd(const MatrixPaint *p) {
     }
 }
 
+float renderer_fade_step(float cur, float target, float dt, float rise_s, float fall_s) {
+    float tau = target > cur ? rise_s : fall_s;
+    if (dt <= 0.0f) return cur;
+    if (tau <= 0.0f) return target;
+    return cur + (target - cur) * (1.0f - expf(-dt / tau));
+}
+
+/* A per-pixel float buffer for styles that animate between frames; zeroed when the size changes. */
+static float *anim_buffer(float **buf, size_t *len, size_t n) {
+    if (*len != n) {
+        float *nb = realloc(*buf, n * sizeof(float));
+        if (!nb) return NULL;
+        memset(nb, 0, n * sizeof(float));
+        *buf = nb;
+        *len = n;
+    }
+    return *buf;
+}
+
+/* incandescent: filament bulbs in sockets, like an old scoreboard. A warm filter tints every colour,
+ * and each bulb heats in ~50 ms and cools in ~180 ms instead of switching instantly. */
+static void draw_incandescent(const MatrixPaint *p) {
+    static float *heat;
+    static size_t heat_len;
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const bool detailed = (pitch >= 3.0f);
+    const size_t n = (size_t)L->width * (size_t)L->height * 3;
+    float *h = anim_buffer(&heat, &heat_len, n);
+    if (!h) {
+        draw_leds(p);
+        return;
+    }
+    const float dt = fminf(GetFrameTime(), 0.1f);
+
+    for (int pass = 0; pass < 3; pass++) { /* 0: sockets, 1: glows (and heat update), 2: bulbs */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                Vector2 c = {L->matrix_x + ((float)x + 0.5f) * pitch, L->matrix_y + ((float)y + 0.5f) * pitch};
+                if (pass == 0) {
+                    DrawCircleV(c, pitch * 0.45f, (Color){44, 42, 40, 255});
+                    DrawCircleV(c, pitch * 0.37f, (Color){20, 19, 18, 255});
+                    continue;
+                }
+                float *hp = &h[((size_t)y * (size_t)L->width + (size_t)x) * 3];
+                if (pass == 1) {
+                    uint8_t r, g, b;
+                    lit_rgb(p, x, y, &r, &g, &b);
+                    hp[0] = renderer_fade_step(hp[0], (float)r / 255.0f, dt, 0.05f, 0.18f);
+                    hp[1] = renderer_fade_step(hp[1], (float)g / 255.0f, dt, 0.05f, 0.18f);
+                    hp[2] = renderer_fade_step(hp[2], (float)b / 255.0f, dt, 0.05f, 0.18f);
+                }
+                float m = fmaxf(hp[0], fmaxf(hp[1], hp[2]));
+                if (m < 0.02f) continue;
+                /* warm filter: white comes out as a 2700 K-ish warm white */
+                unsigned char r = (unsigned char)(255.0f * hp[0]);
+                unsigned char g = (unsigned char)(219.0f * hp[1]);
+                unsigned char b = (unsigned char)(158.0f * hp[2]);
+                if (pass == 1) {
+                    if (detailed) DrawCircleV(c, pitch * 1.05f, (Color){r, g, b, (unsigned char)(20 + 70 * m)});
+                    continue;
+                }
+                DrawCircleV(c, pitch * 0.34f, (Color){r, g, b, 255});
+                if (detailed && m > 0.15f) { /* the glowing filament */
+                    unsigned char a = (unsigned char)(255 * m);
+                    float fw = pitch * 0.14f;
+                    DrawLineEx((Vector2){c.x - fw, c.y}, (Vector2){c.x + fw, c.y}, fmaxf(1.0f, pitch * 0.07f),
+                               (Color){255, 246, 220, a});
+                }
+            }
+        }
+    }
+}
+
 void renderer_draw(const MarkeeLayout *L,
                    const uint8_t *pixels,
                    uint8_t brightness) {
@@ -948,6 +1023,7 @@ void renderer_draw(const MarkeeLayout *L,
         case MARKEE_PIXEL_BULB: draw_bulb(&paint); break;
         case MARKEE_PIXEL_LCD: draw_lcd(&paint); break;
         case MARKEE_PIXEL_VFD: draw_vfd(&paint); break;
+        case MARKEE_PIXEL_INCANDESCENT: draw_incandescent(&paint); break;
         default: draw_leds(&paint); break;
     }
 

@@ -67,7 +67,7 @@ static void print_usage(const char *prog) {
            "      --square            Render each LED pixel as a square (default)\n"
            "      --circle            Render each LED pixel as a circle\n"
            "  -s, --shape <style>     Pixel style (default: square):\n"
-           "                          square, circle, smd, bulb, lcd, vfd\n"
+           "                          square, circle, smd, bulb, lcd, vfd, incandescent\n"
            "  -m, --monochrome <hex>  Apply BT.709 perceptual monochrome filter (e.g. #00ff00,\n"
            "                          #ffbf00, amber, red, green)\n"
            "  -H, --host <addr>       Bind address: IPv4, IPv6, or hostname (default: %s)\n"

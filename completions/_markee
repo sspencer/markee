@@ -15,7 +15,7 @@ _markee() {
     )
     positions=(nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right)
     colors=(white warmwhite red green blue cyan magenta yellow amber orange purple pink black)
-    shapes=(square circle smd bulb lcd vfd)
+    shapes=(square circle smd bulb lcd vfd incandescent)
     cases=(white charcoal orange retro)
     sounds=(ding chime bell)
     fonts=(4x6 5x7 6x8 8x8 prop)

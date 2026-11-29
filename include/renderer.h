@@ -13,6 +13,7 @@ typedef enum {
     MARKEE_PIXEL_BULB,
     MARKEE_PIXEL_LCD,
     MARKEE_PIXEL_VFD,
+    MARKEE_PIXEL_INCANDESCENT,
     MARKEE_PIXEL_COUNT
 } MarkeePixelShape;
 
@@ -141,6 +142,10 @@ bool renderer_handle_drag(const MarkeeLayout *layout);
  * Returns: 0 = no click, 1 = LED matrix click (sets *out_x, *out_y, *out_btn),
  *          2 = bezel click (sets *out_btn). */
 int renderer_poll_click(const MarkeeLayout *layout, int *out_x, int *out_y, const char **out_btn);
+
+/* One frame of an exponential fade from cur toward target: rise_s / fall_s are the time constants
+ * for going up and down (filament bulbs heat faster than they cool). */
+float renderer_fade_step(float cur, float target, float dt, float rise_s, float fall_s);
 
 /* Draw one frame of the plastic-encased LED display. */
 void renderer_draw(const MarkeeLayout *layout,

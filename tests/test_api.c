@@ -179,6 +179,14 @@ static void test_layout_sizing(void) {
         MarkeeLayout Ls = renderer_compute_layout(72, 16, 1.0f, ps, 0.0f, 1512, 302);
         assert(fabsf(Ls.matrix_w - L.matrix_w) < 0.001f);
     }
+    /* Filament fade: moves toward the target without overshoot, faster up than down */
+    assert(renderer_fade_step(0.3f, 1.0f, 0.0f, 0.05f, 0.18f) == 0.3f);
+    float up = renderer_fade_step(0.0f, 1.0f, 0.05f, 0.05f, 0.18f);
+    float down = 1.0f - renderer_fade_step(1.0f, 0.0f, 0.05f, 0.05f, 0.18f);
+    assert(up > 0.6f && up < 0.65f);
+    assert(down > 0.0f && down < up);
+    assert(renderer_fade_step(0.0f, 1.0f, 10.0f, 0.05f, 0.18f) <= 1.0f);
+    assert(renderer_fade_step(0.2f, 0.7f, 0.01f, 0.0f, 0.0f) == 0.7f);
     MarkeePixelShape bad;
     assert(renderer_parse_pixel_shape("CIRCLE", &bad) && bad == MARKEE_PIXEL_CIRCLE);
     assert(!renderer_parse_pixel_shape("hexagon", &bad));
