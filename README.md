@@ -159,6 +159,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `smd` | Bare SMD chips on a black LED-wall tile: small, sharp, no glow |
 | `bulb` | Large diffused round LEDs with a wide glow, like a marquee sign |
 | `lcd` | Monochrome reflective LCD: dark pixels on a yellow-green backlight (colour ignored) |
+| `vfd` | Vacuum-fluorescent dot matrix: teal-cyan phosphor behind a fine wire mesh (colour ignored) |
 
 ### Configuration file
 
@@ -183,7 +184,7 @@ Each line is `key = value`. Lines starting with `#` or `;` are comments, `[secti
 |---|---|---|
 | `resolution` | `--resolution` | `128x32` |
 | `zoom` | `--zoom` | `1.25` |
-| `shape` (`pixel_shape`) | `--shape` | `square`, `circle`, `smd`, `bulb`, `lcd` |
+| `shape` (`pixel_shape`) | `--shape` | `square`, `circle`, `smd`, `bulb`, `lcd`, `vfd` |
 | `monochrome` (`mono`) | `--monochrome` | `amber`, `#00ff00`; `off`/`none` disables |
 | `host` | `--host` | `127.0.0.1` |
 | `port` | `--port` | `8080` |

@@ -45,6 +45,7 @@ static const char *const PIXEL_SHAPE_NAMES[MARKEE_PIXEL_COUNT] = {
     [MARKEE_PIXEL_SMD] = "smd",
     [MARKEE_PIXEL_BULB] = "bulb",
     [MARKEE_PIXEL_LCD] = "lcd",
+    [MARKEE_PIXEL_VFD] = "vfd",
 };
 
 bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape) {
@@ -774,6 +775,61 @@ static void draw_lcd(const MatrixPaint *p) {
     }
 }
 
+/* vfd: a vacuum-fluorescent dot matrix: teal-cyan phosphor dots glowing behind a fine wire mesh;
+ * colour is ignored (luma only), as a VFD has a single phosphor */
+static void draw_vfd(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float dot = fmaxf(1.0f, pitch * 0.66f);
+    const float inset = (pitch - dot) * 0.5f;
+    const bool detailed = (pitch >= 4.0f);
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){6, 14, 14, 255});
+    for (int pass = 0; pass < 2; pass++) { /* 0: glows, 1: dots */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                uint8_t r, g, b;
+                lit_rgb(p, x, y, &r, &g, &b);
+                int lum = luma(r, g, b);
+                float cx = L->matrix_x + (float)x * pitch, cy = L->matrix_y + (float)y * pitch;
+                if (pass == 0) {
+                    if (detailed && lum >= 10) {
+                        DrawCircleV((Vector2){cx + pitch * 0.5f, cy + pitch * 0.5f}, pitch * 0.8f,
+                                    (Color){60, 255, 210, (unsigned char)(10 + lum * 45 / 255)});
+                    }
+                    continue;
+                }
+                Rectangle c = {cx + inset, cy + inset, dot, dot};
+                if (lum == 0) {
+                    DrawRectangleRounded(c, 0.3f, 4, (Color){14, 32, 30, 255});
+                    continue;
+                }
+                float k = 0.1f + 0.9f * sqrtf((float)lum / 255.0f); /* phosphor is bright even when driven low */
+                DrawRectangleRounded(c, 0.3f, 4, (Color){(unsigned char)(60 * k), (unsigned char)(255 * k), (unsigned char)(210 * k), 255});
+                if (detailed && lum > 140) { /* hot phosphor saturates toward white */
+                    unsigned char a = (unsigned char)((lum - 140) * 120 / 115);
+                    float core = dot * 0.5f;
+                    DrawRectangleRounded((Rectangle){c.x + (dot - core) * 0.5f, c.y + (dot - core) * 0.5f, core, core},
+                                         0.4f, 4, (Color){220, 255, 245, a});
+                }
+            }
+        }
+    }
+    /* the control-grid mesh sits in front of the phosphor, two wires per cell */
+    if (detailed) {
+        const float t = fmaxf(1.0f, pitch * 0.05f);
+        const Color wire = {0, 0, 0, 34};
+        for (int i = 0; i <= L->width * 2; i++) {
+            float x = L->matrix_x + (float)i * pitch * 0.5f;
+            DrawLineEx((Vector2){x, L->matrix_y}, (Vector2){x, L->matrix_y + L->matrix_h}, t, wire);
+        }
+        for (int i = 0; i <= L->height * 2; i++) {
+            float y = L->matrix_y + (float)i * pitch * 0.5f;
+            DrawLineEx((Vector2){L->matrix_x, y}, (Vector2){L->matrix_x + L->matrix_w, y}, t, wire);
+        }
+    }
+}
+
 void renderer_draw(const MarkeeLayout *L,
                    const uint8_t *pixels,
                    uint8_t brightness) {
@@ -891,6 +947,7 @@ void renderer_draw(const MarkeeLayout *L,
         case MARKEE_PIXEL_SMD: draw_smd(&paint); break;
         case MARKEE_PIXEL_BULB: draw_bulb(&paint); break;
         case MARKEE_PIXEL_LCD: draw_lcd(&paint); break;
+        case MARKEE_PIXEL_VFD: draw_vfd(&paint); break;
         default: draw_leds(&paint); break;
     }
 

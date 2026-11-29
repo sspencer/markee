@@ -12,6 +12,7 @@ typedef enum {
     MARKEE_PIXEL_SMD,
     MARKEE_PIXEL_BULB,
     MARKEE_PIXEL_LCD,
+    MARKEE_PIXEL_VFD,
     MARKEE_PIXEL_COUNT
 } MarkeePixelShape;
 
