@@ -30,7 +30,7 @@ complete -c markee -n "$__markee_no_sub" -s r -l resolution -x -a "72x16 128x32 
 complete -c markee -n "$__markee_no_sub" -s z -l zoom -x -a "0.5 0.75 1.0 1.25 1.5 2.0" -d "Window zoom multiplier"
 complete -c markee -n "$__markee_no_sub" -l square -d "Render LEDs as squares"
 complete -c markee -n "$__markee_no_sub" -l circle -d "Render LEDs as circles"
-complete -c markee -n "$__markee_no_sub" -s s -l shape -x -a "square circle smd bulb lcd vfd incandescent plasma" -d "Pixel shape"
+complete -c markee -n "$__markee_no_sub" -s s -l shape -x -a "square circle smd bulb lcd vfd incandescent plasma crt" -d "Pixel shape"
 complete -c markee -n "$__markee_no_sub" -s m -l monochrome -l mono -x -a "$__markee_colors" -d "Monochrome phosphor tint color"
 complete -c markee -n "$__markee_no_sub" -s H -l host -x -d "Bind address (default 127.0.0.1)"
 complete -c markee -n "$__markee_no_sub" -s p -l port -x -d "TCP listen port (default 8080)"

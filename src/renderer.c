@@ -48,6 +48,7 @@ static const char *const PIXEL_SHAPE_NAMES[MARKEE_PIXEL_COUNT] = {
     [MARKEE_PIXEL_VFD] = "vfd",
     [MARKEE_PIXEL_INCANDESCENT] = "incandescent",
     [MARKEE_PIXEL_PLASMA] = "plasma",
+    [MARKEE_PIXEL_CRT] = "crt",
 };
 
 bool renderer_parse_pixel_shape(const char *s, MarkeePixelShape *out_shape) {
@@ -957,6 +958,54 @@ static void draw_plasma(const MatrixPaint *p) {
     }
 }
 
+/* crt: a colour CRT: each pixel is an RGB aperture-grille triad with a dark scanline gap below it,
+ * a soft bloom around bright pixels, and a vignette toward the edges of the glass.
+ * shortcut: flat glass and no afterglow; a fragment shader would add barrel distortion and phosphor decay. */
+static void draw_crt(const MatrixPaint *p) {
+    const MarkeeLayout *L = p->L;
+    const float pitch = L->cell_pitch;
+    const float line_h = fmaxf(1.0f, pitch * 0.78f);
+    const bool detailed = (pitch >= 3.0f);
+    const bool triads = (pitch >= 6.0f);
+    const float stripe = pitch / 3.0f;
+
+    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){14, 16, 16, 255});
+    for (int pass = 0; pass < 2; pass++) { /* 0: bloom, 1: phosphor */
+        for (int y = 0; y < L->height; y++) {
+            for (int x = 0; x < L->width; x++) {
+                uint8_t r, g, b;
+                lit_rgb(p, x, y, &r, &g, &b);
+                if ((r | g | b) == 0) continue;
+                float cx = L->matrix_x + (float)x * pitch, cy = L->matrix_y + (float)y * pitch;
+                if (pass == 0) {
+                    int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                    if (detailed) {
+                        float s = pitch * 0.3f;
+                        DrawRectangleRec((Rectangle){cx - s, cy - s, pitch + 2 * s, pitch + 2 * s},
+                                         (Color){r, g, b, (unsigned char)(maxc * 40 / 255)});
+                    }
+                    continue;
+                }
+                DrawRectangleRec((Rectangle){cx, cy, pitch, line_h}, (Color){r, g, b, 255});
+                if (triads) { /* aperture-grille wires split each pixel into its three phosphor stripes */
+                    const float wire = fmaxf(1.0f, pitch * 0.05f);
+                    for (int s = 1; s <= 3; s++) {
+                        DrawRectangleRec((Rectangle){cx + (float)s * stripe - wire, cy, wire, line_h}, (Color){0, 0, 0, 80});
+                    }
+                }
+            }
+        }
+    }
+    /* vignette: the glass darkens toward its edges */
+    Rectangle v = p->cavity;
+    const Color dark = {0, 0, 0, 120};
+    int vw = (int)(v.width * 0.12f), vh = (int)(v.height * 0.2f);
+    DrawRectangleGradientH((int)v.x, (int)v.y, vw, (int)v.height, dark, BLANK);
+    DrawRectangleGradientH((int)(v.x + v.width) - vw, (int)v.y, vw, (int)v.height, BLANK, dark);
+    DrawRectangleGradientV((int)v.x, (int)v.y, (int)v.width, vh, dark, BLANK);
+    DrawRectangleGradientV((int)v.x, (int)(v.y + v.height) - vh, (int)v.width, vh, BLANK, dark);
+}
+
 void renderer_draw(const MarkeeLayout *L,
                    const uint8_t *pixels,
                    uint8_t brightness) {
@@ -1077,6 +1126,7 @@ void renderer_draw(const MarkeeLayout *L,
         case MARKEE_PIXEL_VFD: draw_vfd(&paint); break;
         case MARKEE_PIXEL_INCANDESCENT: draw_incandescent(&paint); break;
         case MARKEE_PIXEL_PLASMA: draw_plasma(&paint); break;
+        case MARKEE_PIXEL_CRT: draw_crt(&paint); break;
         default: draw_leds(&paint); break;
     }
 

@@ -162,6 +162,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `vfd` | Vacuum-fluorescent dot matrix: teal-cyan phosphor behind a fine wire mesh (colour ignored) |
 | `incandescent` | Filament bulbs in sockets, like an old scoreboard: warm colour, slow fade on and off |
 | `plasma` | Neon-orange gas-plasma cells with a heavy glow and faint flicker (colour ignored) |
+| `crt` | Colour CRT: aperture-grille stripes, scanline gaps, bloom and darker corners |
 
 ### Configuration file
 
@@ -186,7 +187,7 @@ Each line is `key = value`. Lines starting with `#` or `;` are comments, `[secti
 |---|---|---|
 | `resolution` | `--resolution` | `128x32` |
 | `zoom` | `--zoom` | `1.25` |
-| `shape` (`pixel_shape`) | `--shape` | `square`, `circle`, `smd`, `bulb`, `lcd`, `vfd`, `incandescent`, `plasma` |
+| `shape` (`pixel_shape`) | `--shape` | `square`, `circle`, `smd`, `bulb`, `lcd`, `vfd`, `incandescent`, `plasma`, `crt` |
 | `monochrome` (`mono`) | `--monochrome` | `amber`, `#00ff00`; `off`/`none` disables |
 | `host` | `--host` | `127.0.0.1` |
 | `port` | `--port` | `8080` |
