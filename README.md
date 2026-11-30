@@ -169,7 +169,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 
 ### Configuration file
 
-`markee` automatically reads `$XDG_CONFIG_HOME/markee/config.ini` (falling back to `~/.config/markee/config.ini`) on startup when the file exists. Use `--config <path>` to load a different file, or `--no-config` to skip it.
+`markee` automatically reads `$XDG_CONFIG_HOME/markee/config.ini` (falling back to `~/.config/markee/config.ini`) on startup when the file exists. Use `--config <path>` to load a different file, or `--no-config` to skip it. [`examples/config.ini`](examples/config.ini) is a commented starter file listing every key.
 
 ```ini
 # ~/.config/markee/config.ini

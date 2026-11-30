@@ -38,9 +38,10 @@ Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`), 
   "hooks": {
     "SessionStart":       [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
     "UserPromptSubmit":   [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
+    "PreToolUse":         [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
     "PostToolUse":        [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
     "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
-    "Notification":       [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
+    "Notification":       [{"matcher": "permission_prompt|idle_prompt|elicitation_dialog|agent_needs_input", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
     "Stop":               [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}]
   }
 }
