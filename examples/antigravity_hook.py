@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """
-Google Antigravity hook for markee: see at a glance what the agent is doing.
+Google Antigravity hook for markee: live agent activity on your LED matrix.
 
-Wire this script to Antigravity's lifecycle hooks and the display shows:
-  - READY (blue) when a new session starts
-  - WORKING (amber) while the agent is thinking and running tools
+Wire this script to Antigravity's lifecycle hooks and the display queries
+markee's live dimensions via GET /info (2 lines at height 16, 3 lines at
+height 24+) to show:
+  - READY (blue) on SessionStart
+  - Thinking elapsed time & latest thought / narration on PreInvocation & PostInvocation
+  - Live tool activity on PostToolUse (Explored N files, Edited N files, Ran command,
+    checklist steps, subagents, and tool errors)
   - NEEDS YOU (orange, with a chime) when Antigravity calls ask_question
-  - DONE and how long the turn took (green, with a ding), CANCELED (slate),
-    or ERROR (red, with a bell) when the turn ends
-The top line shows the project folder, so you can tell sessions apart.
+  - DONE with turn duration & action counts (green, with a ding), CANCELED (slate),
+    or ERROR (red, with a bell) on Stop
+
+Lines that fit stay static; any overflowing status/detail line scrolls once
+(scroll: 1) and then rests left-aligned with the right side clipped. No line
+ever scrolls continuously.
 
 The hook never blocks or breaks Antigravity: it gives markee 2 seconds,
 ignores every error, always writes a valid JSON hook response to stdout,
@@ -33,6 +40,17 @@ Setup: add this to ~/.gemini/config/hooks.json (global) or
           ]
         }
       ],
+      "PostToolUse": [
+        {
+          "matcher": "*",
+          "hooks": [
+            {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+          ]
+        }
+      ],
+      "PostInvocation": [
+        {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+      ],
       "Stop": [
         {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
       ]
@@ -40,7 +58,7 @@ Setup: add this to ~/.gemini/config/hooks.json (global) or
   }
 
 Try it without Antigravity:
-  echo '{"hookEventName":"PreInvocation","cwd":"/src/myapp","conversationId":"t"}' | python3 examples/antigravity_hook.py
+  echo '{"hookEventName":"PostToolUse","cwd":"/src/myapp","conversationId":"t","toolCall":{"name":"edit_file","args":{"Path":"/src/myapp/main.c"}}}' | python3 examples/antigravity_hook.py
 """
 
 import argparse
@@ -54,6 +72,63 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 TIMEOUT = 2.0
+DEFAULT_SCROLL_SPEED = 26
+DEFAULT_MAX_CHARS = 140
+MAX_TRANSCRIPT_TAIL_BYTES = 65536
+
+# Exact proportional glyph widths (0x20..0x7E) matching markee's FONT5X7 in src/draw.c
+PROP_WIDTHS = (
+    "3135555233552525535555555522454555555555535555555555555555535355"
+    "3555555553443555555555555553135"
+)
+
+ALLOWED_3X5 = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 !.:-+/")
+
+EXPLORE_TOOLS = {
+    "read_file",
+    "view_file",
+    "view_file_outline",
+    "view_code_item",
+    "grep_search",
+    "find_by_name",
+    "list_dir",
+    "codegraph_explore",
+    "search_web",
+    "read_url_content",
+    "list_resources",
+    "read_resource",
+}
+
+EDIT_TOOLS = {
+    "edit_file",
+    "write_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "write_to_file",
+}
+
+CMD_TOOLS = {
+    "run_command",
+    "send_command_input",
+    "command_status",
+}
+
+AGENT_TOOLS = {
+    "invoke_subagent",
+    "run_workflow",
+}
+
+ASCII_TRANSLATIONS = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2026": "...",
+    "\u2022": "-",
+    "\u00a0": " ",
+})
 
 
 def default_url() -> str:
@@ -71,24 +146,189 @@ def request(base_url: str, token: Optional[str], path: str, payload: Any = None)
     if payload is not None:
         headers["Content-Type"] = "application/json"
         data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers,
-                                 method="POST" if data is not None else "GET")
+    req = urllib.request.Request(
+        f"{base_url}{path}",
+        data=data,
+        headers=headers,
+        method="POST" if data is not None else "GET",
+    )
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
         return json.loads(resp.read().decode("utf-8") or "null")
 
 
-def start_file(conversation_id: str) -> str:
+def state_file_path(conversation_id: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9_-]", "", conversation_id)[:64] or "default"
-    return os.path.join(tempfile.gettempdir(), f"markee-antigravity-{safe}")
+    return os.path.join(tempfile.gettempdir(), f"markee-antigravity-{safe}.json")
 
 
-def elapsed_text(seconds: float) -> str:
+def empty_state(transcript_offset: int = 0, last_user_step: int = -1) -> Dict[str, Any]:
+    return {
+        "turn_start": 0.0,
+        "last_think_start": 0.0,
+        "transcript_offset": transcript_offset,
+        "last_user_step": last_user_step,
+        "last_user_input": "",
+        "reads": 0,
+        "read_files": [],
+        "edits": 0,
+        "edit_files": [],
+        "cmds": 0,
+        "last_cmd": "",
+        "last_action": "",
+        "last_thought": "",
+        "last_thought_step": -1,
+        "shown_thought_step": -1,
+        "last_note": "",
+        "last_note_step": -1,
+        "shown_note_step": -1,
+        "current_step": "",
+    }
+
+
+def load_state(path: str) -> Dict[str, Any]:
+    state = empty_state()
+    try:
+        with open(path, encoding="utf-8") as f:
+            parsed = json.load(f)
+        if isinstance(parsed, dict):
+            state.update(parsed)
+    except (OSError, ValueError):
+        pass
+    return state
+
+
+def save_state(path: str, state: Dict[str, Any]) -> None:
+    tmp_path = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        os.replace(tmp_path, path)
+    except OSError:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
+def reset_turn_counters(state: Dict[str, Any], now: float = 0.0) -> None:
+    state["turn_start"] = now
+    state["last_think_start"] = 0.0
+    state["reads"] = 0
+    state["read_files"] = []
+    state["edits"] = 0
+    state["edit_files"] = []
+    state["cmds"] = 0
+    state["last_cmd"] = ""
+    state["last_action"] = ""
+    state["last_thought"] = ""
+    state["last_thought_step"] = -1
+    state["shown_thought_step"] = -1
+    state["last_note"] = ""
+    state["last_note_step"] = -1
+    state["shown_note_step"] = -1
+    state["current_step"] = ""
+
+
+def elapsed_text(seconds: float, upper: bool = False) -> str:
     s = max(0, int(seconds))
     if s < 60:
-        return f"{s}S"
-    if s < 3600:
-        return f"{s // 60}M{s % 60:02d}S"
-    return f"{s // 3600}H{s % 3600 // 60:02d}M"
+        out = f"{s}s"
+    elif s < 3600:
+        out = f"{s // 60}m{s % 60:02d}s"
+    else:
+        out = f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return out.upper() if upper else out
+
+
+def sanitize_3x5(text: str) -> str:
+    cleaned = text.translate(ASCII_TRANSLATIONS).replace("_", "-").upper()
+    return "".join(ch if ch in ALLOWED_3X5 else "-" for ch in cleaned).strip()
+
+
+def sanitize_ascii(text: str) -> str:
+    cleaned = text.translate(ASCII_TRANSLATIONS)
+    collapsed = " ".join(cleaned.split())
+    return "".join(ch if 0x20 <= ord(ch) <= 0x7E else "?" for ch in collapsed)
+
+
+def truncate_text(text: str, max_chars: int) -> str:
+    text = sanitize_ascii(text)
+    limit = max(16, min(max_chars, 400))
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 3]
+    if " " in cut and cut.rfind(" ") >= limit // 2:
+        cut = cut[: cut.rfind(" ")]
+    return cut.rstrip(" ,;:-") + "..."
+
+
+def clean_prose(text: str, max_chars: int, last_paragraph: bool = False) -> str:
+    """Strip markdown / XML wrappers and extract a clean single-line status summary."""
+    if not text:
+        return ""
+    req = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", text, flags=re.S)
+    if req:
+        text = req.group(1)
+    # Strip fenced code blocks and XML wrapper tags
+    cleaned = re.sub(r"```.*?```", " ", text, flags=re.S)
+    cleaned = re.sub(r"</?[A-Z][A-Z0-9_]*>", "\n", cleaned)
+    # Convert markdown links [label](url) -> label
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    # Split into paragraphs and strip markdown line markers
+    raw_paragraphs = re.split(r"\n\s*\n", cleaned)
+    paragraphs: List[str] = []
+    for para in raw_paragraphs:
+        lines: List[str] = []
+        for line in para.splitlines():
+            line = line.strip()
+            if not line or set(line) <= set("-=_*| :"):
+                continue
+            line = re.sub(r"^(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s+)", "", line)
+            line = line.replace("**", "").replace("__", "").replace("`", "")
+            line = sanitize_ascii(line)
+            if line:
+                lines.append(line)
+        if lines:
+            paragraphs.append(" ".join(lines))
+    if not paragraphs:
+        return ""
+    chosen = paragraphs[-1] if last_paragraph else paragraphs[0]
+    return truncate_text(chosen, max_chars)
+
+
+def measure_prop(text: str) -> int:
+    """Exact pixel width matching draw_measure_text(..., 'prop') in src/draw.c."""
+    if not text:
+        return 0
+    total = 0
+    last_idx = len(text) - 1
+    for idx, ch in enumerate(text):
+        if ch == " ":
+            total += 3
+            continue
+        code = ord(ch)
+        if 0x20 <= code <= 0x7E:
+            gw = int(PROP_WIDTHS[code - 0x20])
+        else:
+            gw = int(PROP_WIDTHS[ord("?") - 0x20])
+        total += gw + (1 if idx < last_idx else 0)
+    return total
+
+
+def wrap_two_lines(text: str, max_px: int) -> Tuple[str, str]:
+    """Word-wrap text into at most two lines targeting max_px on the first line."""
+    if measure_prop(text) <= max_px:
+        return text, ""
+    words = text.split()
+    if len(words) <= 1:
+        return text, ""
+    line1_words: List[str] = []
+    for idx, word in enumerate(words):
+        candidate = " ".join(line1_words + [word])
+        if line1_words and measure_prop(candidate) > max_px:
+            return " ".join(line1_words), " ".join(words[idx:])
+        line1_words.append(word)
+    return text, ""
 
 
 def project_name(event: Dict[str, Any]) -> str:
@@ -100,16 +340,209 @@ def project_name(event: Dict[str, Any]) -> str:
     return os.path.basename(str(path).rstrip("/\\")) or "ANTIGRAVITY"
 
 
-def tool_name(event: Dict[str, Any]) -> str:
+def tool_call(event: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     call = event.get("toolCall")
-    if isinstance(call, dict):
-        return str(call.get("name") or "")
+    if not isinstance(call, dict):
+        return "", {}
+    name = str(call.get("name") or "")
+    args = call.get("args")
+    return name, args if isinstance(args, dict) else {}
+
+
+def unquote_arg(value: Any) -> str:
+    """Handle normal strings as well as JSON-stringified values from transcript.jsonl."""
+    if not isinstance(value, str):
+        return ""
+    s = value.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            decoded = json.loads(s)
+            if isinstance(decoded, str):
+                return decoded
+        except ValueError:
+            pass
+    return s
+
+
+def extract_target(args: Dict[str, Any], keys: Tuple[str, ...], basename_only: bool = True) -> str:
+    for key in keys:
+        val = unquote_arg(args.get(key))
+        if val:
+            if basename_only:
+                base = os.path.basename(val.rstrip("/\\"))
+                return base or val
+            return val
     return ""
 
 
-def center_band(ops: List[Dict[str, Any]], h: int) -> List[Dict[str, Any]]:
-    """Move a layout made for a 16-row display to the vertical middle of a taller one."""
-    top = max(0, (h - 16) // 2)
+def push_recent(items: List[str], item: str, limit: int = 24) -> None:
+    if not item:
+        return
+    if item in items:
+        items.remove(item)
+    items.insert(0, item)
+    del items[limit:]
+
+
+def format_file_list(files: List[str]) -> str:
+    if not files:
+        return ""
+    shown = files[:2]
+    extra = len(files) - len(shown)
+    if extra > 0:
+        return ", ".join(shown) + f", +{extra}"
+    return ", ".join(shown)
+
+
+def format_counts_header(state: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    if state.get("reads", 0) > 0:
+        parts.append(f"{state['reads']}R")
+    if state.get("edits", 0) > 0:
+        parts.append(f"{state['edits']}E")
+    if state.get("cmds", 0) > 0:
+        parts.append(f"{state['cmds']}C")
+    return " ".join(parts)
+
+
+def format_turn_summary(state: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    reads = int(state.get("reads", 0))
+    edits = int(state.get("edits", 0))
+    cmds = int(state.get("cmds", 0))
+    if reads:
+        parts.append(f"{reads} read")
+    if edits:
+        parts.append(f"{edits} edit")
+    if cmds:
+        parts.append(f"{cmds} cmd")
+    return ", ".join(parts)
+
+
+def is_self_markee_tool(name: str, args: Dict[str, Any]) -> bool:
+    """Avoid clobbering an explicit markee update triggered by the agent itself."""
+    if name.startswith("markee_"):
+        return True
+    if name == "run_command":
+        cmd = unquote_arg(args.get("CommandLine"))
+        if "update_status.py" in cmd or re.search(r"\bmarkee\s+(?:say|notify|draw|gif|timer|clock|clear)\b", cmd):
+            return True
+    return False
+
+
+def sync_transcript(event: Dict[str, Any], state: Dict[str, Any], max_chars: int) -> bool:
+    """Incrementally tail transcriptPath for new thinking / progress text.
+
+    Returns True if a new USER_INPUT step was observed (indicating a new turn).
+    """
+    path = event.get("transcriptPath")
+    if not isinstance(path, str) or not path:
+        return False
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return False
+
+    offset = int(state.get("transcript_offset") or 0)
+    if offset > size:
+        offset = 0
+
+    skip_partial = False
+    if offset == 0 and size > MAX_TRANSCRIPT_TAIL_BYTES:
+        offset = size - MAX_TRANSCRIPT_TAIL_BYTES
+        skip_partial = True
+
+    if offset == size:
+        return False
+
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            chunk = f.read()
+    except OSError:
+        return False
+
+    last_nl = chunk.rfind(b"\n")
+    if last_nl < 0:
+        return False
+
+    complete = chunk[: last_nl + 1]
+    state["transcript_offset"] = offset + last_nl + 1
+
+    lines = complete.decode("utf-8", errors="replace").splitlines()
+    if skip_partial and lines:
+        lines = lines[1:]
+
+    saw_new_user_turn = False
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+
+        step_idx = int(entry.get("step_index") or -1)
+        etype = str(entry.get("type") or "")
+
+        if etype == "USER_INPUT" and step_idx > int(state.get("last_user_step", -1)):
+            state["last_user_step"] = step_idx
+            saw_new_user_turn = True
+            # Reset thought/note from any prior turn when a fresh prompt starts
+            state["last_thought"] = ""
+            state["last_thought_step"] = -1
+            state["last_note"] = ""
+            state["last_note_step"] = -1
+            content = str(entry.get("content") or "")
+            if content:
+                req = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", content, flags=re.S)
+                snippet = clean_prose(req.group(1) if req else content, max_chars)
+                if snippet:
+                    state["last_user_input"] = snippet
+
+        elif etype == "PLANNER_RESPONSE":
+            thinking = str(entry.get("thinking") or "")
+            if thinking:
+                cleaned_thought = clean_prose(thinking, max_chars, last_paragraph=True)
+                if cleaned_thought:
+                    state["last_thought"] = cleaned_thought
+                    state["last_thought_step"] = step_idx
+            content = str(entry.get("content") or "")
+            if content:
+                cleaned_note = clean_prose(content, max_chars, last_paragraph=False)
+                if cleaned_note:
+                    state["last_note"] = cleaned_note
+                    state["last_note_step"] = step_idx
+
+    return saw_new_user_turn
+
+
+def best_detail(state: Dict[str, Any]) -> str:
+    """Pick the most relevant context line for row 3 (narration > thought > step > prompt)."""
+    note_step = int(state.get("last_note_step", -1))
+    thought_step = int(state.get("last_thought_step", -1))
+    note = str(state.get("last_note") or "")
+    thought = str(state.get("last_thought") or "")
+
+    if note and note_step >= thought_step:
+        return note
+    if thought:
+        return thought
+    if note:
+        return note
+    if state.get("current_step"):
+        return str(state["current_step"])
+    return str(state.get("last_user_input") or "")
+
+
+def center_band(ops: List[Dict[str, Any]], h: int, band_h: int) -> List[Dict[str, Any]]:
+    """Center a 16-row (2-line) or 24-row (3-line) layout vertically on taller displays."""
+    top = max(0, (h - band_h) // 2)
+    if top == 0:
+        return ops
     for op in ops:
         if "y" in op:
             op["y"] += top
@@ -118,15 +551,134 @@ def center_band(ops: List[Dict[str, Any]], h: int) -> List[Dict[str, Any]]:
     return ops
 
 
-def screen(project: str, icon: str, color: str, text: str, size: Tuple[int, int]) -> List[Dict[str, Any]]:
+def build_header(project: str, counts_tag: str, clip_w: int) -> str:
+    proj = sanitize_3x5(project)
+    tag = sanitize_3x5(counts_tag)
+    max_chars = max(1, clip_w // 4)
+    if tag and proj:
+        combined = f"{proj} {tag}"
+        if len(combined) <= max_chars:
+            return combined
+        avail = max_chars - len(tag) - 1
+        if avail >= 4:
+            return f"{proj[:avail].rstrip('- ')} {tag}"
+    return proj or tag
+
+
+def screen(
+    project: str,
+    counts_tag: str,
+    icon: str,
+    color: str,
+    primary: str,
+    detail: str,
+    size: Tuple[int, int],
+    scroll_speed: int,
+    max_chars: int,
+) -> List[Dict[str, Any]]:
+    """Build /draw ops sized dynamically to markee's GET /info dimensions.
+
+    Height < 24 (e.g. 16): 2-line layout (header + primary).
+    Height >= 24 (e.g. 24): 3-line layout (header + primary + detail/wrap).
+
+    Overflowing lines never scroll continuously: at most one line gets
+    scroll: 1 (single pass, then rests left-aligned with right side clipped),
+    and all other lines are statically clipped on the right.
+    """
     w, h = size
-    return center_band([
+    clip_x = 12
+    clip_w = max(8, w - clip_x - 1)
+    three_line = h >= 24
+    band_h = 24 if three_line else 16
+
+    if three_line:
+        icon_y, hdr_y, line2_y, line3_y = 8, 1, 8, 16
+    else:
+        icon_y, hdr_y, line2_y, line3_y = 4, 1, 8, 0
+
+    ops: List[Dict[str, Any]] = [
         {"op": "clear"},
-        {"op": "icon", "name": icon, "x": 2, "y": 4, "color": color},
-        {"op": "text", "x": 12, "y": 1, "text": project.upper(), "font": "3x5", "color": "#8899aa",
-         "clip": [12, 1, w - 13, 5]},
-        {"op": "text", "x": 12, "y": 8, "text": text, "color": color, "clip": [12, 8, w - 12, 8]},
-    ], h)
+        {"op": "icon", "name": icon, "x": 2, "y": icon_y, "color": color},
+    ]
+
+    hdr = build_header(project, counts_tag, clip_w)
+    if hdr:
+        ops.append(
+            {
+                "op": "text",
+                "x": clip_x,
+                "y": hdr_y,
+                "text": hdr,
+                "font": "3x5",
+                "color": "#8899aa",
+                "clip": [clip_x, hdr_y, clip_w, 5],
+            }
+        )
+
+    msg = truncate_text(primary, max_chars)
+    extra = truncate_text(detail, max_chars) if detail else ""
+
+    text_ops: List[Tuple[Dict[str, Any], bool]] = []
+    if three_line:
+        if extra:
+            line2, line3 = msg, extra
+            line3_color = "#d8e2ec"
+        else:
+            line2, line3 = wrap_two_lines(msg, clip_w)
+            line3_color = color
+
+        line2_op: Dict[str, Any] = {
+            "op": "text",
+            "x": clip_x,
+            "y": line2_y,
+            "text": line2,
+            "font": "prop",
+            "color": color,
+            "clip": [clip_x, line2_y, clip_w, 7],
+        }
+        text_ops.append((line2_op, measure_prop(line2) > clip_w))
+
+        if line3:
+            line3_op: Dict[str, Any] = {
+                "op": "text",
+                "x": clip_x,
+                "y": line3_y,
+                "text": line3,
+                "font": "prop",
+                "color": line3_color,
+                "clip": [clip_x, line3_y, clip_w, 7],
+            }
+            text_ops.append((line3_op, measure_prop(line3) > clip_w))
+    else:
+        line2_op = {
+            "op": "text",
+            "x": clip_x,
+            "y": line2_y,
+            "text": msg,
+            "font": "prop",
+            "color": color,
+            "clip": [clip_x, line2_y, clip_w, 7],
+        }
+        text_ops.append((line2_op, measure_prop(msg) > clip_w))
+
+    # markee supports one active scrolling op per frame, placed last.
+    # Use scroll: 1 (single pass, then rest left-aligned with tail clipped)
+    # on the last overflowing line (detail on 3-line displays, primary on 2-line).
+    scroll_idx: Optional[int] = None
+    for idx, (_op, overflows) in enumerate(text_ops):
+        if overflows:
+            scroll_idx = idx
+
+    for idx, (op, _overflows) in enumerate(text_ops):
+        if idx != scroll_idx:
+            ops.append(op)
+    if scroll_idx is not None:
+        scroll_op = text_ops[scroll_idx][0]
+        scroll_op["scroll"] = 1
+        scroll_op["speed"] = max(5, min(scroll_speed, 120))
+        ops.append(scroll_op)
+
+    return center_band(ops, h, band_h)
 
 
 def hook_response(event: Dict[str, Any]) -> Dict[str, Any]:
@@ -136,74 +688,276 @@ def hook_response(event: Dict[str, Any]) -> Dict[str, Any]:
         return {"decision": "allow"}
     if name == "PreToolUse":
         # Never auto-approve arbitrary tools; ask_question itself only prompts the user.
-        return {"decision": "allow" if tool_name(event) == "ask_question" else "ask"}
+        tname, _ = tool_call(event)
+        return {"decision": "allow" if tname == "ask_question" else "ask"}
     return {}
 
 
-def handle(event: Dict[str, Any], base_url: str, token: Optional[str], mute: bool) -> None:
-    name = event.get("hookEventName", "")
+def record_tool_activity(
+    tname: str,
+    targs: Dict[str, Any],
+    error: str,
+    state: Dict[str, Any],
+    max_chars: int,
+) -> Tuple[str, str, str, str]:
+    """Update turn counters for a completed tool and return (icon, color, primary, detail)."""
+    if error:
+        err_detail = truncate_text(error, max_chars)
+        primary = f"{tname}: failed" if tname else "Tool failed"
+        state["last_action"] = primary
+        return "cross", "#ff6644", primary, err_detail
+
+    if tname in EXPLORE_TOOLS:
+        state["reads"] = int(state.get("reads", 0)) + 1
+        target = extract_target(
+            targs,
+            ("Path", "AbsolutePath", "File", "DirectoryPath", "SearchPath", "Uri"),
+            basename_only=True,
+        ) or extract_target(targs, ("Query", "query", "Pattern", "Url"), basename_only=False)
+        files = list(state.get("read_files") or [])
+        push_recent(files, target)
+        state["read_files"] = files
+        n = state["reads"]
+        file_str = format_file_list(files)
+        primary = f"Read {n}: {file_str}" if file_str else f"Explored {n}"
+        state["last_action"] = primary
+        return "bolt", "#55ccff", primary, best_detail(state)
+
+    if tname in EDIT_TOOLS:
+        state["edits"] = int(state.get("edits", 0)) + 1
+        target = extract_target(targs, ("Path", "TargetFile", "AbsolutePath"), basename_only=True)
+        files = list(state.get("edit_files") or [])
+        push_recent(files, target)
+        state["edit_files"] = files
+        n = state["edits"]
+        file_str = format_file_list(files)
+        primary = f"Edit {n}: {file_str}" if file_str else f"Edited {n}"
+        state["last_action"] = primary
+        return "bolt", "#ffb000", primary, best_detail(state)
+
+    if tname in CMD_TOOLS:
+        state["cmds"] = int(state.get("cmds", 0)) + 1
+        cmd = unquote_arg(targs.get("CommandLine"))
+        summary = unquote_arg(targs.get("toolSummary"))
+        shown = cmd or summary or tname
+        state["last_cmd"] = truncate_text(shown, max_chars)
+        primary = f"Ran: {shown}"
+        state["last_action"] = primary
+        detail = summary if (cmd and summary and summary.lower() != cmd.lower()) else best_detail(state)
+        return "play", "#44aaff", primary, detail
+
+    if tname == "update_steps":
+        steps = targs.get("steps")
+        active_title = ""
+        if isinstance(steps, list):
+            for step in steps:
+                if isinstance(step, dict) and step.get("status") == "in_progress":
+                    active_title = str(step.get("title") or "")
+                    break
+            if not active_title:
+                for step in reversed(steps):
+                    if isinstance(step, dict) and step.get("status") == "done":
+                        active_title = str(step.get("title") or "")
+                        break
+        if active_title:
+            state["current_step"] = truncate_text(active_title, max_chars)
+            primary = active_title
+            state["last_action"] = primary
+            return "bolt", "#ffb000", primary, best_detail(state)
+
+    if tname in AGENT_TOOLS:
+        role = unquote_arg(targs.get("Role")) or unquote_arg(targs.get("Description")) or tname
+        primary = f"Agent: {role}"
+        state["last_action"] = primary
+        return "star", "#33ddff", primary, best_detail(state)
+
+    primary = f"Ran {tname}" if tname else "Working"
+    state["last_action"] = primary
+    return "bolt", "#ffb000", primary, best_detail(state)
+
+
+def handle(
+    event: Dict[str, Any],
+    base_url: str,
+    token: Optional[str],
+    mute: bool,
+    scroll_speed: int,
+    max_chars: int,
+) -> None:
+    name = str(event.get("hookEventName") or "")
+    if not name:
+        return
+
     project = project_name(event)
-    marker = start_file(str(event.get("conversationId") or ""))
+    conv_id = str(event.get("conversationId") or "")
+    spath = state_file_path(conv_id)
+    state = load_state(spath)
+    now = time.time()
     sound: Optional[str] = None
+    counts_tag = ""
 
     if name == "SessionStart":
-        try:
-            os.unlink(marker)
-        except OSError:
-            pass
-        icon, color, text = "star", "#44aaff", "READY"
+        state = empty_state()
+        save_state(spath, state)
+        icon, color, primary, detail = "star", "#44aaff", "READY", ""
+
     elif name == "PreInvocation":
-        # Keep the first timestamp so multi-tool turns measure the whole turn.
-        try:
-            with open(marker, "x", encoding="utf-8") as f:
-                f.write(str(time.time()))
-        except FileExistsError:
-            pass
-        icon, color, text = "bolt", "#ffb000", "WORKING"
+        new_user_turn = sync_transcript(event, state, max_chars)
+        raw_input = str(event.get("lastUserInput") or "")
+        clean_input = clean_prose(raw_input, max_chars) if raw_input else ""
+        if new_user_turn or not state.get("turn_start") or (
+            clean_input and state.get("last_user_input") and clean_input != state["last_user_input"]
+        ):
+            reset_turn_counters(state, now=now)
+        if clean_input:
+            state["last_user_input"] = clean_input
+        if not state.get("turn_start"):
+            state["turn_start"] = now
+        state["last_think_start"] = now
+        save_state(spath, state)
+
+        elapsed = now - float(state["turn_start"])
+        icon, color = "clock", "#ffb000"
+        counts_tag = format_counts_header(state)
+        primary = f"Thinking {elapsed_text(elapsed)}" if elapsed >= 2 else "Thinking..."
+        detail = best_detail(state)
+
     elif name == "PreToolUse":
-        if tool_name(event) != "ask_question":
+        tname, targs = tool_call(event)
+        if tname != "ask_question":
             return
-        icon, color, text, sound = "bell", "#ff8833", "NEEDS YOU", "chime"
-    elif name == "Stop":
-        took = ""
-        try:
-            with open(marker, encoding="utf-8") as f:
-                took = " " + elapsed_text(time.time() - float(f.read()))
-        except (OSError, ValueError):
-            pass  # no start marker (or an unreadable one): show DONE without the elapsed time
-        try:
-            os.unlink(marker)
-        except OSError:
-            pass
-        reason = str(event.get("terminationReason") or "")
-        if reason == "ERROR" or event.get("error"):
-            icon, color, text, sound = "cross", "#ff4455", "ERROR", "bell"
-        elif reason == "USER_CANCELED":
-            icon, color, text = "pause", "#8899aa", "CANCELED"
+        q_text = ""
+        questions = targs.get("questions")
+        if isinstance(questions, list) and questions and isinstance(questions[0], dict):
+            q_text = clean_prose(str(questions[0].get("question") or ""), max_chars)
+        icon, color, primary, detail, sound = "bell", "#ff8833", "NEEDS YOU", q_text, "chime"
+        counts_tag = format_counts_header(state)
+
+    elif name == "PostToolUse":
+        tname, targs = tool_call(event)
+        if is_self_markee_tool(tname, targs):
+            return
+        sync_transcript(event, state, max_chars)
+        if not state.get("turn_start"):
+            state["turn_start"] = now
+        err = str(event.get("error") or "")
+        icon, color, primary, detail = record_tool_activity(tname, targs, err, state, max_chars)
+        save_state(spath, state)
+        counts_tag = format_counts_header(state)
+
+    elif name == "PostInvocation":
+        sync_transcript(event, state, max_chars)
+        think_dur = (now - float(state["last_think_start"])) if state.get("last_think_start") else 0.0
+
+        counts_tag = format_counts_header(state)
+        note_step = int(state.get("last_note_step", -1))
+        thought_step = int(state.get("last_thought_step", -1))
+        has_unshown_note = note_step > int(state.get("shown_note_step", -1)) and bool(state.get("last_note"))
+        has_unshown_thought = (
+            thought_step > int(state.get("shown_thought_step", -1)) and bool(state.get("last_thought"))
+        )
+
+        if has_unshown_note:
+            icon, color = "bolt", "#ffb000"
+            primary = str(state.get("last_action") or "") or (
+                f"Thought {elapsed_text(think_dur)}" if think_dur >= 2 else "Working"
+            )
+            detail = str(state["last_note"])
+            state["shown_note_step"] = note_step
+            state["shown_thought_step"] = max(int(state.get("shown_thought_step", -1)), thought_step)
+            save_state(spath, state)
+        elif has_unshown_thought:
+            icon, color = "clock", "#ffb000"
+            thought_hdr = f"Thought {elapsed_text(think_dur)}" if think_dur >= 2 else "Thought"
+            primary = str(state.get("last_action") or "") or thought_hdr
+            detail = str(state["last_thought"])
+            state["shown_thought_step"] = thought_step
+            save_state(spath, state)
         else:
-            icon, color, text, sound = "check", "#22ee88", "DONE" + took, "ding"
+            save_state(spath, state)
+            return
+
+    elif name == "Stop":
+        sync_transcript(event, state, max_chars)
+        took = ""
+        if state.get("turn_start"):
+            took = " " + elapsed_text(now - float(state["turn_start"]), upper=True)
+        counts_tag = format_counts_header(state)
+        summary = format_turn_summary(state) or str(state.get("last_note") or "")
+
+        reason = str(event.get("terminationReason") or "")
+        err = str(event.get("error") or "")
+        if reason == "ERROR" or err:
+            icon, color, primary, detail, sound = "cross", "#ff4455", "ERROR", err or summary, "bell"
+        elif reason == "USER_CANCELED":
+            icon, color, primary, detail = "pause", "#8899aa", "CANCELED" + took, summary
+        else:
+            icon, color, primary, detail, sound = "check", "#22ee88", "DONE" + took, summary, "ding"
+
+        reset_turn_counters(state, now=0.0)
+        save_state(spath, state)
+
     else:
         return
 
     info = request(base_url, token, "/info")
     size = (int(info["width"]), int(info["height"]))
-    request(base_url, token, "/draw", screen(project, icon, color, text, size))
+
+    # On 3-line displays, PostToolUse/PreInvocation already show detail on row 3;
+    # record it as shown so PostInvocation won't restart the same scroll redundantly.
+    if name in ("PostToolUse", "PreInvocation") and size[1] >= 24 and detail:
+        dirty = False
+        if detail == state.get("last_note") and int(state.get("last_note_step", -1)) > int(
+            state.get("shown_note_step", -1)
+        ):
+            state["shown_note_step"] = int(state["last_note_step"])
+            state["shown_thought_step"] = max(
+                int(state.get("shown_thought_step", -1)), int(state.get("last_thought_step", -1))
+            )
+            dirty = True
+        elif detail == state.get("last_thought") and int(state.get("last_thought_step", -1)) > int(
+            state.get("shown_thought_step", -1)
+        ):
+            state["shown_thought_step"] = int(state["last_thought_step"])
+            dirty = True
+        if dirty:
+            save_state(spath, state)
+
+    # On 2-line displays during PostInvocation, surface the fresh narration/thought directly.
+    if name == "PostInvocation" and size[1] < 24 and detail:
+        primary = detail
+        detail = ""
+
+    ops = screen(project, counts_tag, icon, color, primary, detail, size, scroll_speed, max_chars)
+    request(base_url, token, "/draw", ops)
     if sound and not mute:
         request(base_url, token, f"/alert/{sound}", {})
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Antigravity hook that shows agent state on markee")
+    parser = argparse.ArgumentParser(description="Antigravity hook that shows live agent status on markee")
     parser.add_argument("--url", default=default_url(), help="markee base URL")
     parser.add_argument("--token", default=os.environ.get("MARKEE_TOKEN"), help="Optional markee Bearer token")
     parser.add_argument("--mute", action="store_true", help="No sounds")
+    parser.add_argument(
+        "--speed",
+        type=int,
+        default=DEFAULT_SCROLL_SPEED,
+        help="Single-pass scroll speed in px/s for overflowing lines (default: 26)",
+    )
+    parser.add_argument(
+        "--max-chars",
+        type=int,
+        default=DEFAULT_MAX_CHARS,
+        help="Maximum characters per status line (default: 140)",
+    )
     args = parser.parse_args()
     event: Dict[str, Any] = {}
     try:
         parsed = json.load(sys.stdin)
         if isinstance(parsed, dict):
             event = parsed
-            handle(event, args.url, args.token, args.mute)
+            handle(event, args.url, args.token, args.mute, args.speed, args.max_chars)
     except Exception:  # noqa: BLE001 - a display problem must never disturb Antigravity
         pass
     print(json.dumps(hook_response(event)))

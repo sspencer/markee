@@ -46,7 +46,15 @@ Add `--mute` to the command for silent updates.
 
 ![antigravity_hook.py: lightning bolt, MYAPP, WORKING](examples/antigravity_hook.png)
 
-A [Google Antigravity hook](https://antigravity.google/docs/hooks) that shows what the agent is doing: **READY** (blue) on `SessionStart`, **WORKING** (amber) on `PreInvocation`, **NEEDS YOU** (orange, with a chime) when Antigravity calls `ask_question`, and **DONE** with the turn's duration (green, with a ding), **CANCELED** (slate), or **ERROR** (red, with a bell) on `Stop`. The top line names the project folder. The hook never blocks Antigravity: it waits at most 2 seconds for markee, always writes valid hook JSON to stdout, and always exits 0.
+A [Google Antigravity hook](https://antigravity.google/docs/hooks) that streams live agent activity to your display. It queries `GET /info` on each update to adapt to the panel size (2 lines at height `16`, 3 lines at height `24+`), showing:
+
+- **READY** (blue) on `SessionStart`
+- **Thinking** with elapsed time and the latest thought or progress note on `PreInvocation` and `PostInvocation` (tailed incrementally from `transcriptPath`)
+- Live tool activity on `PostToolUse`: **Read N: files**, **Edit N: files**, **Ran: command**, checklist steps, subagents, and tool errors, plus compact `R`/`E`/`C` counters in the header
+- **NEEDS YOU** (orange, with a chime, plus the question on 3-line panels) when Antigravity calls `ask_question`
+- **DONE** with turn duration and action counts (green, with a ding), **CANCELED** (slate), or **ERROR** (red, with a bell) on `Stop`
+
+Lines that fit stay static; any overflowing line scrolls **once** (`scroll: 1`) and then rests left-aligned with the right side clipped—no line ever scrolls continuously. The hook never blocks Antigravity or changes tool permissions: it waits at most 2 seconds for markee, always writes valid hook JSON to stdout, and always exits 0.
 
 Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (project-specific), with the real path to the script:
 
@@ -67,6 +75,17 @@ Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (proj
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+    ],
     "Stop": [
       {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
     ]
@@ -77,10 +96,10 @@ Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (proj
 Try it without Antigravity:
 
 ```bash
-echo '{"hookEventName":"PreInvocation","cwd":"/src/myapp","conversationId":"t"}' | python3 examples/antigravity_hook.py
+echo '{"hookEventName":"PostToolUse","cwd":"/src/myapp","conversationId":"t","toolCall":{"name":"edit_file","args":{"Path":"/src/myapp/main.c"}}}' | python3 examples/antigravity_hook.py
 ```
 
-Add `--mute` to the command for silent updates.
+Add `--mute` for silent updates, `--speed <px/s>` to tune the single-pass scroll speed, or `--max-chars <n>` to cap long lines.
 
 ### skills/markee-status
 
