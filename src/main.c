@@ -16,6 +16,7 @@
 #include "display.h"
 #include "draw.h"
 #include "ini.h"
+#include "mdns.h"
 #include "raylib.h"
 #include "renderer.h"
 #include "server.h"
@@ -74,6 +75,12 @@ static void print_usage(const char *prog) {
            "  -H, --host <addr>       Bind address: IPv4, IPv6, or hostname (default: %s)\n"
            "  -p, --port <port>       TCP port to listen on (default: %d, or MARKEE_PORT)\n"
            "      --token <secret>    Require Bearer token auth (or MARKEE_TOKEN env var)\n"
+           "      --label <name>      Preferred machine/sender label (or MARKEE_LABEL / config.ini;\n"
+           "                          also used as default mDNS name with --advertise)\n"
+           "      --advertise[=NAME]  Broadcast on the LAN via mDNS/Bonjour (_markee._tcp.local.);\n"
+           "                          defaults --host to 0.0.0.0 unless -H is given\n"
+           "                          (aliases: --bonjour, --mdns; --no-advertise disables)\n"
+           "      --advertise-name N  Custom mDNS/Bonjour display name (implies --advertise)\n"
            "      --dpi <value>       Override monitor logical DPI for physical sizing\n"
            "      --always-on-top     Keep the GUI window above other windows (alias: --topmost)\n"
            "      --borderless        Floating widget mode: hide titlebar, transparent background,\n"
@@ -128,14 +135,15 @@ static void print_usage(const char *prog) {
            "  %s alert [ding|chime|bell] [--volume 0..100]\n"
            "  %s draw [ops.json|-|'[...]'] [--transition T [--transition-ms MS]]   # raw /draw ops; stdin when piped\n"
            "  %s clear | info\n"
-           "  (all accept -H/--host, -p/--port, --token, or MARKEE_HOST, MARKEE_PORT, MARKEE_TOKEN;\n"
-           "   otherwise host/port/token come from config.ini: --config PATH, --no-config)\n\n"
+           "  %s discover [--timeout MS] [--json]   # find mDNS/Bonjour markee displays on LAN\n"
+           "  (all accept -H/--host, -p/--port, --token, --label, --no-label, --discover[=NAME],\n"
+           "   or MARKEE_HOST=auto, MARKEE_PORT, MARKEE_TOKEN, MARKEE_LABEL; else config.ini)\n\n"
            "Examples:\n"
            "  %s                           # Default 72x16 square LEDs at 1.0x zoom\n"
            "  %s --circle --zoom 2         # 72x16 circular LEDs at 2x size\n"
            "  %s -m \"#ffbf00\"              # Monochrome amber phosphor filter\n"
            "  %s -r 128x32 -z 0.75         # Custom 128x32 LED matrix at 0.75x zoom\n",
-           prog, prog, prog, prog, prog, prog, prog, prog,
+           prog, prog, prog, prog, prog, prog, prog, prog, prog,
            prog, prog, prog, prog);
 }
 
@@ -215,8 +223,12 @@ int main(int argc, char **argv) {
     bool mono_enabled = cfg.mono_enabled;
     MarkeeColor mono_color = cfg.mono_color;
     const char *host = cfg.host;
+    bool host_explicit = cfg.host_set;
     uint16_t port = cfg.port;
     const char *auth_token = cfg.token[0] ? cfg.token : NULL;
+    const char *label = cfg.label[0] ? cfg.label : NULL;
+    bool advertise = cfg.advertise;
+    const char *advertise_name = cfg.advertise_name[0] ? cfg.advertise_name : NULL;
     float override_dpi = cfg.override_dpi;
     bool always_on_top = cfg.always_on_top;
     bool borderless = cfg.borderless;
@@ -237,6 +249,9 @@ int main(int argc, char **argv) {
 
     const char *env_token = getenv("MARKEE_TOKEN");
     if (env_token && *env_token) auth_token = env_token;
+
+    const char *env_label = getenv("MARKEE_LABEL");
+    if (env_label && *env_label) label = env_label;
 
     const char *env_port = getenv("MARKEE_PORT");
     if (env_port && *env_port && !parse_port(env_port, &port)) {
@@ -280,6 +295,7 @@ int main(int argc, char **argv) {
             mono_enabled = true;
         } else if ((strcmp(argv[i], "-H") == 0 || strcmp(argv[i], "--host") == 0) && i + 1 < argc) {
             host = argv[++i];
+            host_explicit = true;
         } else if ((strcmp(argv[i], "-p") == 0 || strcmp(argv[i], "--port") == 0) && i + 1 < argc) {
             if (!parse_port(argv[++i], &port)) {
                 fprintf(stderr, "Invalid port '%s' (expected an integer 0..65535)\n", argv[i]);
@@ -287,6 +303,29 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
             auth_token = argv[++i];
+        } else if (strcmp(argv[i], "--label") == 0 && i + 1 < argc) {
+            label = argv[++i];
+        } else if (strcmp(argv[i], "--no-label") == 0) {
+            label = NULL;
+        } else if (strcmp(argv[i], "--advertise") == 0 || strcmp(argv[i], "--bonjour") == 0 ||
+                   strcmp(argv[i], "--mdns") == 0) {
+            advertise = true;
+        } else if (strncmp(argv[i], "--advertise=", 12) == 0) {
+            advertise = true;
+            advertise_name = argv[i] + 12;
+        } else if (strncmp(argv[i], "--bonjour=", 10) == 0) {
+            advertise = true;
+            advertise_name = argv[i] + 10;
+        } else if (strncmp(argv[i], "--mdns=", 7) == 0) {
+            advertise = true;
+            advertise_name = argv[i] + 7;
+        } else if ((strcmp(argv[i], "--advertise-name") == 0 ||
+                    strcmp(argv[i], "--bonjour-name") == 0) && i + 1 < argc) {
+            advertise = true;
+            advertise_name = argv[++i];
+        } else if (strcmp(argv[i], "--no-advertise") == 0 ||
+                   strcmp(argv[i], "--no-bonjour") == 0) {
+            advertise = false;
         } else if (strcmp(argv[i], "--dpi") == 0 && i + 1 < argc) {
             if (!parse_dpi(argv[++i], &override_dpi)) {
                 fprintf(stderr, "Invalid DPI value '%s' (expected a positive number)\n", argv[i]);
@@ -404,6 +443,11 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    /* If --advertise is enabled and no explicit host was configured, bind 0.0.0.0 so LAN hosts can connect. */
+    if (advertise && !host_explicit && strcmp(host, "127.0.0.1") == 0) {
+        host = "0.0.0.0";
+    }
+
     MarkeeServer *srv = server_start_ex(&display, audio, host, port, auth_token);
     if (!srv) {
         fprintf(stderr, "Failed to start API server on %s:%u\n", host, (unsigned)port);
@@ -413,6 +457,21 @@ int main(int argc, char **argv) {
     }
 
     uint16_t actual_port = server_get_port(srv);
+    MarkeeMdnsAdvertiser *mdns = NULL;
+    if (advertise) {
+        MarkeeMdnsConfig mcfg = {
+            .instance_name = (advertise_name && *advertise_name) ? advertise_name : label,
+            .bind_host = host,
+            .port = actual_port,
+            .width = width,
+            .height = height,
+            .auth_required = (auth_token && *auth_token)
+        };
+        mdns = mdns_advertiser_start(&mcfg);
+        if (!mdns) {
+            fprintf(stderr, "Warning: failed to start mDNS/Bonjour advertiser (UDP port 5353 unavailable)\n");
+        }
+    }
     const bool is_v6 = strchr(host, ':') != NULL;
     const char *lb = is_v6 ? "[" : "";
     const char *rb = is_v6 ? "]" : "";
@@ -438,6 +497,16 @@ int main(int argc, char **argv) {
     printf("  POST /alert   Play alert sound (/alert/1..3 or ding, chime, bell; GET /alert to list)\n");
     printf("  GET  /info    Device status & capabilities\n");
     printf("  GET  /ui      Built-in Web Playground (open in a browser)\n");
+    if (mdns) {
+        printf("  mDNS/Bonjour  Advertising \"%s\" as %s (port %u)\n",
+               mdns_advertiser_name(mdns), MARKEE_MDNS_SERVICE_TYPE, (unsigned)actual_port);
+        if (strcmp(host, "127.0.0.1") == 0 || strcmp(host, "::1") == 0) {
+            printf("  Warning: bound to loopback (%s); other LAN hosts will not be able to connect\n", host);
+        }
+        if (!auth_token || !*auth_token) {
+            printf("  Note: LAN access is open without --token; set --token <secret> on untrusted networks\n");
+        }
+    }
     fflush(stdout);
 
     if (headless) {
@@ -459,6 +528,7 @@ int main(int argc, char **argv) {
         uint8_t *frame_buf = malloc(display.frame_bytes);
         if (!frame_buf) {
             fprintf(stderr, "Failed to allocate render buffer\n");
+            mdns_advertiser_stop(mdns);
             server_stop(srv);
             audio_destroy(audio);
             display_destroy(&display);
@@ -600,6 +670,7 @@ int main(int argc, char **argv) {
         free(frame_buf);
     }
 
+    mdns_advertiser_stop(mdns);
     server_stop(srv);
     audio_destroy(audio);
     display_destroy(&display);

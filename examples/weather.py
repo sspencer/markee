@@ -40,7 +40,7 @@ def default_url() -> str:
     if os.environ.get("MARKEE_URL"):
         return os.environ["MARKEE_URL"].rstrip("/")
     host = os.environ.get("MARKEE_HOST", "127.0.0.1")
-    port = os.environ.get("MARKEE_PORT", "8080")
+    port = os.environ.get("MARKEE_PORT", "7433")
     return f"http://{host}:{port}"
 
 

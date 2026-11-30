@@ -14,13 +14,22 @@ markee is not running (pass --strict to exit non-zero on connection errors).
 import argparse
 import json
 import os
+import select
+import socket
+import struct
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 TIMEOUT = 2.0
+MDNS_GROUP = "224.0.0.251"
+MDNS_PORT = 5353
+MDNS_SERVICE = "_markee._tcp.local."
+MDNS_CACHE_TTL = 60.0
 
 # State -> (icon, color, default_sound)
 STATES: Dict[str, Tuple[str, str, Optional[str]]] = {
@@ -38,11 +47,172 @@ WIDE_CHARS = set("MWmw@#%&")
 UPPER_OR_DIGIT = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 
 
-def default_url() -> str:
+def _mdns_decode_name(pkt: bytes, offset: int) -> Tuple[str, int]:
+    labels: List[str] = []
+    cur = offset
+    end_pos = offset
+    jumped = False
+    jumps = 0
+    while cur < len(pkt):
+        tag = pkt[cur]
+        if tag == 0:
+            if not jumped:
+                end_pos = cur + 1
+            return ".".join(labels), end_pos
+        if (tag & 0xC0) == 0xC0:
+            if cur + 1 >= len(pkt) or jumps > 16:
+                return "", len(pkt)
+            target = ((tag & 0x3F) << 8) | pkt[cur + 1]
+            if not jumped:
+                end_pos = cur + 2
+                jumped = True
+            cur = target
+            jumps += 1
+            continue
+        cur += 1
+        if cur + tag > len(pkt):
+            return "", len(pkt)
+        labels.append(pkt[cur : cur + tag].decode("utf-8", errors="replace"))
+        cur += tag
+    return "", len(pkt)
+
+
+def discover_mdns_url(name_filter: Optional[str] = None, timeout: float = 0.8) -> Optional[str]:
+    cache_path = os.path.join(tempfile.gettempdir(), "markee-mdns-cache.json")
+    cache_key = (name_filter or "").lower()
+    try:
+        with open(cache_path, encoding="utf-8") as f:
+            cached = json.load(f)
+        if (
+            isinstance(cached, dict)
+            and cached.get("key") == cache_key
+            and time.time() - float(cached.get("ts", 0)) < MDNS_CACHE_TTL
+            and isinstance(cached.get("url"), str)
+        ):
+            return cached["url"]
+    except (OSError, ValueError):
+        pass
+
+    qname = b"".join(bytes([len(p)]) + p.encode("ascii") for p in MDNS_SERVICE.rstrip(".").split(".")) + b"\x00"
+    query = struct.pack("!HHHHHH", os.getpid() & 0xFFFF, 0, 1, 0, 0, 0) + qname + struct.pack("!HH", 12, 0x8001)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+        sock.setblocking(False)
+        try:
+            sock.sendto(query, (MDNS_GROUP, MDNS_PORT))
+        except OSError:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("127.0.0.1"))
+            sock.sendto(query, (MDNS_GROUP, MDNS_PORT))
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            remaining = max(0.01, deadline - time.monotonic())
+            ready, _, _ = select.select([sock], [], [], min(0.15, remaining))
+            if not ready:
+                continue
+            data, src = sock.recvfrom(1500)
+            if len(data) < 12:
+                continue
+            _txid, flags, qd, an, ns, ar = struct.unpack("!HHHHHH", data[:12])
+            if not (flags & 0x8000):
+                continue
+            pos = 12
+            for _ in range(qd):
+                _, pos = _mdns_decode_name(data, pos)
+                pos += 4
+            srv_host = ""
+            srv_port = 0
+            inst_name = ""
+            a_map: Dict[str, str] = {}
+            for _ in range(an + ns + ar):
+                rr_name, pos = _mdns_decode_name(data, pos)
+                if pos + 10 > len(data):
+                    break
+                rtype, _rclass, ttl, rdlen = struct.unpack("!HHIH", data[pos : pos + 10])
+                pos += 10
+                rdata_off = pos
+                pos += rdlen
+                if ttl == 0 or pos > len(data):
+                    continue
+                if rtype == 33 and rr_name.lower().endswith("." + MDNS_SERVICE.rstrip(".")):
+                    if rdlen >= 6:
+                        _prio, _wt, srv_port = struct.unpack("!HHH", data[rdata_off : rdata_off + 6])
+                        srv_host, _ = _mdns_decode_name(data, rdata_off + 6)
+                        inst_name = rr_name[: -(len(MDNS_SERVICE.rstrip(".")) + 1)]
+                elif rtype == 1 and rdlen == 4:
+                    a_map[rr_name.lower()] = socket.inet_ntoa(data[rdata_off : rdata_off + 4])
+            if srv_port > 0:
+                if name_filter and name_filter.lower() not in inst_name.lower() and name_filter.lower() not in srv_host.lower():
+                    continue
+                ip = a_map.get(srv_host.lower()) or src[0]
+                url = f"http://{ip}:{srv_port}"
+                try:
+                    with open(cache_path, "w", encoding="utf-8") as f:
+                        json.dump({"key": cache_key, "url": url, "ts": time.time()}, f)
+                except OSError:
+                    pass
+                return url
+    except OSError:
+        return None
+    finally:
+        sock.close()
+    return None
+
+
+def load_markee_config(config_path: Optional[str] = None, no_config: bool = False) -> Dict[str, str]:
+    if no_config:
+        return {}
+    path = config_path
+    if not path:
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        if xdg:
+            path = os.path.join(xdg, "markee", "config.ini")
+        else:
+            home = os.path.expanduser("~")
+            if home:
+                path = os.path.join(home, ".config", "markee", "config.ini")
+    if not path:
+        return {}
+    out: Dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith(("#", ";", "[")) or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip().lower()
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                else:
+                    for comment_ch in (";", " #"):
+                        if comment_ch in v:
+                            v = v.split(comment_ch, 1)[0].strip()
+                if k:
+                    out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+def default_url(cfg: Optional[Dict[str, str]] = None) -> str:
     if os.environ.get("MARKEE_URL"):
         return os.environ["MARKEE_URL"].rstrip("/")
-    host = os.environ.get("MARKEE_HOST", "127.0.0.1")
-    port = os.environ.get("MARKEE_PORT", "8080")
+    cfg = cfg or {}
+    host = os.environ.get("MARKEE_HOST") or cfg.get("host") or "127.0.0.1"
+    if host in ("0.0.0.0", ""):
+        host = "127.0.0.1"
+    elif host == "::":
+        host = "::1"
+    if host.lower() in ("auto", "discover"):
+        found = discover_mdns_url()
+        if found:
+            return found
+    port = os.environ.get("MARKEE_PORT") or cfg.get("port") or "7433"
     return f"http://{host}:{port}"
 
 
@@ -337,8 +507,20 @@ def parse_args() -> argparse.Namespace:
     )
     ap.add_argument("--mute", action="store_true", help="Do not play any alert sound")
     ap.add_argument("--clear", action="store_true", help="Clear the markee display")
-    ap.add_argument("--url", default=default_url(), help="markee base URL")
-    ap.add_argument("--token", default=os.environ.get("MARKEE_TOKEN"))
+    ap.add_argument("--url", default=None, help="markee base URL")
+    ap.add_argument(
+        "--discover",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="NAME",
+        help="Auto-discover a LAN markee display via mDNS/Bonjour",
+    )
+    ap.add_argument("--token", default=None, help="Bearer token (or MARKEE_TOKEN / config.ini)")
+    ap.add_argument("--label", default=None, help="Preferred machine/sender label (or MARKEE_LABEL / config.ini)")
+    ap.add_argument("--no-label", action="store_true", help="Suppress label from env or config.ini")
+    ap.add_argument("--config", default=None, help="Path to markee config.ini")
+    ap.add_argument("--no-config", action="store_true", help="Ignore ~/.config/markee/config.ini")
     ap.add_argument(
         "--strict",
         action="store_true",
@@ -349,7 +531,24 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    base_url = args.url.rstrip("/")
+    cfg = load_markee_config(args.config, args.no_config)
+    token = args.token if args.token is not None else (os.environ.get("MARKEE_TOKEN") or cfg.get("token") or None)
+    if args.no_label:
+        label = ""
+    elif args.label is not None:
+        label = args.label
+    else:
+        label = os.environ.get("MARKEE_LABEL") or cfg.get("label") or ""
+
+    if args.url:
+        base_url = args.url.rstrip("/")
+    elif args.discover is not None:
+        base_url = (discover_mdns_url(args.discover or None) or "").rstrip("/")
+    else:
+        base_url = default_url(cfg).rstrip("/")
+
+    if not base_url:
+        return 1 if args.strict else 0
 
     if not args.clear and not args.message.strip():
         print("update_status.py: provide a status message or --clear", file=sys.stderr)
@@ -357,21 +556,23 @@ def main() -> int:
 
     try:
         if args.clear:
-            request(base_url, args.token, "/clear", {})
+            request(base_url, token, "/clear", {})
             return 0
 
-        info = request(base_url, args.token, "/info")
+        info = request(base_url, token, "/info")
         size = (int(info.get("width", 72)), int(info.get("height", 16)))
 
         icon, color, default_sound = STATES[args.state]
         header = detect_header() if args.header is None else args.header
+        if label:
+            header = f"{label}:{header}" if header else label
         ops = build_ops(header, args.message, args.detail, icon, color, args.progress, size)
-        request(base_url, args.token, "/draw", ops)
+        request(base_url, token, "/draw", ops)
 
         sound = default_sound if args.sound is None else (None if args.sound == "none" else args.sound)
         if sound and not args.mute:
             try:
-                request(base_url, args.token, f"/alert/{sound}", {})
+                request(base_url, token, f"/alert/{sound}", {})
             except (urllib.error.URLError, OSError, ValueError):
                 # Audio may be muted/unavailable; keep the visual update successful.
                 pass

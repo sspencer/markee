@@ -24,6 +24,7 @@
 #include "gif.h"
 #include "ini.h"
 #include "json.h"
+#include "mdns.h"
 #include "raylib.h"
 #include "renderer.h"
 #include "server.h"
@@ -2628,7 +2629,7 @@ static void test_widgets_api(void) {
 static void test_ini_config(void) {
     MarkeeConfig cfg;
     markee_config_defaults(&cfg);
-    assert(cfg.width == 72 && cfg.height == 16 && cfg.port == 8080);
+    assert(cfg.width == 72 && cfg.height == 16 && cfg.port == 7433);
 
     const char *sample =
         "# markee sample config\n"
@@ -3186,6 +3187,106 @@ static void test_audit2_fixes(void) {
     printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive, int range, scroll speed, long text, 1 MiB cap, scroll passes)\n");
 }
 
+static void test_mdns_discovery(void) {
+    /* 1. Query packet wire encoding */
+    uint8_t qpkt[256];
+    size_t qlen = mdns_build_query_packet(qpkt, sizeof(qpkt), 0x1234,
+                                          MARKEE_MDNS_SERVICE_TYPE, 12, true);
+    assert(qlen > 16);
+    assert(qpkt[0] == 0x12 && qpkt[1] == 0x34);
+    assert(qpkt[4] == 0x00 && qpkt[5] == 0x01); /* QDCOUNT=1 */
+    assert(qpkt[qlen - 4] == 0x00 && qpkt[qlen - 3] == 12); /* PTR */
+    assert(qpkt[qlen - 2] == 0x80 && qpkt[qlen - 1] == 0x01); /* IN | QU */
+
+    /* 2. Response packet round-trip (PTR + SRV + TXT + A) */
+    uint32_t ip_net = 0;
+    assert(inet_pton(AF_INET, "192.168.42.7", &ip_net) == 1);
+    uint8_t rpkt[1024];
+    size_t rlen = mdns_build_response_packet(
+        rpkt, sizeof(rpkt), 0, "Desk Markee", "deskbox.local.",
+        &ip_net, 1, 7433, 80, 24, true, 120, true);
+    assert(rlen > 40);
+
+    MarkeeMdnsService svc;
+    memset(&svc, 0, sizeof(svc));
+    assert(mdns_parse_response_packet(rpkt, rlen, MARKEE_MDNS_SERVICE_TYPE, &svc));
+    assert(strcmp(svc.name, "Desk Markee") == 0);
+    assert(strcmp(svc.host, "deskbox.local") == 0);
+    assert(strcmp(svc.ip, "192.168.42.7") == 0);
+    assert(svc.port == 7433);
+    assert(svc.width == 80 && svc.height == 24);
+    assert(svc.auth_required == true);
+
+    /* Wrong service type should not match */
+    assert(!mdns_parse_response_packet(rpkt, rlen, "_other._tcp.local.", &svc));
+
+    /* 3. Goodbye packet (TTL=0) must be ignored */
+    size_t glen = mdns_build_response_packet(
+        rpkt, sizeof(rpkt), 0, "Desk Markee", "deskbox.local.",
+        &ip_net, 1, 7433, 72, 16, false, 0, false);
+    assert(glen > 40);
+    assert(!mdns_parse_response_packet(rpkt, glen, MARKEE_MDNS_SERVICE_TYPE, &svc));
+
+    /* 4. Malformed, truncated, and compression-loop packets must never crash or OOB-read */
+    assert(!mdns_parse_response_packet(qpkt, qlen, MARKEE_MDNS_SERVICE_TYPE, &svc));
+    for (size_t trunc = 0; trunc < rlen && trunc < 80; trunc++) {
+        (void)mdns_parse_response_packet(rpkt, trunc, MARKEE_MDNS_SERVICE_TYPE, &svc);
+    }
+    uint8_t loop_pkt[24];
+    memset(loop_pkt, 0, sizeof(loop_pkt));
+    loop_pkt[2] = 0x84; /* QR=1 */
+    loop_pkt[7] = 1;    /* ANCOUNT=1 */
+    loop_pkt[12] = 0xC0;
+    loop_pkt[13] = 12;  /* pointer to itself! */
+    assert(!mdns_parse_response_packet(loop_pkt, sizeof(loop_pkt), MARKEE_MDNS_SERVICE_TYPE, &svc));
+
+    /* 5. INI config + CLI subcommand integration */
+    assert(cli_is_subcommand("discover"));
+    MarkeeConfig cfg;
+    markee_config_defaults(&cfg);
+    assert(cfg.port == 7433);
+    assert(!cfg.advertise && !cfg.host_set);
+    char err[128] = {0};
+    assert(markee_config_parse_string(
+        "advertise = \"Studio Bar\"\nhost = 0.0.0.0\n", &cfg, err, sizeof(err)));
+    assert(cfg.advertise);
+    assert(cfg.host_set);
+    assert(strcmp(cfg.advertise_name, "Studio Bar") == 0);
+
+    markee_config_defaults(&cfg);
+    assert(markee_config_parse_string(
+        "bonjour = true\nbonjour_name = Living Room\nlabel = laptop\n", &cfg, err, sizeof(err)));
+    assert(cfg.advertise);
+    assert(strcmp(cfg.advertise_name, "Living Room") == 0);
+    assert(strcmp(cfg.label, "laptop") == 0);
+
+    /* 6. Live multicast advertiser + discover smoke (best-effort in restricted sandboxes) */
+    MarkeeMdnsConfig mcfg = {
+        .instance_name = "markee-unittest",
+        .bind_host = "127.0.0.1",
+        .port = 17433,
+        .width = 72,
+        .height = 16,
+        .auth_required = true
+    };
+    MarkeeMdnsAdvertiser *adv = mdns_advertiser_start(&mcfg);
+    if (adv) {
+        assert(strcmp(mdns_advertiser_name(adv), "markee-unittest") == 0);
+        MarkeeMdnsService found[MARKEE_MDNS_MAX_RESULTS];
+        size_t n = mdns_discover(found, MARKEE_MDNS_MAX_RESULTS, 400);
+        for (size_t i = 0; i < n; i++) {
+            if (strcmp(found[i].name, "markee-unittest") == 0) {
+                assert(found[i].port == 17433);
+                assert(found[i].width == 72 && found[i].height == 16);
+                assert(found[i].auth_required == true);
+            }
+        }
+        mdns_advertiser_stop(adv);
+    }
+
+    printf("[PASS] mDNS/Bonjour packet codec, safety, config, and discovery\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     SetTraceLogLevel(LOG_ERROR);
@@ -3210,6 +3311,7 @@ int main(void) {
     test_cli_client();
     test_concurrency_and_security_regressions();
     test_audit2_fixes();
+    test_mdns_discovery();
 
     printf("\nAll markee tests passed!\n");
     return 0;

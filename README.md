@@ -50,15 +50,15 @@ make run
 In another terminal, draw a status banner and play a gentle chime:
 
 ```bash
-curl -X POST http://127.0.0.1:8080/draw -d '[
+curl -X POST http://127.0.0.1:7433/draw -d '[
   { "op": "clear" },
   { "op": "rect", "x": 0, "y": 0, "w": 72, "h": 16, "color": "orange", "radius": 3 },
   { "op": "oval", "x": 4, "y": 4, "w": 8, "h": 8, "fill": "green" },
   { "op": "text", "x": 16, "y": 4, "text": "READY", "color": "warmwhite" }
 ]'
 
-curl -X POST http://127.0.0.1:8080/alert/chime
-curl -o capture.png http://127.0.0.1:8080/frame
+curl -X POST http://127.0.0.1:7433/alert/chime
+curl -o capture.png http://127.0.0.1:7433/frame
 ```
 
 ## Building
@@ -104,7 +104,7 @@ curl -o capture.png http://127.0.0.1:8080/frame
 On startup, `markee` prints its bound address and main endpoints:
 
 ```text
-markee (72x16, zoom=1.00x, pixels=square) API listening on http://127.0.0.1:8080
+markee (72x16, zoom=1.00x, pixels=square) API listening on http://127.0.0.1:7433
 ```
 
 Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing the window.
@@ -119,8 +119,10 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `-s, --shape <style>` | Pixel style: `square`, `circle` (see [Pixel styles](#pixel-styles)) | `square` |
 | `-m, --monochrome <color>` | Start with the BT.709 monochrome tint filter on (`#rrggbb`, `0xrrggbb`, `#rgb`, or a [color name](docs/API.md#color-formats) like `amber`). Alias: `--mono` | Off |
 | `-H, --host <addr>` | Bind address: IPv4, IPv6 (`::1`, `::`), or hostname (`localhost`). Without `--token` the API is unauthenticated, so keep the default loopback address unless you set a token | `127.0.0.1` |
-| `-p, --port <port>` | TCP port (`0..65535`; `0` picks a free ephemeral port). Overrides `MARKEE_PORT` | `8080` (or `$MARKEE_PORT`) |
+| `-p, --port <port>` | TCP port (`0..65535`; `0` picks a free ephemeral port). Overrides `MARKEE_PORT` | `7433` (or `$MARKEE_PORT`) |
 | `--token <secret>` | Require `Authorization: Bearer <secret>` (or `?token=`) on API requests. Overrides `MARKEE_TOKEN` | Off (or `$MARKEE_TOKEN`) |
+| `--label <name>` | Preferred machine/sender label (`--no-label` disables). Used as a header in `markee say`/`notify`, as `LABEL:PROJECT` in the Antigravity/Claude hooks, and as the default mDNS name with `--advertise`. Overrides `MARKEE_LABEL` and `config.ini` | Off (or `$MARKEE_LABEL`) |
+| `--advertise[=NAME]` | Broadcast this display on the LAN via built-in mDNS/Bonjour (`_markee._tcp.local.`). Defaults `--host` to `0.0.0.0` unless `-H`/`host` is explicitly set. Aliases: `--bonjour`, `--mdns`. `--advertise-name <name>` sets a custom name; `--no-advertise` overrides `config.ini` | Off |
 | `--dpi <value>` | Override monitor logical DPI (`> 0`) if EDID physical sizing is wrong | Auto-detected (fallback `110`) |
 | `--always-on-top` | Keep the GUI window floating above other windows. Alias: `--topmost`. `--no-always-on-top` overrides a config file setting | Off |
 | `--borderless` | Floating widget mode: hide OS titlebar, transparent backdrop, drag enclosure to move. Alias: `--frameless`. `--no-borderless` overrides a config file setting | Off |
@@ -191,8 +193,11 @@ Each line is `key = value`. Lines starting with `#` or `;` are comments, `[secti
 | `shape` (`pixel_shape`) | `--shape` | `square`, `circle`, `smd`, `bulb`, `lcd`, `vfd`, `incandescent`, `plasma`, `crt`, `flipdot` |
 | `monochrome` (`mono`) | `--monochrome` | `amber`, `#00ff00`; `off`/`none` disables |
 | `host` | `--host` | `127.0.0.1` |
-| `port` | `--port` | `8080` |
+| `port` | `--port` | `7433` |
 | `token` | `--token` | `s3cret` |
+| `label` | `--label` | `laptop` |
+| `advertise` (`bonjour`, `mdns`) | `--advertise` | `true` or `"Desk Markee"` |
+| `advertise_name` (`bonjour_name`) | `--advertise-name` | `Desk Markee` |
 | `dpi` | `--dpi` | `110` |
 | `always_on_top` (`topmost`) | `--always-on-top` | `true` |
 | `borderless` (`frameless`) | `--borderless` | `true` |
@@ -214,9 +219,10 @@ With `save_position = true` (or `--save-position`), `markee` writes the window's
 
 | Variable | Used by | Purpose |
 |---|---|---|
-| `MARKEE_PORT` | Server and client subcommands | Default TCP port (`8080`) |
+| `MARKEE_PORT` | Server and client subcommands | Default TCP port (`7433`) |
 | `MARKEE_TOKEN` | Server and client subcommands | Bearer token to require (server) or send (client) |
-| `MARKEE_HOST` | Client subcommands | Server address to connect to (`127.0.0.1`) |
+| `MARKEE_LABEL` | Server, client subcommands, hooks | Preferred computer/sender label shown on shared displays |
+| `MARKEE_HOST` | Client subcommands | Server address to connect to (`127.0.0.1`, or `auto` for mDNS/Bonjour LAN discovery) |
 | `MARKEE_URL` | Python examples | Full base URL; overrides `MARKEE_HOST`/`MARKEE_PORT` |
 | `XDG_CONFIG_HOME` | Server | Base directory for `markee/config.ini` (defaults to `~/.config`) |
 
@@ -252,6 +258,9 @@ cat examples/ops.json | ./markee draw              # ...or piped on stdin
 | `draw [file\|-\|json]` | Sends a raw [`/draw`](docs/API.md#post-draw) JSON op list from a file, stdin (`-`, or no argument when piped), or an inline argument starting with `[` or `{`; up to 1 MiB (`POST /draw`) | `--transition fade\|dip\|slide-left\|slide-right\|slide-up\|slide-down\|wipe\|wipe-left\|wipe-up\|wipe-down\|split\|center-out\|blinds\|dissolve`, `--transition-ms 50..5000` (default `250`) |
 | `clear` | Clears the display | — |
 | `info` | Prints the `GET /info` JSON | — |
+| `discover` | Finds mDNS/Bonjour `_markee._tcp.local.` displays on the LAN | `--timeout <ms>` (default `1200`), `--json` |
+
+All client subcommands also accept `--discover[=NAME]` (or `MARKEE_HOST=auto` / `host = auto` in `config.ini`) to resolve a LAN display automatically without hardcoding its IP address.
 
 ### Keyboard shortcuts
 
@@ -276,7 +285,7 @@ Shortcuts are ignored while Ctrl, Cmd or Alt is held, so terminal keys like Ctrl
 
 ## HTTP API
 
-`markee` serves an HTTP/1.1 API on `http://127.0.0.1:8080` by default, with persistent Keep-Alive connections and open CORS. Start with `--token <secret>` to require `Authorization: Bearer <secret>` on every request (see [Security note](docs/API.md#security-note)). Any write to the framebuffer automatically stops the demo animation if it is running.
+`markee` serves an HTTP/1.1 API on `http://127.0.0.1:7433` by default, with persistent Keep-Alive connections and open CORS. Start with `--token <secret>` to require `Authorization: Bearer <secret>` on every request (see [Security note](docs/API.md#security-note)). Any write to the framebuffer automatically stops the demo animation if it is running.
 
 **See [`docs/API.md`](docs/API.md) for the complete reference**—including every parameter, draw op, font, scrolling rule, color format, protocol limit, and client recipe.
 
@@ -305,26 +314,26 @@ Shortcuts are ignored while Ctrl, Cmd or Alt is held, so terminal keys like Ctrl
 
 ```bash
 # Scrolling ticker (place the scrolling text op last)
-curl -X POST http://127.0.0.1:8080/draw -d '[
+curl -X POST http://127.0.0.1:7433/draw -d '[
   { "op": "clear" },
   { "op": "text", "x": 72, "y": 4, "text": "Hello from markee", "color": "amber", "scroll": true, "speed": 30 }
 ]'
 
 # Solid fill & single pixel (use 0x or bare hex in URLs—clients strip "#..." fragments)
-curl -X POST "http://127.0.0.1:8080/fill?color=0xf25c19"
-curl -X POST "http://127.0.0.1:8080/pixel?x=12&y=8&color=0x00ffb4"
+curl -X POST "http://127.0.0.1:7433/fill?color=0xf25c19"
+curl -X POST "http://127.0.0.1:7433/pixel?x=12&y=8&color=0x00ffb4"
 
 # Upload a 72x16 PNG
-curl -X POST --data-binary @frame.png http://127.0.0.1:8080/frame
+curl -X POST --data-binary @frame.png http://127.0.0.1:7433/frame
 
 # Amber monochrome tint on, then off
-curl -X POST http://127.0.0.1:8080/monochrome -d amber
-curl -X DELETE http://127.0.0.1:8080/monochrome
+curl -X POST http://127.0.0.1:7433/monochrome -d amber
+curl -X DELETE http://127.0.0.1:7433/monochrome
 
 # Adjust brightness, play a soft bell at 70% volume, inspect status
-curl -X POST "http://127.0.0.1:8080/brightness?value=60"
-curl -X POST "http://127.0.0.1:8080/alert/bell?volume=70"
-curl http://127.0.0.1:8080/info
+curl -X POST "http://127.0.0.1:7433/brightness?value=60"
+curl -X POST "http://127.0.0.1:7433/alert/bell?volume=70"
+curl http://127.0.0.1:7433/info
 ```
 
 > **Colors:** every color endpoint accepts `0xff5500`, `ff5500`, `#ff5500`, 3-digit shorthand (`0xf50`), and named colors (`amber`, `warmwhite`, `teal`, etc.). In query strings, avoid raw `#` (use `0x`, bare hex, or `%23`). See [Color formats](docs/API.md#color-formats).
@@ -347,8 +356,8 @@ Zero-dependency Python 3 integrations live in `examples/`. **[docs/examples.md](
 - [`examples/weather.py`](examples/weather.py) — Current conditions, temperature, a 12-hour temperature line and rain chances from Open-Meteo, no API key (`python3 examples/weather.py --city London`)
 - [`examples/sky.py`](examples/sky.py) — Sunrise, sunset, day length, a daylight bar and the moon phase, computed locally (`python3 examples/sky.py --lat 51.48 --lon 0.0`)
 - [`examples/next_meeting.py`](examples/next_meeting.py) — Next meeting from any `.ics` calendar, with a live countdown, a two-minute warning and a chime at the start (`python3 examples/next_meeting.py --ics ~/calendar.ics`)
-- [`examples/claude_hook.py`](examples/claude_hook.py) — Claude Code hook: WORKING, NEEDS YOU and DONE (with the turn's time) for each project; see [docs/examples.md](docs/examples.md#claude_hookpy) for the `settings.json` setup
-- [`examples/antigravity_hook.py`](examples/antigravity_hook.py) — Google Antigravity hook: queries `GET /info` for 2-line (`16px`) or 3-line (`24px+`) layouts and streams live tool activity (`Read`, `Edit`, `Ran`), thought/progress summaries from `transcriptPath`, `NEEDS YOU`, and `DONE` (with single-pass `scroll: 1` for long lines); see [docs/examples.md](docs/examples.md#antigravity_hookpy) for the `hooks.json` setup
+- [`examples/claude_hook.py`](examples/claude_hook.py) — Claude Code hook: queries `GET /info` for 2-line (`16px`) or 3-line (`24px+`) layouts and streams live tool activity (`Read`, `Edit`, `Ran`), thinking/narration from `transcript_path`, `NEEDS YOU`, and `DONE` (with single-pass `scroll: 1`, `--label`, and mDNS `--discover`); see [docs/examples.md](docs/examples.md#claude_hookpy) for the `settings.json` setup
+- [`examples/antigravity_hook.py`](examples/antigravity_hook.py) — Google Antigravity hook: queries `GET /info` for 2-line (`16px`) or 3-line (`24px+`) layouts and streams live tool activity (`Read`, `Edit`, `Ran`), thought/progress summaries from `transcriptPath`, `NEEDS YOU`, and `DONE` (with single-pass `scroll: 1`, `--label`, and mDNS `--discover`); see [docs/examples.md](docs/examples.md#antigravity_hookpy) for the `hooks.json` setup
 - [`examples/run.py`](examples/run.py) — Wrap any command with a spinner, an elapsed timer and an OK/FAIL result with sound, passing its exit code through (`python3 examples/run.py -- make test`)
 - [`examples/uptime.py`](examples/uptime.py) — Parallel HTTP and TCP uptime checks with an up/down strip and notifications on changes (`python3 examples/uptime.py https://example.com db.internal:5432`)
 - [`examples/log_watch.py`](examples/log_watch.py) — Follow a log file like `tail -F` and flash matching lines (`python3 examples/log_watch.py app.log --match "deploy failed"`)
@@ -365,7 +374,7 @@ To register the MCP server with an MCP client such as Claude Desktop or Cursor:
     "markee": {
       "command": "python3",
       "args": ["/path/to/markee/examples/mcp_server.py"],
-      "env": { "MARKEE_URL": "http://127.0.0.1:8080" }
+      "env": { "MARKEE_URL": "http://127.0.0.1:7433" }
     }
   }
 }
@@ -378,14 +387,14 @@ import urllib.request
 
 with open("frame.png", "rb") as f:
     req = urllib.request.Request(
-        "http://127.0.0.1:8080/frame",
+        "http://127.0.0.1:7433/frame",
         data=f.read(),
         headers={"Content-Type": "image/png"},
         method="POST",
     )
     urllib.request.urlopen(req)
 
-png_bytes = urllib.request.urlopen("http://127.0.0.1:8080/frame").read()
+png_bytes = urllib.request.urlopen("http://127.0.0.1:7433/frame").read()
 with open("screen.png", "wb") as f:
     f.write(png_bytes)
 ```
@@ -449,6 +458,7 @@ markee/
 │   ├── gif.h            # Strict GIF87a/89a decoder & animated GIF89a encoder
 │   ├── ini.h            # ~/.config/markee/config.ini parser and window position persistence
 │   ├── json.h           # Minimal recursive-descent JSON parser
+│   ├── mdns.h           # Zero-dependency mDNS/Bonjour (_markee._tcp.local.) broadcast & discovery
 │   ├── renderer.h       # Monitor DPI sizing, case themes, borderless drag, LED renderer
 │   ├── server.h         # Embedded POSIX TCP/HTTP server (Keep-Alive, SSE, Bearer auth)
 │   └── webui.h          # Built-in single-page Web Playground (GET /ui)

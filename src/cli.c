@@ -17,14 +17,30 @@
 #include "config.h"
 #include "ini.h"
 #include "json.h"
+#include "mdns.h"
 
 bool cli_is_subcommand(const char *arg) {
     if (!arg || !*arg) return false;
     static const char *const CMDS[] = {
-        "say", "notify", "gif", "timer", "clock", "alert", "clear", "info", "draw"
+        "say", "notify", "gif", "timer", "clock", "alert", "clear", "info", "draw", "discover"
     };
     for (size_t i = 0; i < sizeof(CMDS) / sizeof(CMDS[0]); i++) {
         if (strcmp(arg, CMDS[i]) == 0) return true;
+    }
+    return false;
+}
+
+static bool contains_ci(const char *haystack, const char *needle) {
+    if (!needle || !*needle) return true;
+    if (!haystack) return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nlen) return true;
     }
     return false;
 }
@@ -275,6 +291,7 @@ int cli_run(int argc, char **argv) {
     snprintf(cfg_port, sizeof(cfg_port), "%u", (unsigned)cfg.port);
     const char *port = cfg_port;
     const char *token = cfg.token[0] ? cfg.token : NULL;
+    const char *label = cfg.label[0] ? cfg.label : NULL;
 
     const char *env = getenv("MARKEE_HOST");
     if (env && *env) host = env;
@@ -282,6 +299,8 @@ int cli_run(int argc, char **argv) {
     if (env && *env) port = env;
     env = getenv("MARKEE_TOKEN");
     if (env && *env) token = env;
+    env = getenv("MARKEE_LABEL");
+    if (env && *env) label = env;
 
     const char *positional = NULL;
     const char *color = "warmwhite";
@@ -301,6 +320,10 @@ int cli_run(int argc, char **argv) {
     int volume = 100;
     bool scroll = false;
     bool has_bar = true;
+    bool use_discover = false;
+    const char *discover_filter = NULL;
+    int discover_timeout_ms = 1200;
+    bool json_output = false;
 
     for (int i = 2; i < argc; i++) {
         if ((strcmp(argv[i], "-H") == 0 || strcmp(argv[i], "--host") == 0) && i + 1 < argc) {
@@ -309,6 +332,27 @@ int cli_run(int argc, char **argv) {
             port = argv[++i];
         } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
             token = argv[++i];
+        } else if (strcmp(argv[i], "--label") == 0 && i + 1 < argc) {
+            label = argv[++i];
+            if (!*label) label = NULL;
+        } else if (strcmp(argv[i], "--no-label") == 0) {
+            label = NULL;
+        } else if (strcmp(argv[i], "--discover") == 0) {
+            use_discover = true;
+        } else if (strncmp(argv[i], "--discover=", 11) == 0) {
+            use_discover = true;
+            discover_filter = argv[i] + 11;
+        } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
+            const char *v = argv[++i];
+            char *end = NULL;
+            long ms = strtol(v, &end, 10);
+            if (end == v || *end != '\0' || ms < 50 || ms > 10000) {
+                fprintf(stderr, "markee %s: --timeout must be an integer 50..10000 ms (got '%s')\n", cmd, v);
+                return 1;
+            }
+            discover_timeout_ms = (int)ms;
+        } else if (strcmp(argv[i], "--json") == 0) {
+            json_output = true;
         } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             i++; /* handled above */
         } else if (strcmp(argv[i], "--no-config") == 0) {
@@ -399,6 +443,77 @@ int cli_run(int argc, char **argv) {
         return 1;
     }
 
+    if (strcmp(cmd, "discover") == 0) {
+        MarkeeMdnsService svcs[MARKEE_MDNS_MAX_RESULTS];
+        size_t n = mdns_discover(svcs, MARKEE_MDNS_MAX_RESULTS, discover_timeout_ms);
+        if (json_output) {
+            putchar('[');
+            for (size_t i = 0; i < n; i++) {
+                char en[160], eh[260], eip[128];
+                json_escape(svcs[i].name, en, sizeof(en));
+                json_escape(svcs[i].host, eh, sizeof(eh));
+                json_escape(svcs[i].ip, eip, sizeof(eip));
+                printf("%s{\"name\":\"%s\",\"host\":\"%s\",\"ip\":\"%s\",\"port\":%u,"
+                       "\"width\":%d,\"height\":%d,\"auth\":%s}",
+                       i > 0 ? "," : "",
+                       en, eh, eip, (unsigned)svcs[i].port,
+                       svcs[i].width, svcs[i].height,
+                       svcs[i].auth_required ? "true" : "false");
+            }
+            printf("]\n");
+            return n > 0 ? 0 : 1;
+        }
+        if (n == 0) {
+            fprintf(stderr, "No markee displays found on the local network.\n");
+            return 1;
+        }
+        for (size_t i = 0; i < n; i++) {
+            const char *addr = svcs[i].ip[0] ? svcs[i].ip : svcs[i].host;
+            if (svcs[i].width > 0 && svcs[i].height > 0) {
+                printf("%-24s  %s:%u  %dx%d  auth=%s\n",
+                       svcs[i].name[0] ? svcs[i].name : "markee",
+                       addr, (unsigned)svcs[i].port,
+                       svcs[i].width, svcs[i].height,
+                       svcs[i].auth_required ? "yes" : "no");
+            } else {
+                printf("%-24s  %s:%u  auth=%s\n",
+                       svcs[i].name[0] ? svcs[i].name : "markee",
+                       addr, (unsigned)svcs[i].port,
+                       svcs[i].auth_required ? "yes" : "no");
+            }
+        }
+        return 0;
+    }
+
+    char discovered_host[128] = {0};
+    char discovered_port[8] = {0};
+    if (use_discover || strcasecmp(host, "auto") == 0 || strcasecmp(host, "discover") == 0) {
+        MarkeeMdnsService svcs[MARKEE_MDNS_MAX_RESULTS];
+        size_t n = mdns_discover(svcs, MARKEE_MDNS_MAX_RESULTS, discover_timeout_ms);
+        const MarkeeMdnsService *picked = NULL;
+        for (size_t i = 0; i < n; i++) {
+            if (!discover_filter || !*discover_filter ||
+                contains_ci(svcs[i].name, discover_filter) ||
+                contains_ci(svcs[i].host, discover_filter)) {
+                picked = &svcs[i];
+                break;
+            }
+        }
+        if (!picked) {
+            if (discover_filter && *discover_filter) {
+                fprintf(stderr, "markee: no mDNS display matching '%s' found on LAN\n", discover_filter);
+            } else {
+                fprintf(stderr, "markee: no mDNS markee display found on LAN\n");
+            }
+            return 1;
+        }
+        snprintf(discovered_host, sizeof(discovered_host), "%s",
+                 picked->ip[0] ? picked->ip : picked->host);
+        snprintf(discovered_port, sizeof(discovered_port), "%u", (unsigned)picked->port);
+        host = discovered_host;
+        port = discovered_port;
+    }
+
     if (strcmp(cmd, "info") == 0) {
         return http_call(host, port, token, "GET", "/info", NULL, NULL, 0);
     }
@@ -455,13 +570,18 @@ int cli_run(int argc, char **argv) {
             fprintf(stderr, "Usage: markee %s <text> [--color C] [--bg C] [--ttl S] [--sound S]\n", cmd);
             return 1;
         }
-        char et[512], ec[64], eb[64], ef[32], json[1200];
+        char et[512], ec[64], eb[64], ef[32], json[1400];
         json_escape(positional, et, sizeof(et));
         json_escape(color, ec, sizeof(ec));
         json_escape(bg, eb, sizeof(eb));
         json_escape(font, ef, sizeof(ef));
         if (strcmp(cmd, "notify") == 0) {
             char ebdr[64] = {0}, esnd[64] = {0};
+            if (label && *label) {
+                char combined[512];
+                snprintf(combined, sizeof(combined), "%.63s: %.400s", label, positional);
+                json_escape(combined, et, sizeof(et));
+            }
             if (border) json_escape(border, ebdr, sizeof(ebdr));
             if (sound) json_escape(sound, esnd, sizeof(esnd));
             snprintf(json, sizeof(json),
@@ -475,11 +595,23 @@ int cli_run(int argc, char **argv) {
         }
         char espeed[32] = "";
         if (speed_set) snprintf(espeed, sizeof(espeed), ",\"speed\":%.2f", speed);
-        snprintf(json, sizeof(json),
-                 "[{\"op\":\"clear\",\"color\":\"%s\"},"
-                 "{\"op\":\"text\",\"y\":4,\"text\":\"%s\",\"color\":\"%s\",\"font\":\"%s\","
-                 "\"align\":\"center\",\"scroll\":%s%s}]",
-                 eb, et, ec, ef, scroll ? "true" : "false", espeed);
+        if (label && *label) {
+            char elbl[160];
+            json_escape(label, elbl, sizeof(elbl));
+            snprintf(json, sizeof(json),
+                     "[{\"op\":\"clear\",\"color\":\"%s\"},"
+                     "{\"op\":\"text\",\"y\":1,\"text\":\"%s\",\"color\":\"#8899aa\",\"font\":\"3x5\","
+                     "\"align\":\"center\"},"
+                     "{\"op\":\"text\",\"y\":8,\"text\":\"%s\",\"color\":\"%s\",\"font\":\"%s\","
+                     "\"align\":\"center\",\"scroll\":%s%s}]",
+                     eb, elbl, et, ec, ef, scroll ? "true" : "false", espeed);
+        } else {
+            snprintf(json, sizeof(json),
+                     "[{\"op\":\"clear\",\"color\":\"%s\"},"
+                     "{\"op\":\"text\",\"y\":4,\"text\":\"%s\",\"color\":\"%s\",\"font\":\"%s\","
+                     "\"align\":\"center\",\"scroll\":%s%s}]",
+                     eb, et, ec, ef, scroll ? "true" : "false", espeed);
+        }
         char path[128];
         build_draw_path(path, sizeof(path), transition, transition_ms);
         int r = http_call(host, port, token, "POST", path, "application/json", json, strlen(json));

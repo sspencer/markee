@@ -2,7 +2,7 @@
 
 Every script in [`examples/`](../examples) is plain Python 3 with no dependencies outside the standard library. Start markee first (`./markee`), then run any of them from the repository root.
 
-All scripts except `demo.py` find markee through `--url` (or the `MARKEE_URL` environment variable, or `MARKEE_HOST` + `MARKEE_PORT`; the default is `http://127.0.0.1:8080`) and take `--token` (or `MARKEE_TOKEN`) when markee runs with `--token`. They read the display size from `GET /info`, so they adapt to any `--resolution`; the layouts are designed for 72×16. Run any script with `--help` for every option.
+All scripts except `demo.py` find markee through `--url` (or the `MARKEE_URL` environment variable, or `MARKEE_HOST` + `MARKEE_PORT`; the default is `http://127.0.0.1:7433`) and take `--token` (or `MARKEE_TOKEN`) when markee runs with `--token`. They read the display size from `GET /info`, so they adapt to any `--resolution`; the layouts are designed for 72×16. Run any script with `--help` for every option.
 
 The screenshots are 72×16 frames read back from markee with `GET /frame?format=raw`.
 
@@ -20,16 +20,28 @@ The screenshots are 72×16 frames read back from markee with `GET /frame?format=
 
 ![claude_hook.py: check mark, MYAPP, DONE 3S](examples/claude_hook.png)
 
-A [Claude Code hook](https://docs.claude.com/en/docs/claude-code/hooks) that shows what Claude is doing: **WORKING** (amber) after you send a prompt, **NEEDS YOU** (orange, with a chime) when Claude waits for permission or input, and **DONE** with the turn's duration (green, with a ding) when it finishes. The top line names the project folder. The hook never blocks Claude Code: it waits at most 2 seconds for markee and always exits 0.
+A [Claude Code hook](https://docs.claude.com/en/docs/claude-code/hooks) that streams live agent activity to your display. Like `antigravity_hook.py`, it queries `GET /info` on each update to adapt to the panel size (2 lines at height `16`, 3 lines at height `24+`), showing:
+
+- **READY** (blue) on `SessionStart`
+- **Thinking...** and prompt context on `UserPromptSubmit`
+- Live tool activity on `PostToolUse`: **Read N: files**, **Edit N: files**, **Ran: command**, `TodoWrite` tasks, subagents, plus latest thinking / narration tailed incrementally from `transcript_path`
+- Tool failure details on `PostToolUseFailure`
+- **NEEDS YOU** (orange, with a chime, plus the message on 3-line panels) on `Notification` or `AskUserQuestion`
+- **DONE** with turn duration and action counts (green, with a ding) on `Stop`
+
+The top row shows `PROJECT` (or `LABEL:PROJECT` when `--label` / `MARKEE_LABEL` / `config.ini` `label` is set) plus compact `R`/`E`/`C` counters when they fit. Long lines scroll **once** (`scroll: 1`) and rest left-aligned with the right side clipped—no line ever scrolls continuously. The hook reads `~/.config/markee/config.ini` defaults, supports `--discover` / `MARKEE_HOST=auto` for mDNS/Bonjour LAN discovery, waits at most 2 seconds, and always exits 0.
 
 Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`), with the real path to the script:
 
 ```json
 {
   "hooks": {
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
-    "Notification":     [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
-    "Stop":             [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}]
+    "SessionStart":       [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
+    "UserPromptSubmit":   [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
+    "PostToolUse":        [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
+    "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
+    "Notification":       [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
+    "Stop":               [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}]
   }
 }
 ```
@@ -37,10 +49,10 @@ Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`), 
 Try it without Claude Code:
 
 ```bash
-echo '{"hook_event_name":"Notification","cwd":"/src/myapp","session_id":"t"}' | python3 examples/claude_hook.py
+echo '{"hook_event_name":"PostToolUse","cwd":"/src/myapp","session_id":"t","tool_name":"Edit","tool_input":{"file_path":"/src/myapp/main.c"}}' | python3 examples/claude_hook.py --label laptop
 ```
 
-Add `--mute` to the command for silent updates.
+Add `--mute` for silent updates, `--label <name>` to identify the machine, `--discover` (or `MARKEE_HOST=auto`) for LAN discovery, `--speed <px/s>`, or `--max-chars <n>`.
 
 ### antigravity_hook.py
 
@@ -99,7 +111,7 @@ Try it without Antigravity:
 echo '{"hookEventName":"PostToolUse","cwd":"/src/myapp","conversationId":"t","toolCall":{"name":"edit_file","args":{"Path":"/src/myapp/main.c"}}}' | python3 examples/antigravity_hook.py
 ```
 
-Add `--mute` for silent updates, `--speed <px/s>` to tune the single-pass scroll speed, or `--max-chars <n>` to cap long lines.
+Add `--mute` for silent updates, `--label <name>` (or `MARKEE_LABEL` / `config.ini` `label`) to prefix the header with the computer name (`LABEL:PROJECT`), `--discover` (or `MARKEE_HOST=auto`) to auto-discover a LAN display broadcast with `markee --advertise`, `--speed <px/s>` to tune the single-pass scroll speed, or `--max-chars <n>` to cap long lines.
 
 ### skills/markee-status
 
@@ -332,7 +344,7 @@ python3 examples/jump.py
 python3 examples/jump.py --mute
 ```
 
-From a script or a headless markee, press the button with `curl -X POST http://127.0.0.1:8080/events -d '{"type":"button","detail":"action"}'`.
+From a script or a headless markee, press the button with `curl -X POST http://127.0.0.1:7433/events -d '{"type":"button","detail":"action"}'`.
 
 ### ops.json
 
@@ -342,5 +354,5 @@ A sample `/draw` op list (shapes in different colors) to copy from when writing 
 
 ```bash
 ./markee draw examples/ops.json
-curl --data @examples/ops.json http://127.0.0.1:8080/draw
+curl --data @examples/ops.json http://127.0.0.1:7433/draw
 ```

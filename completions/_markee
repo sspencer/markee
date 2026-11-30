@@ -12,6 +12,7 @@ _markee() {
         'draw:Send a raw /draw JSON op list (file, stdin, or inline)'
         'clear:Clear the LED matrix to black'
         'info:Show server status and capabilities JSON'
+        'discover:Find mDNS/Bonjour markee displays on the local network'
     )
     positions=(nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right)
     colors=(white warmwhite red green blue cyan magenta yellow amber orange purple pink black)
@@ -142,8 +143,16 @@ _markee() {
                     '(-H --host)'{-H,--host}'[Server host]:host:_hosts' \
                     '(-p --port)'{-p,--port}'[Server TCP port]:port:' \
                     '--token[Bearer auth token]:token:' \
+                    '--discover[Auto-discover LAN display via mDNS/Bonjour]' \
+                    '--timeout[mDNS discovery timeout in ms]:milliseconds:' \
                     '--config[Read host/port/token from INI file]:config file:_files' \
                     '--no-config[Ignore config.ini]'
+                return
+                ;;
+            discover)
+                _arguments \
+                    '--timeout[Discovery timeout in ms (50..10000)]:milliseconds:(500 1000 1200 2000)' \
+                    '--json[Output discovered displays as JSON]'
                 return
                 ;;
         esac
@@ -159,6 +168,11 @@ _markee() {
         '(-H --host)'{-H,--host}'[Bind address]:host:_hosts' \
         '(-p --port)'{-p,--port}'[TCP listen port]:port:' \
         '--token[Require Bearer auth token]:token:' \
+        '--label[Preferred machine/sender label]:label:' \
+        '--no-label[Ignore label from env or config.ini]' \
+        '(--advertise --bonjour --mdns)'{--advertise,--bonjour,--mdns}'[Broadcast on LAN via mDNS/Bonjour]' \
+        '(--advertise-name --bonjour-name)'{--advertise-name,--bonjour-name}'[Custom mDNS/Bonjour display name]:name:' \
+        '(--no-advertise --no-bonjour)'{--no-advertise,--no-bonjour}'[Disable mDNS/Bonjour broadcast]' \
         '--dpi[Override monitor logical DPI]:dpi:' \
         '(--always-on-top --topmost)'{--always-on-top,--topmost}'[Keep window above other windows]' \
         '--no-always-on-top[Disable always-on-top]' \

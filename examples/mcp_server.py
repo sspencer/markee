@@ -7,9 +7,9 @@ can show live task progress, build results, notifications, countdowns, and
 gentle completion chimes or melodies.
 
 Configuration via environment variables or CLI flags:
-  MARKEE_URL    Full base URL (default: http://127.0.0.1:8080)
+  MARKEE_URL    Full base URL (default: http://127.0.0.1:7433)
   MARKEE_HOST   Host when MARKEE_URL is unset (default: 127.0.0.1)
-  MARKEE_PORT   Port when MARKEE_URL is unset (default: 8080)
+  MARKEE_PORT   Port when MARKEE_URL is unset (default: 7433)
   MARKEE_TOKEN  Optional Bearer token matching `markee --token`
 
 Example MCP client config (Claude Desktop / Cursor / Antigravity):
@@ -18,7 +18,7 @@ Example MCP client config (Claude Desktop / Cursor / Antigravity):
       "markee": {
         "command": "python3",
         "args": ["/path/to/markee/examples/mcp_server.py"],
-        "env": { "MARKEE_URL": "http://127.0.0.1:8080" }
+        "env": { "MARKEE_URL": "http://127.0.0.1:7433" }
       }
     }
   }
@@ -508,13 +508,13 @@ def default_url() -> str:
     if os.environ.get("MARKEE_URL"):
         return os.environ["MARKEE_URL"]
     host = os.environ.get("MARKEE_HOST", "127.0.0.1")
-    port = os.environ.get("MARKEE_PORT", "8080")
+    port = os.environ.get("MARKEE_PORT", "7433")
     return f"http://{host}:{port}"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="MCP stdio server for markee")
-    parser.add_argument("--url", default=default_url(), help="markee base URL (default: $MARKEE_URL or http://127.0.0.1:8080)")
+    parser.add_argument("--url", default=default_url(), help="markee base URL (default: $MARKEE_URL or http://127.0.0.1:7433)")
     parser.add_argument("--token", default=os.environ.get("MARKEE_TOKEN"), help="Optional Bearer token (default: $MARKEE_TOKEN)")
     args = parser.parse_args()
 

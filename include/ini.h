@@ -16,8 +16,12 @@ typedef struct {
     bool mono_enabled;
     MarkeeColor mono_color;
     char host[64];
+    bool host_set;
     uint16_t port;
     char token[256];
+    char label[64];
+    bool advertise;
+    char advertise_name[64];
     float override_dpi;
     bool always_on_top;
     bool borderless;

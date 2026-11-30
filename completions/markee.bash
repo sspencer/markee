@@ -12,8 +12,8 @@ _markee() {
         cword=$COMP_CWORD
     fi
 
-    local subcommands="say notify gif timer clock alert draw clear info"
-    local server_opts="-r --resolution -z --zoom --square --circle -s --shape -m --monochrome --mono -H --host -p --port --token --dpi --always-on-top --topmost --no-always-on-top --borderless --frameless --no-borderless --position --pos --corner --case --idle-dim --idle-brightness --demo --blank --mute --no-audio --headless --config --no-config --save-position -h --help"
+    local subcommands="say notify gif timer clock alert draw clear info discover"
+    local server_opts="-r --resolution -z --zoom --square --circle -s --shape -m --monochrome --mono -H --host -p --port --token --label --no-label --advertise --advertise-name --bonjour --mdns --no-advertise --dpi --always-on-top --topmost --no-always-on-top --borderless --frameless --no-borderless --position --pos --corner --case --idle-dim --idle-brightness --demo --blank --mute --no-audio --headless --config --no-config --save-position -h --help"
 
     local positions="nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right"
     local colors="white warmwhite red green blue cyan magenta yellow amber orange purple pink black"
@@ -29,7 +29,7 @@ _markee() {
     local subcmd=""
     if (( cword >= 2 )); then
         case "${words[1]}" in
-            say|notify|gif|timer|clock|alert|draw|clear|info)
+            say|notify|gif|timer|clock|alert|draw|clear|info|discover)
                 subcmd="${words[1]}"
                 ;;
         esac
@@ -81,14 +81,14 @@ _markee() {
             COMPREPLY=( $(compgen -W "72x16 128x32 64x32 64x64 32x8" -- "$cur") )
             return
             ;;
-        -H|--host|-p|--port|--token|--dpi|-z|--zoom|--idle-dim|--idle-brightness|--ttl|--speed|--loop|--volume|--transition-ms)
+        -H|--host|-p|--port|--token|--label|--advertise-name|--bonjour-name|--dpi|-z|--zoom|--idle-dim|--idle-brightness|--ttl|--speed|--loop|--volume|--transition-ms|--timeout)
             return
             ;;
     esac
 
     # Subcommand-specific completions
     if [[ -n "$subcmd" ]]; then
-        local common_client="-H --host -p --port --token --config --no-config"
+        local common_client="-H --host -p --port --token --label --no-label --discover --timeout --config --no-config"
         case "$subcmd" in
             say)
                 COMPREPLY=( $(compgen -W "$common_client -c --color --bg --font --scroll --speed --transition --transition-ms --sound --ding --chime --bell --volume" -- "$cur") )
@@ -129,6 +129,9 @@ _markee() {
                 ;;
             clear|info)
                 COMPREPLY=( $(compgen -W "$common_client" -- "$cur") )
+                ;;
+            discover)
+                COMPREPLY=( $(compgen -W "--timeout --json" -- "$cur") )
                 ;;
         esac
         return

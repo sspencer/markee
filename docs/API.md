@@ -2,7 +2,7 @@
 
 `markee` embeds a lightweight HTTP/1.1 server alongside the simulated LED matrix. Anything that can speak HTTP or open a TCP socket—`curl`, Python's standard library, browser `fetch()`, Node.js, Go, or `nc`—can drive the display, read pixels back, and trigger alert sounds.
 
-- **Default base URL:** `http://127.0.0.1:8080` (configurable via `--host`, `--port`, `MARKEE_PORT`, or the config file; see [CLI options](../README.md#cli-options))
+- **Default base URL:** `http://127.0.0.1:7433` (configurable via `--host`, `--port`, `MARKEE_PORT`, or the config file; see [CLI options](../README.md#cli-options))
 - **Default resolution:** **72×16** (24-bit RGB, **3,456** raw bytes). When launched with `--resolution WxH`, PNGs must be `W×H` and raw frames must be `W × H × 3` bytes. Query [`GET /info`](#get-info) at runtime to discover the active size.
 - **Optional auth, open CORS:** No authentication by default; start with `--token <secret>` to require a Bearer token (see [Security note](#security-note)). Endpoints return JSON, except binary readback (`GET /frame`, `DELETE /record`) and the `/ui` HTML page, and they allow cross-origin browser requests.
 
@@ -63,20 +63,20 @@
 
 ```bash
 # 1. Check device resolution and status
-curl http://127.0.0.1:8080/info
+curl http://127.0.0.1:7433/info
 
 # 2. Draw a banner with text and a status indicator in one atomic request
-curl -X POST http://127.0.0.1:8080/draw -d '[
+curl -X POST http://127.0.0.1:7433/draw -d '[
   { "op": "clear" },
   { "op": "oval", "x": 3, "y": 4, "w": 8, "h": 8, "fill": "green" },
   { "op": "text", "x": 15, "y": 4, "text": "ONLINE", "color": "warmwhite" }
 ]'
 
 # 3. Play a gentle chime to catch the user'\''s attention
-curl -X POST http://127.0.0.1:8080/alert/chime
+curl -X POST http://127.0.0.1:7433/alert/chime
 
 # 4. Capture what is currently displayed as a 72x16 PNG
-curl -o capture.png http://127.0.0.1:8080/frame
+curl -o capture.png http://127.0.0.1:7433/frame
 ```
 
 ---
@@ -190,7 +190,7 @@ Every color-accepting endpoint (`/draw`, `/fill`, `/pixel`, `/monochrome`) and t
 Returns device capabilities and live state. Clients that support custom resolutions should query this on startup to discover `width`, `height`, and `raw_frame_bytes`.
 
 ```bash
-curl http://127.0.0.1:8080/info
+curl http://127.0.0.1:7433/info
 ```
 
 ```json
@@ -234,9 +234,9 @@ curl http://127.0.0.1:8080/info
 
 **Methods:** `GET` · **Paths:** `/ui`, `/ui/`
 
-Serves a self-contained HTML page for trying the API in a browser: open `http://127.0.0.1:8080/ui`. It shows a live preview of the LED matrix (polled from `GET /frame?format=raw` and `GET /info`), a `/draw` JSON editor with clock, timer, and gradient presets, a GIF/PNG upload area (`/animate` and `/frame`) with pause, resume, and stop controls, brightness and monochrome controls, alert sound buttons, a `/notify` sender, and clear and demo buttons.
+Serves a self-contained HTML page for trying the API in a browser: open `http://127.0.0.1:7433/ui`. It shows a live preview of the LED matrix (polled from `GET /frame?format=raw` and `GET /info`), a `/draw` JSON editor with clock, timer, and gradient presets, a GIF/PNG upload area (`/animate` and `/frame`) with pause, resume, and stop controls, brightness and monochrome controls, alert sound buttons, a `/notify` sender, and clear and demo buttons.
 
-When the server runs with `--token`, open `http://127.0.0.1:8080/ui?token=<secret>`; the page sends that token as an `Authorization: Bearer` header on every request it makes.
+When the server runs with `--token`, open `http://127.0.0.1:7433/ui?token=<secret>`; the page sends that token as an `Authorization: Bearer` header on every request it makes.
 
 ---
 
@@ -256,7 +256,7 @@ Executes a **JSON array** of one or more drawing operations in order, composited
 - **Array required:** a single operation must still be wrapped in an array (`[{...}]`). `Content-Type` is ignored.
 
 ```bash
-curl -X POST http://127.0.0.1:8080/draw -H "Content-Type: application/json" -d '[
+curl -X POST http://127.0.0.1:7433/draw -H "Content-Type: application/json" -d '[
   { "op": "clear" },
   { "op": "rect",    "x": 0,  "y": 0, "w": 72, "h": 16, "color": "orange", "radius": 3 },
   { "op": "oval",    "x": 4,  "y": 4, "w": 8,  "h": 8,  "fill": "red" },
@@ -294,12 +294,12 @@ Accepts either:
 - A `/draw` JSON array (`POST /notify?ttl=5 -d '[...]'`).
 
 ```bash
-curl -X POST http://127.0.0.1:8080/notify \
+curl -X POST http://127.0.0.1:7433/notify \
   -d '{"text":"BUILD OK!","color":"warmwhite","bg":"#001808","border":"green","ttl":5,"sound":"chime"}'
 
 # Check remaining time or dismiss early
-curl http://127.0.0.1:8080/notify
-curl -X DELETE http://127.0.0.1:8080/notify
+curl http://127.0.0.1:7433/notify
+curl -X DELETE http://127.0.0.1:7433/notify
 ```
 
 ### Draw operations
@@ -529,7 +529,7 @@ Setting `"scroll": true` on a `text` op scrolls the string smoothly from right t
 - **Length cap:** scrolling text over 511 bytes is rejected with `400`.
 
 ```bash
-curl -X POST http://127.0.0.1:8080/draw -d '[
+curl -X POST http://127.0.0.1:7433/draw -d '[
   { "op": "clear", "color": "#100800" },
   { "op": "line", "x1": 0, "y1": 15, "x2": 71, "y2": 15, "color": "orange" },
   { "op": "text", "x": 72, "y": 4, "text": "Now playing: something good", "color": "amber", "scroll": true, "speed": 30 }
@@ -552,8 +552,8 @@ Reads back the currently displayed pixels (including active demo or scrolling te
 | **Raw RGB24** | `GET /frame.rgb`, `?format=raw`, `?format=rgb`, or header `Accept: application/octet-stream` | `application/octet-stream` (`W × H × 3` bytes) |
 
 ```bash
-curl -o capture.png http://127.0.0.1:8080/frame
-curl -o capture.rgb "http://127.0.0.1:8080/frame?format=raw"   # 3456 bytes at 72x16
+curl -o capture.png http://127.0.0.1:7433/frame
+curl -o capture.rgb "http://127.0.0.1:7433/frame?format=raw"   # 3456 bytes at 72x16
 ```
 
 ### POST /frame
@@ -575,10 +575,10 @@ Replaces the entire framebuffer from a PNG image or raw 24-bit RGB bytes.
 
 ```bash
 # Upload a 72x16 PNG
-curl -X POST --data-binary @frame.png http://127.0.0.1:8080/frame
+curl -X POST --data-binary @frame.png http://127.0.0.1:7433/frame
 
 # Upload raw RGB24 (3456 bytes at 72x16)
-curl -X PUT --data-binary @frame.rgb http://127.0.0.1:8080/frame.rgb
+curl -X PUT --data-binary @frame.rgb http://127.0.0.1:7433/frame.rgb
 ```
 
 > Use `--data-binary` with `curl`. Using `-d` strips newlines and corrupts binary files.
@@ -597,7 +597,7 @@ curl -X PUT --data-binary @frame.rgb http://127.0.0.1:8080/frame.rgb
 Clears every LED to black (`#000000`). To clear to another color, use [`POST /fill`](#post-fill) or a `clear` [draw op](#clear).
 
 ```bash
-curl -X POST http://127.0.0.1:8080/clear
+curl -X POST http://127.0.0.1:7433/clear
 ```
 
 ```json
@@ -618,9 +618,9 @@ Fills every pixel with a single color. The color is read from the **first** sour
 | 4 | JSON body `"r"`, `"g"`, `"b"` | `{"r":255,"g":85,"b":0}` |
 
 ```bash
-curl -X POST "http://127.0.0.1:8080/fill?color=0xf25c19"
-curl -X POST "http://127.0.0.1:8080/fill?color=amber"
-curl -X POST http://127.0.0.1:8080/fill -d '{"r":0,"g":32,"b":64}'
+curl -X POST "http://127.0.0.1:7433/fill?color=0xf25c19"
+curl -X POST "http://127.0.0.1:7433/fill?color=amber"
+curl -X POST http://127.0.0.1:7433/fill -d '{"r":0,"g":32,"b":64}'
 ```
 
 ```json
@@ -657,13 +657,13 @@ Decodes a GIF87a or GIF89a image (animated or static) and plays it on the LED ma
 
 ```bash
 # Play an animated GIF (use --data-binary so curl does not alter binary bytes)
-curl -X POST --data-binary @nyan.gif http://127.0.0.1:8080/animate
+curl -X POST --data-binary @nyan.gif http://127.0.0.1:7433/animate
 
 # Composite a dark-foreground transparent GIF over a light background
-curl -X POST --data-binary @examples/cat_chase-72x16.gif "http://127.0.0.1:8080/animate?fill=white"
+curl -X POST --data-binary @examples/cat_chase-72x16.gif "http://127.0.0.1:7433/animate?fill=white"
 
 # Play once over a custom hex background and hold on the last frame
-curl -X POST --data-binary @intro.gif "http://127.0.0.1:8080/animate?fill=0x303040&loop=1"
+curl -X POST --data-binary @intro.gif "http://127.0.0.1:7433/animate?fill=0x303040&loop=1"
 ```
 
 ```json
@@ -715,7 +715,7 @@ Stops the active GIF animation while keeping the currently displayed frame on sc
 Reads one pixel's displayed RGB color (with the monochrome filter applied if enabled). Requires integer query parameters `x` and `y` within `0..W-1` and `0..H-1`.
 
 ```bash
-curl "http://127.0.0.1:8080/pixel?x=10&y=5"
+curl "http://127.0.0.1:7433/pixel?x=10&y=5"
 ```
 
 ```json
@@ -734,9 +734,9 @@ Sets a single pixel.
 - **Color:** resolved using the exact same priority order as [`POST /fill`](#post-fill). Coordinates and color may be mixed across query and JSON body.
 
 ```bash
-curl -X POST "http://127.0.0.1:8080/pixel?x=10&y=5&color=0x00ffcc"
-curl -X POST "http://127.0.0.1:8080/pixel?x=10&y=5&r=0&g=255&b=204"
-curl -X POST http://127.0.0.1:8080/pixel -d '{"x":10,"y":5,"color":"#00ffcc"}'
+curl -X POST "http://127.0.0.1:7433/pixel?x=10&y=5&color=0x00ffcc"
+curl -X POST "http://127.0.0.1:7433/pixel?x=10&y=5&r=0&g=255&b=204"
+curl -X POST http://127.0.0.1:7433/pixel -d '{"x":10,"y":5,"color":"#00ffcc"}'
 ```
 
 ```json
@@ -756,7 +756,7 @@ Out-of-range coordinates return `400`. Because each call counts as a full frameb
 Returns the current simulated LED brightness (`0–100`).
 
 ```bash
-curl http://127.0.0.1:8080/brightness
+curl http://127.0.0.1:7433/brightness
 ```
 
 ```json
@@ -779,8 +779,8 @@ Sets simulated LED brightness to an integer `0–100`. Affects only GUI renderin
 Non-integers, trailing characters (`75abc`), decimals (`7.5`), and values outside `0..100` return `400`.
 
 ```bash
-curl -X POST "http://127.0.0.1:8080/brightness?value=60"
-curl -X PUT  http://127.0.0.1:8080/brightness -d 60
+curl -X POST "http://127.0.0.1:7433/brightness?value=60"
+curl -X PUT  http://127.0.0.1:7433/brightness -d 60
 ```
 
 ```json
@@ -798,9 +798,9 @@ Automatically dims GUI brightness to a target level (`0–100`, default `20`) af
 - **`DELETE`** disables idle dimming and returns `{"ok":true,"enabled":false,"timeout_sec":0}`.
 
 ```bash
-curl -X POST http://127.0.0.1:8080/idle -d '{"timeout_sec":300,"brightness":15}'
-curl http://127.0.0.1:8080/idle
-curl -X DELETE http://127.0.0.1:8080/idle
+curl -X POST http://127.0.0.1:7433/idle -d '{"timeout_sec":300,"brightness":15}'
+curl http://127.0.0.1:7433/idle
+curl -X DELETE http://127.0.0.1:7433/idle
 ```
 
 ```json
@@ -836,9 +836,9 @@ Accepts any [color string](#color-formats) (not `[r,g,b]` arrays or separate `r`
 | 6 | Plain-text body | `#ffbf00`, `0xffbf00`, `amber`, `#0f0` | `off`, `none`, `false`, `null` |
 
 ```bash
-curl -X POST http://127.0.0.1:8080/monochrome -d '{"color":"#00ff00"}'
-curl -X POST http://127.0.0.1:8080/monochrome -d amber
-curl -X POST "http://127.0.0.1:8080/monochrome?color=off"
+curl -X POST http://127.0.0.1:7433/monochrome -d '{"color":"#00ff00"}'
+curl -X POST http://127.0.0.1:7433/monochrome -d amber
+curl -X POST "http://127.0.0.1:7433/monochrome?color=off"
 ```
 
 ```json
@@ -866,7 +866,7 @@ Starts or stops the built-in 60 Hz demo animation (off by default unless launche
 | `POST /demo?enabled=0` or `?enabled=false` | Stops the demo; the last rendered demo frame stays on screen |
 
 ```bash
-curl -X POST "http://127.0.0.1:8080/demo?enabled=0"
+curl -X POST "http://127.0.0.1:7433/demo?enabled=0"
 ```
 
 ```json
@@ -892,7 +892,7 @@ curl -X POST "http://127.0.0.1:8080/demo?enabled=0"
 Returns audio playback readiness, total alerts triggered since startup, and the catalog of available sounds.
 
 ```bash
-curl http://127.0.0.1:8080/alert
+curl http://127.0.0.1:7433/alert
 ```
 
 ```json
@@ -926,17 +926,17 @@ Optional **`volume`** (`0–100`, default `100`) may be supplied via `?volume=75
 
 ```bash
 # Direct path (ID or name)
-curl -X POST http://127.0.0.1:8080/alert/1
-curl -X POST http://127.0.0.1:8080/alert/chime
-curl -X POST "http://127.0.0.1:8080/alert/bell?volume=70"
+curl -X POST http://127.0.0.1:7433/alert/1
+curl -X POST http://127.0.0.1:7433/alert/chime
+curl -X POST "http://127.0.0.1:7433/alert/bell?volume=70"
 
 # Default sound (ding) or parameter-based selection
-curl -X POST http://127.0.0.1:8080/alert
-curl -X POST "http://127.0.0.1:8080/alert?sound=2&volume=80"
-curl -X POST http://127.0.0.1:8080/alert -d '{"sound":"bell","volume":60}'
+curl -X POST http://127.0.0.1:7433/alert
+curl -X POST "http://127.0.0.1:7433/alert?sound=2&volume=80"
+curl -X POST http://127.0.0.1:7433/alert -d '{"sound":"bell","volume":60}'
 
 # Custom bell/chime melody (notes A-G with optional #/b, octave 2-7, :duration_ms; R for rest)
-curl -X POST http://127.0.0.1:8080/alert -d '{"melody":"C5:120,E5:120,G5:240","volume":75}'
+curl -X POST http://127.0.0.1:7433/alert -d '{"melody":"C5:120,E5:120,G5:240","volume":75}'
 ```
 
 **Custom melodies:** pass `melody` as a JSON string or as `?melody=` to play a short bell-tone sequence in place of a built-in sound. Notes are separated by commas or spaces. Each note is a letter `A`–`G`, an optional `#` or `b`, and an octave `2`–`7` (for example `C5`, `F#4`, `Bb3`), or `R` (or `-`) for a rest, followed by an optional `:<ms>` duration (`30..2000`, default `160`). A melody can have up to 32 notes and last up to 5 seconds in total. A melody response looks like `{"ok":true,"melody":"C5:120,E5:120,G5:240","volume":75,"played":true}`. Invalid syntax returns `400`.
@@ -970,10 +970,10 @@ Exposes a 64-entry ring buffer of interactive GUI clicks (`click` with LED pixel
 
 ```bash
 # Poll recent events
-curl "http://127.0.0.1:8080/events?since=0"
+curl "http://127.0.0.1:7433/events?since=0"
 
 # Stream live events via SSE
-curl -N "http://127.0.0.1:8080/events?stream=1"
+curl -N "http://127.0.0.1:7433/events?stream=1"
 ```
 
 ```json
@@ -997,9 +997,9 @@ curl -N "http://127.0.0.1:8080/events?stream=1"
 Records live frames (including demo, animations, widgets, transitions, and monochrome tint) into an animated GIF89a:
 
 ```bash
-curl -X POST "http://127.0.0.1:8080/record?fps=15&max_frames=300"
+curl -X POST "http://127.0.0.1:7433/record?fps=15&max_frames=300"
 # ... let display animate ...
-curl -X DELETE -o capture.gif http://127.0.0.1:8080/record
+curl -X DELETE -o capture.gif http://127.0.0.1:7433/record
 ```
 
 - **`POST /record`** starts (or restarts) a recording. Optional `?fps=<2..30>` (default `15`) and `?max_frames=<1..1200>` (default `300`); recording stops on its own after `max_frames` frames (fewer on very large matrices, where memory sets a lower cap), and the captured frames are kept until `DELETE`. Returns `{"ok":true,"recording":true,"fps":15,"max_frames":300}`.
@@ -1015,19 +1015,19 @@ In GUI mode, press `R` to start/stop recording to `recording.gif` in the working
 ### Show a build notification with a chime (shell)
 
 ```bash
-curl -s -X POST http://127.0.0.1:8080/draw -d '[
+curl -s -X POST http://127.0.0.1:7433/draw -d '[
   { "op": "clear", "color": "#001408" },
   { "op": "rect", "x": 0, "y": 0, "w": 72, "h": 16, "color": "green" },
   { "op": "text", "x": 8, "y": 4, "text": "BUILD OK!", "color": "warmwhite" }
 ]' >/dev/null
-curl -s -X POST http://127.0.0.1:8080/alert/chime >/dev/null
+curl -s -X POST http://127.0.0.1:7433/alert/chime >/dev/null
 ```
 
 ### Live digital clock in a shell loop
 
 ```bash
 while true; do
-  curl -s -X POST http://127.0.0.1:8080/draw \
+  curl -s -X POST http://127.0.0.1:7433/draw \
     -d "[{\"op\":\"clear\"},{\"op\":\"text\",\"x\":12,\"y\":4,\"text\":\"$(date +%H:%M:%S)\",\"color\":\"amber\"}]" >/dev/null
   sleep 1
 done
@@ -1041,7 +1041,7 @@ Reuse a **single HTTP/1.1 Keep-Alive connection** for smooth 60 FPS streaming:
 import http.client, time
 
 W, H = 72, 16
-conn = http.client.HTTPConnection("127.0.0.1", 8080)
+conn = http.client.HTTPConnection("127.0.0.1", 7433)
 t0 = time.monotonic()
 for n in range(600):                                    # ~10 seconds
     frame = bytearray(W * H * 3)
@@ -1067,7 +1067,7 @@ ImageDraw.Draw(img).text((2, 2), "hello", fill=(255, 191, 0))
 buf = io.BytesIO()
 img.save(buf, "PNG")
 urllib.request.urlopen(urllib.request.Request(
-    "http://127.0.0.1:8080/frame", data=buf.getvalue(), method="POST",
+    "http://127.0.0.1:7433/frame", data=buf.getvalue(), method="POST",
     headers={"Content-Type": "image/png"}))
 ```
 
@@ -1075,7 +1075,7 @@ urllib.request.urlopen(urllib.request.Request(
 
 ```bash
 magick photo.jpg -resize 72x16^ -gravity center -extent 72x16 png24:- \
-  | curl -X POST --data-binary @- http://127.0.0.1:8080/frame
+  | curl -X POST --data-binary @- http://127.0.0.1:7433/frame
 ```
 
 ### Browser or Node.js (`fetch`)
@@ -1083,7 +1083,7 @@ magick photo.jpg -resize 72x16^ -gravity center -extent 72x16 png24:- \
 CORS headers allow all origins. Without `--token`, markee refuses (`403`) browser requests whose `Origin` is not a loopback page (`localhost`, `127.0.0.1`, `[::1]`, any port) or markee's own address, so a random website cannot drive your display. With `--token`, any origin that sends the token is allowed. Local pages can call markee directly:
 
 ```js
-await fetch("http://127.0.0.1:8080/draw", {
+await fetch("http://127.0.0.1:7433/draw", {
   method: "POST",
   body: JSON.stringify([
     { op: "clear" },
@@ -1091,14 +1091,14 @@ await fetch("http://127.0.0.1:8080/draw", {
   ]),
 });
 
-const png = await (await fetch("http://127.0.0.1:8080/frame")).blob();
+const png = await (await fetch("http://127.0.0.1:7433/frame")).blob();
 ```
 
 ### Raw TCP socket (no HTTP library)
 
 ```bash
 printf 'POST /fill?color=0x00ff00 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' \
-  | nc 127.0.0.1 8080
+  | nc 127.0.0.1 7433
 ```
 
 ---

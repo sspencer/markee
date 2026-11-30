@@ -44,11 +44,24 @@ Bind address for the HTTP server (IPv4, IPv6, or hostname; default:
 .TP
 .BR \-p ", " \-\-port " " \fIport\fR
 TCP port to listen on (\fB0..65535\fR; \fB0\fR picks an ephemeral port; default:
-\fB8080\fR or \fBMARKEE_PORT\fR).
+\fB7433\fR or \fBMARKEE_PORT\fR).
 .TP
 .BR \-\-token " " \fIsecret\fR
 Require \fBAuthorization: Bearer \fIsecret\fR (or \fB?token=\fIsecret\fR) on API
 requests. Overrides \fBMARKEE_TOKEN\fR.
+.TP
+.BR \-\-label " " \fIname\fR
+Preferred computer/sender label (\fB\-\-no\-label\fR disables). Shown as a
+header in \fBmarkee say\fR/\fBnotify\fR, prefixed as \fILABEL:PROJECT\fR in the
+agent hooks, and used as the default mDNS name with \fB\-\-advertise\fR.
+Overrides \fBMARKEE_LABEL\fR and \fBconfig.ini\fR.
+.TP
+.BR \-\-advertise "[=\fIname\fR], " \-\-bonjour ", " \-\-mdns
+Broadcast this display on the local network via mDNS/Bonjour as
+\fB_markee._tcp.local.\fR (UDP multicast \fB224.0.0.251:5353\fR). Unless
+\fB\-H\fR/\fBhost\fR was explicitly set, automatically binds \fB0.0.0.0\fR.
+Use \fB\-\-advertise\-name \fIname\fR to set a custom display name, or
+\fB\-\-no\-advertise\fR to override a config file setting.
 .TP
 .BR \-\-dpi " " \fIvalue\fR
 Override monitor logical DPI for physical 6.35-inch sizing.
@@ -173,6 +186,11 @@ Clear the display to black.
 .TP
 .B info
 Print JSON status and capabilities from \fBGET /info\fR.
+.TP
+.B discover
+Browse the local network via mDNS/Bonjour for \fB_markee._tcp.local.\fR displays
+(\fB\-\-timeout \fIms\fR, \fB\-\-json\fR). Other client subcommands also accept
+\fB\-\-discover[=\fIname\fR]\fR or \fBMARKEE_HOST=auto\fR.
 .SH KEYBOARD SHORTCUTS
 In GUI mode:
 .TP
@@ -215,7 +233,7 @@ Quit.
 .PP
 Shortcuts are ignored while Ctrl, Cmd or Alt is held.
 .SH HTTP API
-Main endpoints served on \fBhttp://127.0.0.1:8080\fR by default (see
+Main endpoints served on \fBhttp://127.0.0.1:7433\fR by default (see
 \fBAPI.md\fR for the full specification):
 .TP
 .B GET /ui
@@ -258,22 +276,29 @@ Unless \fB\-\-no\-config\fR is given,
 automatically reads \fB$XDG_CONFIG_HOME/markee/config.ini\fR (or
 \fB~/.config/markee/config.ini\fR) before applying environment variables and CLI
 flags. Supported keys: \fBresolution\fR, \fBzoom\fR, \fBshape\fR,
-\fBmonochrome\fR, \fBhost\fR, \fBport\fR, \fBtoken\fR, \fBdpi\fR,
+\fBmonochrome\fR, \fBhost\fR, \fBport\fR, \fBtoken\fR, \fBlabel\fR,
+\fBadvertise\fR, \fBadvertise_name\fR, \fBdpi\fR,
 \fBalways_on_top\fR, \fBborderless\fR, \fBposition\fR, \fBcorner\fR,
 \fBcase\fR, \fBidle_dim\fR, \fBidle_brightness\fR, \fBdemo\fR, \fBmute\fR,
 \fBheadless\fR, and \fBsave_position\fR.
 .SH ENVIRONMENT
 .TP
 .B MARKEE_HOST
-Default host for client subcommands (default: \fB127.0.0.1\fR).
+Default host for client subcommands (default: \fB127.0.0.1\fR; set to
+\fBauto\fR to discover a LAN display via mDNS/Bonjour).
 .TP
 .B MARKEE_PORT
-Default TCP port for server and client subcommands (default: \fB8080\fR).
+Default TCP port for server and client subcommands (default: \fB7433\fR).
 .TP
 .B MARKEE_TOKEN
 Optional Bearer authentication token shared by server and client subcommands.
 Overrides \fBtoken\fR in the config file; \fB\-\-token\fR overrides it.
 Open the Web Playground as \fB/ui?token=\fIsecret\fR when a token is set.
+.TP
+.B MARKEE_LABEL
+Preferred machine/sender label for client subcommands, agent hooks, and default
+\fB\-\-advertise\fR name. Overrides \fBlabel\fR in \fBconfig.ini\fR;
+\fB\-\-label\fR / \fB\-\-no\-label\fR overrides it.
 .TP
 .B XDG_CONFIG_HOME
 Base directory for \fBmarkee/config.ini\fR (defaults to \fB~/.config\fR).

@@ -1,6 +1,6 @@
 # fish completion for markee
 
-set -l __markee_subcommands say notify gif timer clock alert draw clear info
+set -l __markee_subcommands say notify gif timer clock alert draw clear info discover
 set -l __markee_positions nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right
 set -l __markee_colors white warmwhite red green blue cyan magenta yellow amber orange purple pink black
 set -l __markee_cases white charcoal orange retro
@@ -23,6 +23,7 @@ complete -c markee -n "__fish_use_subcommand" -a alert -d "Play a synthesized al
 complete -c markee -n "__fish_use_subcommand" -a draw -d "Send a raw /draw JSON op list"
 complete -c markee -n "__fish_use_subcommand" -a clear -d "Clear the LED matrix to black"
 complete -c markee -n "__fish_use_subcommand" -a info -d "Show server status and capabilities JSON"
+complete -c markee -n "__fish_use_subcommand" -a discover -d "Find mDNS/Bonjour markee displays on LAN"
 
 # Server flags (when no client subcommand is active)
 set -l __markee_no_sub "not __fish_seen_subcommand_from $__markee_subcommands"
@@ -33,8 +34,13 @@ complete -c markee -n "$__markee_no_sub" -l circle -d "Render LEDs as circles"
 complete -c markee -n "$__markee_no_sub" -s s -l shape -x -a "square circle smd bulb lcd vfd incandescent plasma crt flipdot" -d "Pixel shape"
 complete -c markee -n "$__markee_no_sub" -s m -l monochrome -l mono -x -a "$__markee_colors" -d "Monochrome phosphor tint color"
 complete -c markee -n "$__markee_no_sub" -s H -l host -x -d "Bind address (default 127.0.0.1)"
-complete -c markee -n "$__markee_no_sub" -s p -l port -x -d "TCP listen port (default 8080)"
+complete -c markee -n "$__markee_no_sub" -s p -l port -x -d "TCP listen port (default 7433)"
 complete -c markee -n "$__markee_no_sub" -l token -x -d "Require Bearer auth token"
+complete -c markee -n "$__markee_no_sub" -l label -x -d "Preferred machine/sender label"
+complete -c markee -n "$__markee_no_sub" -l no-label -d "Ignore label from env or config.ini"
+complete -c markee -n "$__markee_no_sub" -l advertise -l bonjour -l mdns -d "Broadcast on LAN via mDNS/Bonjour"
+complete -c markee -n "$__markee_no_sub" -l advertise-name -l bonjour-name -x -d "Custom mDNS/Bonjour display name"
+complete -c markee -n "$__markee_no_sub" -l no-advertise -l no-bonjour -d "Disable mDNS/Bonjour broadcast"
 complete -c markee -n "$__markee_no_sub" -l dpi -x -d "Override monitor logical DPI"
 complete -c markee -n "$__markee_no_sub" -l always-on-top -l topmost -d "Keep window above other windows"
 complete -c markee -n "$__markee_no_sub" -l no-always-on-top -d "Disable always-on-top"
@@ -58,6 +64,10 @@ complete -c markee -n "$__markee_no_sub" -s h -l help -d "Show usage and exit"
 complete -c markee -n "__fish_seen_subcommand_from $__markee_subcommands" -s H -l host -x -d "Server host"
 complete -c markee -n "__fish_seen_subcommand_from $__markee_subcommands" -s p -l port -x -d "Server TCP port"
 complete -c markee -n "__fish_seen_subcommand_from $__markee_subcommands" -l token -x -d "Bearer auth token"
+complete -c markee -n "__fish_seen_subcommand_from $__markee_subcommands" -l label -x -d "Preferred machine/sender label"
+complete -c markee -n "__fish_seen_subcommand_from $__markee_subcommands" -l no-label -d "Ignore label from env or config.ini"
+complete -c markee -n "__fish_seen_subcommand_from $__markee_subcommands" -l discover -d "Auto-discover LAN display via mDNS/Bonjour"
+complete -c markee -n "__fish_seen_subcommand_from $__markee_subcommands" -l timeout -x -d "mDNS discovery timeout (ms)"
 complete -c markee -n "__fish_seen_subcommand_from $__markee_subcommands" -l config -r -F -d "Read host/port/token from INI file"
 complete -c markee -n "__fish_seen_subcommand_from $__markee_subcommands" -l no-config -d "Ignore config.ini"
 
@@ -121,3 +131,6 @@ complete -c markee -n "__fish_seen_subcommand_from alert" -l bell -d "Play bell 
 complete -c markee -n "__fish_seen_subcommand_from draw" -F
 complete -c markee -n "__fish_seen_subcommand_from draw" -l transition -x -a "$__markee_transitions" -d "Transition effect"
 complete -c markee -n "__fish_seen_subcommand_from draw" -l transition-ms -x -a "250 500 800 1000 2000" -d "Transition duration (50..5000 ms)"
+
+# discover
+complete -c markee -n "__fish_seen_subcommand_from discover" -l json -d "Output discovered displays as JSON"

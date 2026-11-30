@@ -84,7 +84,7 @@ def make_gradient_frame(t: float, width: int, height: int) -> bytearray:
 def main() -> None:
     parser = argparse.ArgumentParser(description="markee LED display demo client")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--port", type=int, default=7433)
     parser.add_argument("--seconds", type=float, default=6.0, help="Animation duration")
     parser.add_argument("--save", default="", help="Optional path to save readback PNG")
     args = parser.parse_args()

@@ -65,6 +65,9 @@ import argparse
 import json
 import os
 import re
+import select
+import socket
+import struct
 import sys
 import tempfile
 import time
@@ -72,6 +75,10 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 TIMEOUT = 2.0
+MDNS_GROUP = "224.0.0.251"
+MDNS_PORT = 5353
+MDNS_SERVICE = "_markee._tcp.local."
+MDNS_CACHE_TTL = 60.0
 DEFAULT_SCROLL_SPEED = 26
 DEFAULT_MAX_CHARS = 140
 MAX_TRANSCRIPT_TAIL_BYTES = 65536
@@ -131,11 +138,181 @@ ASCII_TRANSLATIONS = str.maketrans({
 })
 
 
-def default_url() -> str:
+def _mdns_decode_name(pkt: bytes, offset: int) -> Tuple[str, int]:
+    labels: List[str] = []
+    cur = offset
+    end_pos = offset
+    jumped = False
+    jumps = 0
+    while cur < len(pkt):
+        tag = pkt[cur]
+        if tag == 0:
+            if not jumped:
+                end_pos = cur + 1
+            return ".".join(labels), end_pos
+        if (tag & 0xC0) == 0xC0:
+            if cur + 1 >= len(pkt) or jumps > 16:
+                return "", len(pkt)
+            target = ((tag & 0x3F) << 8) | pkt[cur + 1]
+            if not jumped:
+                end_pos = cur + 2
+                jumped = True
+            cur = target
+            jumps += 1
+            continue
+        cur += 1
+        if cur + tag > len(pkt):
+            return "", len(pkt)
+        labels.append(pkt[cur : cur + tag].decode("utf-8", errors="replace"))
+        cur += tag
+    return "", len(pkt)
+
+
+def discover_mdns_url(name_filter: Optional[str] = None, timeout: float = 0.8) -> Optional[str]:
+    """Query _markee._tcp.local. via UDP multicast (stdlib only) and return http://ip:port."""
+    cache_path = os.path.join(tempfile.gettempdir(), "markee-mdns-cache.json")
+    cache_key = (name_filter or "").lower()
+    try:
+        with open(cache_path, encoding="utf-8") as f:
+            cached = json.load(f)
+        if (
+            isinstance(cached, dict)
+            and cached.get("key") == cache_key
+            and time.time() - float(cached.get("ts", 0)) < MDNS_CACHE_TTL
+            and isinstance(cached.get("url"), str)
+        ):
+            return cached["url"]
+    except (OSError, ValueError):
+        pass
+
+    qname = b"".join(bytes([len(p)]) + p.encode("ascii") for p in MDNS_SERVICE.rstrip(".").split(".")) + b"\x00"
+    query = struct.pack("!HHHHHH", os.getpid() & 0xFFFF, 0, 1, 0, 0, 0) + qname + struct.pack("!HH", 12, 0x8001)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+        sock.setblocking(False)
+        try:
+            sock.sendto(query, (MDNS_GROUP, MDNS_PORT))
+        except OSError:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("127.0.0.1"))
+            sock.sendto(query, (MDNS_GROUP, MDNS_PORT))
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            remaining = max(0.01, deadline - time.monotonic())
+            ready, _, _ = select.select([sock], [], [], min(0.15, remaining))
+            if not ready:
+                continue
+            data, src = sock.recvfrom(1500)
+            if len(data) < 12:
+                continue
+            _txid, flags, qd, an, ns, ar = struct.unpack("!HHHHHH", data[:12])
+            if not (flags & 0x8000):
+                continue
+            pos = 12
+            for _ in range(qd):
+                _, pos = _mdns_decode_name(data, pos)
+                pos += 4
+            srv_host = ""
+            srv_port = 0
+            inst_name = ""
+            a_map: Dict[str, str] = {}
+            for _ in range(an + ns + ar):
+                rr_name, pos = _mdns_decode_name(data, pos)
+                if pos + 10 > len(data):
+                    break
+                rtype, _rclass, ttl, rdlen = struct.unpack("!HHIH", data[pos : pos + 10])
+                pos += 10
+                rdata_off = pos
+                pos += rdlen
+                if ttl == 0 or pos > len(data):
+                    continue
+                if rtype == 33 and rr_name.lower().endswith("." + MDNS_SERVICE.rstrip(".")):
+                    if rdlen >= 6:
+                        _prio, _wt, srv_port = struct.unpack("!HHH", data[rdata_off : rdata_off + 6])
+                        srv_host, _ = _mdns_decode_name(data, rdata_off + 6)
+                        inst_name = rr_name[: -(len(MDNS_SERVICE.rstrip(".")) + 1)]
+                elif rtype == 1 and rdlen == 4:
+                    a_map[rr_name.lower()] = socket.inet_ntoa(data[rdata_off : rdata_off + 4])
+            if srv_port > 0:
+                if name_filter and name_filter.lower() not in inst_name.lower() and name_filter.lower() not in srv_host.lower():
+                    continue
+                ip = a_map.get(srv_host.lower()) or src[0]
+                url = f"http://{ip}:{srv_port}"
+                try:
+                    with open(cache_path, "w", encoding="utf-8") as f:
+                        json.dump({"key": cache_key, "url": url, "ts": time.time()}, f)
+                except OSError:
+                    pass
+                return url
+    except OSError:
+        return None
+    finally:
+        sock.close()
+    return None
+
+
+def invalidate_mdns_cache() -> None:
+    try:
+        os.unlink(os.path.join(tempfile.gettempdir(), "markee-mdns-cache.json"))
+    except OSError:
+        pass
+
+
+def load_markee_config(config_path: Optional[str] = None, no_config: bool = False) -> Dict[str, str]:
+    """Read key=value pairs from markee's config.ini (best-effort, ignores missing/invalid files)."""
+    if no_config:
+        return {}
+    path = config_path
+    if not path:
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        if xdg:
+            path = os.path.join(xdg, "markee", "config.ini")
+        else:
+            home = os.path.expanduser("~")
+            if home:
+                path = os.path.join(home, ".config", "markee", "config.ini")
+    if not path:
+        return {}
+    out: Dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith(("#", ";", "[")) or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip().lower()
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                else:
+                    for comment_ch in (";", " #"):
+                        if comment_ch in v:
+                            v = v.split(comment_ch, 1)[0].strip()
+                if k:
+                    out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+def default_url(cfg: Optional[Dict[str, str]] = None) -> str:
     if os.environ.get("MARKEE_URL"):
         return os.environ["MARKEE_URL"].rstrip("/")
-    host = os.environ.get("MARKEE_HOST", "127.0.0.1")
-    port = os.environ.get("MARKEE_PORT", "8080")
+    cfg = cfg or {}
+    host = os.environ.get("MARKEE_HOST") or cfg.get("host") or "127.0.0.1"
+    if host in ("0.0.0.0", ""):
+        host = "127.0.0.1"
+    elif host == "::":
+        host = "::1"
+    if host.lower() in ("auto", "discover"):
+        found = discover_mdns_url()
+        if found:
+            return found
+    port = os.environ.get("MARKEE_PORT") or cfg.get("port") or "7433"
     return f"http://{host}:{port}"
 
 
@@ -551,22 +728,36 @@ def center_band(ops: List[Dict[str, Any]], h: int, band_h: int) -> List[Dict[str
     return ops
 
 
-def build_header(project: str, counts_tag: str, clip_w: int) -> str:
+def build_header(project: str, label: str, counts_tag: str, clip_w: int) -> str:
     proj = sanitize_3x5(project)
+    lbl = sanitize_3x5(label)
     tag = sanitize_3x5(counts_tag)
     max_chars = max(1, clip_w // 4)
-    if tag and proj:
-        combined = f"{proj} {tag}"
+    base = f"{lbl}:{proj}" if (lbl and proj) else (lbl or proj)
+    if tag and base:
+        combined = f"{base} {tag}"
         if len(combined) <= max_chars:
             return combined
+        if lbl and proj:
+            prefix = f"{lbl}:"
+            avail = max_chars - len(prefix) - len(tag) - 1
+            if avail >= 3:
+                return f"{prefix}{proj[:avail].rstrip('- ')} {tag}"
+            if len(base) <= max_chars:
+                return base
+            avail_no_tag = max_chars - len(prefix)
+            if avail_no_tag >= 3:
+                return f"{prefix}{proj[:avail_no_tag].rstrip('- ')}"
+            return lbl
         avail = max_chars - len(tag) - 1
         if avail >= 4:
-            return f"{proj[:avail].rstrip('- ')} {tag}"
-    return proj or tag
+            return f"{base[:avail].rstrip('- ')} {tag}"
+    return base or tag
 
 
 def screen(
     project: str,
+    label: str,
     counts_tag: str,
     icon: str,
     color: str,
@@ -601,7 +792,7 @@ def screen(
         {"op": "icon", "name": icon, "x": 2, "y": icon_y, "color": color},
     ]
 
-    hdr = build_header(project, counts_tag, clip_w)
+    hdr = build_header(project, label, counts_tag, clip_w)
     if hdr:
         ops.append(
             {
@@ -780,6 +971,7 @@ def handle(
     event: Dict[str, Any],
     base_url: str,
     token: Optional[str],
+    label: str,
     mute: bool,
     scroll_speed: int,
     max_chars: int,
@@ -928,7 +1120,7 @@ def handle(
         primary = detail
         detail = ""
 
-    ops = screen(project, counts_tag, icon, color, primary, detail, size, scroll_speed, max_chars)
+    ops = screen(project, label, counts_tag, icon, color, primary, detail, size, scroll_speed, max_chars)
     request(base_url, token, "/draw", ops)
     if sound and not mute:
         request(base_url, token, f"/alert/{sound}", {})
@@ -936,8 +1128,20 @@ def handle(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Antigravity hook that shows live agent status on markee")
-    parser.add_argument("--url", default=default_url(), help="markee base URL")
-    parser.add_argument("--token", default=os.environ.get("MARKEE_TOKEN"), help="Optional markee Bearer token")
+    parser.add_argument("--url", default=None, help="markee base URL (default: MARKEE_URL or MARKEE_HOST:MARKEE_PORT)")
+    parser.add_argument(
+        "--discover",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="NAME",
+        help="Auto-discover a LAN markee display via mDNS/Bonjour (optional name filter)",
+    )
+    parser.add_argument("--token", default=None, help="Optional markee Bearer token (or MARKEE_TOKEN / config.ini)")
+    parser.add_argument("--label", default=None, help="Preferred computer/sender label (or MARKEE_LABEL / config.ini)")
+    parser.add_argument("--no-label", action="store_true", help="Suppress label from env or config.ini")
+    parser.add_argument("--config", default=None, help="Path to markee config.ini")
+    parser.add_argument("--no-config", action="store_true", help="Ignore ~/.config/markee/config.ini")
     parser.add_argument("--mute", action="store_true", help="No sounds")
     parser.add_argument(
         "--speed",
@@ -957,7 +1161,34 @@ def main() -> int:
         parsed = json.load(sys.stdin)
         if isinstance(parsed, dict):
             event = parsed
-            handle(event, args.url, args.token, args.mute, args.speed, args.max_chars)
+            cfg = load_markee_config(args.config, args.no_config)
+            token = args.token if args.token is not None else (os.environ.get("MARKEE_TOKEN") or cfg.get("token") or None)
+            if args.no_label:
+                label = ""
+            elif args.label is not None:
+                label = args.label
+            else:
+                label = os.environ.get("MARKEE_LABEL") or cfg.get("label") or ""
+
+            cfg_host = os.environ.get("MARKEE_HOST") or cfg.get("host") or ""
+            used_mdns = args.discover is not None or (
+                args.url is None and not os.environ.get("MARKEE_URL") and cfg_host.lower() in ("auto", "discover")
+            )
+            if args.url:
+                base_url = args.url.rstrip("/")
+            elif args.discover is not None:
+                base_url = discover_mdns_url(args.discover or None) or ""
+            else:
+                base_url = default_url(cfg)
+            if base_url:
+                try:
+                    handle(event, base_url, token, label, args.mute, args.speed, args.max_chars)
+                except Exception:  # noqa: BLE001 - retry once with fresh mDNS lookup if cached IP changed
+                    if used_mdns:
+                        invalidate_mdns_cache()
+                        fresh = discover_mdns_url(args.discover or None)
+                        if fresh and fresh != base_url:
+                            handle(event, fresh, token, label, args.mute, args.speed, args.max_chars)
     except Exception:  # noqa: BLE001 - a display problem must never disturb Antigravity
         pass
     print(json.dumps(hook_response(event)))

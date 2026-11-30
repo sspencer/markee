@@ -25,8 +25,12 @@ void markee_config_defaults(MarkeeConfig *cfg) {
     cfg->mono_color.g = 191;
     cfg->mono_color.b = 0;
     snprintf(cfg->host, sizeof(cfg->host), "%s", MARKEE_DEFAULT_HOST);
+    cfg->host_set = false;
     cfg->port = MARKEE_DEFAULT_PORT;
     cfg->token[0] = '\0';
+    cfg->label[0] = '\0';
+    cfg->advertise = false;
+    cfg->advertise_name[0] = '\0';
     cfg->override_dpi = 0.0f;
     cfg->always_on_top = false;
     cfg->borderless = false;
@@ -215,7 +219,10 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                 return false;
             }
         } else if (strcasecmp(key, "host") == 0) {
-            if (*val) snprintf(cfg->host, sizeof(cfg->host), "%s", val);
+            if (*val) {
+                snprintf(cfg->host, sizeof(cfg->host), "%s", val);
+                cfg->host_set = true;
+            }
         } else if (strcasecmp(key, "port") == 0) {
             char *end = NULL;
             long port = strtol(val, &end, 10);
@@ -226,6 +233,21 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
             cfg->port = (uint16_t)port;
         } else if (strcasecmp(key, "token") == 0) {
             snprintf(cfg->token, sizeof(cfg->token), "%s", val);
+        } else if (strcasecmp(key, "label") == 0) {
+            snprintf(cfg->label, sizeof(cfg->label), "%s", val);
+        } else if (strcasecmp(key, "advertise") == 0 || strcasecmp(key, "bonjour") == 0 ||
+                   strcasecmp(key, "mdns") == 0) {
+            bool bval = false;
+            if (parse_bool_val(val, &bval)) {
+                cfg->advertise = bval;
+            } else if (*val) {
+                cfg->advertise = true;
+                snprintf(cfg->advertise_name, sizeof(cfg->advertise_name), "%s", val);
+            } else {
+                cfg->advertise = false;
+            }
+        } else if (strcasecmp(key, "advertise_name") == 0 || strcasecmp(key, "bonjour_name") == 0) {
+            snprintf(cfg->advertise_name, sizeof(cfg->advertise_name), "%s", val);
         } else if (strcasecmp(key, "dpi") == 0) {
             char *end = NULL;
             float d = strtof(val, &end);

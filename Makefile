@@ -33,6 +33,7 @@ SRCS        := $(SRC_DIR)/main.c \
                $(SRC_DIR)/gif.c \
                $(SRC_DIR)/ini.c \
                $(SRC_DIR)/json.c \
+               $(SRC_DIR)/mdns.c \
                $(SRC_DIR)/renderer.c \
                $(SRC_DIR)/server.c \
                $(SRC_DIR)/webui.c
@@ -44,6 +45,7 @@ CORE_SRCS   := $(SRC_DIR)/audio.c \
                $(SRC_DIR)/gif.c \
                $(SRC_DIR)/ini.c \
                $(SRC_DIR)/json.c \
+               $(SRC_DIR)/mdns.c \
                $(SRC_DIR)/renderer.c \
                $(SRC_DIR)/server.c \
                $(SRC_DIR)/webui.c
