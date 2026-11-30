@@ -34,9 +34,10 @@ Setup: add this to ~/.claude/settings.json (or a project's
     "hooks": {
       "SessionStart":       [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
       "UserPromptSubmit":   [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
+      "PreToolUse":         [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
       "PostToolUse":        [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
       "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
-      "Notification":       [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
+      "Notification":       [{"matcher": "permission_prompt|idle_prompt|elicitation_dialog|agent_needs_input", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
       "Stop":               [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}]
     }
   }
@@ -953,7 +954,11 @@ def handle(
         if state.get("turn_start"):
             took = " " + elapsed_text(now - float(state["turn_start"]), upper=True)
         counts_tag = format_counts_header(state)
-        summary = format_turn_summary(state) or str(state.get("last_note") or "")
+        summary = (
+            format_turn_summary(state)
+            or clean_prose(str(event.get("last_assistant_message") or ""), max_chars)
+            or str(state.get("last_note") or "")
+        )
         icon, color, primary, detail, sound = "check", "#22ee88", "DONE" + took, summary, "ding"
         reset_turn_counters(state, now=0.0)
         save_state(spath, state)
@@ -998,7 +1003,11 @@ def main() -> int:
         default=DEFAULT_MAX_CHARS,
         help="Maximum characters per status line (default: 140)",
     )
-    args = parser.parse_args()
+    try:
+        args = parser.parse_args()
+    except SystemExit:  # argparse exits 2, which would block a prompt or keep Claude from stopping
+        return 0
+
     try:
         parsed = json.load(sys.stdin)
         if isinstance(parsed, dict):
