@@ -469,6 +469,7 @@ markee/
 │   ├── next_meeting.py  # Next meeting countdown from an .ics calendar
 │   ├── claude_hook.py   # Claude Code hook status display
 │   ├── antigravity_hook.py # Google Antigravity hook status display
+│   ├── skills/markee-status/ # Agent skill (SKILL.md + helper) for live AI progress updates
 │   ├── run.py           # Command wrapper with spinner, timer, and result
 │   ├── uptime.py        # HTTP/TCP uptime monitor
 │   ├── log_watch.py     # tail -F a log and flash matching lines

@@ -8,7 +8,7 @@ The screenshots are 72×16 frames read back from markee with `GET /frame?format=
 
 | | |
 |---|---|
-| **Status and alerts** | [claude_hook](#claude_hookpy) · [antigravity_hook](#antigravity_hookpy) · [run](#runpy) · [git_watch](#git_watchpy) · [pr_watch](#pr_watchpy) · [uptime](#uptimepy) · [log_watch](#log_watchpy) · [mcp_server](#mcp_serverpy) |
+| **Status and alerts** | [claude_hook](#claude_hookpy) · [antigravity_hook](#antigravity_hookpy) · [markee-status skill](#skillsmarkee-status) · [run](#runpy) · [git_watch](#git_watchpy) · [pr_watch](#pr_watchpy) · [uptime](#uptimepy) · [log_watch](#log_watchpy) · [mcp_server](#mcp_serverpy) |
 | **Everyday info** | [led_clock](#led_clockpy) · [weather](#weatherpy) · [sky](#skypy) · [next_meeting](#next_meetingpy) · [pomodoro](#pomodoropy) · [now_playing](#now_playingpy) · [sysmon](#sysmonpy) · [carousel](#carouselpy) |
 | **Graphics and play** | [demo](#demopy) · [life](#lifepy) · [shapes](#shapespy) · [jump](#jumppy) · [ops.json](#opsjson) |
 
@@ -81,6 +81,28 @@ echo '{"hookEventName":"PreInvocation","cwd":"/src/myapp","conversationId":"t"}'
 ```
 
 Add `--mute` to the command for silent updates.
+
+### skills/markee-status
+
+An Agent Skill ([`SKILL.md`](../examples/skills/markee-status/SKILL.md) + [`update_status.py`](../examples/skills/markee-status/scripts/update_status.py)) that teaches AI coding agents (Google Antigravity, Claude Code, Codex, etc.) to narrate their progress on the display while working: it queries `GET /info` to adapt between 2-line (`72×16`) and 3-line (`80×24`+) layouts, showing the active Git branch on row 1 and a short phase or commit summary below (word-wrapped or split with `--detail` on taller panels), with state icons (`working`, `testing`, `commit`, `waiting`, `done`, `error`), an optional progress bar, single-pass scrolling (`scroll: 1`) that rests left-aligned, and gentle chimes.
+
+Install globally or per project by copying (or symlinking) the folder into your agent's skills directory:
+
+```bash
+# Google Antigravity (global or project-specific .agents/skills/)
+cp -R examples/skills/markee-status ~/.gemini/config/skills/
+
+# Claude Code (global or project-specific .claude/skills/)
+cp -R examples/skills/markee-status ~/.claude/skills/
+```
+
+Try the bundled helper script directly:
+
+```bash
+python3 examples/skills/markee-status/scripts/update_status.py "Fixing HTTP parser" --progress 40
+python3 examples/skills/markee-status/scripts/update_status.py "Commit: add flipdot" --state commit --progress 90
+python3 examples/skills/markee-status/scripts/update_status.py "Tests pass" --state done
+```
 
 ### run.py
 
