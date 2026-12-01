@@ -892,7 +892,19 @@ static void merge_discovered(MarkeeMdnsService *list, size_t *count, size_t max_
     }
 }
 
-size_t mdns_discover(MarkeeMdnsService *out_services, size_t max_results, int timeout_ms) {
+static size_t find_match(const MarkeeMdnsService *list, size_t count,
+                         MarkeeMdnsMatchFn match, void *ctx) {
+    for (size_t i = 0; i < count; i++) {
+        if (list[i].port == 0 || (!list[i].ip[0] && !list[i].host[0])) continue;
+        if (!match || match(&list[i], ctx)) return i;
+    }
+    return SIZE_MAX;
+}
+
+static size_t discover_impl(MarkeeMdnsService *out_services, size_t max_results, int timeout_ms,
+                            bool early_stop, MarkeeMdnsMatchFn match, void *match_ctx,
+                            size_t *match_index) {
+    if (match_index) *match_index = SIZE_MAX;
     if (!out_services || max_results == 0) return 0;
     if (timeout_ms < 50) timeout_ms = 50;
     if (timeout_ms > 10000) timeout_ms = 10000;
@@ -966,9 +978,30 @@ size_t mdns_discover(MarkeeMdnsService *out_services, size_t max_results, int ti
                 merge_discovered(out_services, &found, max_results, &svc, &src);
             }
         }
+
+        if (early_stop) {
+            size_t m = find_match(out_services, found, match, match_ctx);
+            if (m != SIZE_MAX) {
+                if (out_services[m].ip[0]) break; /* Fully resolved: done */
+                /* Hostname only: give the A record a short window to arrive. */
+                double settle = monotonic_ms() + (double)MARKEE_MDNS_SETTLE_MS;
+                if (settle < deadline) deadline = settle;
+            }
+        }
     }
+
+    if (match_index) *match_index = find_match(out_services, found, match, match_ctx);
 
     close(ufd);
     if (mfd >= 0) close(mfd);
     return found;
+}
+
+size_t mdns_discover(MarkeeMdnsService *out_services, size_t max_results, int timeout_ms) {
+    return discover_impl(out_services, max_results, timeout_ms, false, NULL, NULL, NULL);
+}
+
+size_t mdns_discover_until(MarkeeMdnsService *out_services, size_t max_results, int timeout_ms,
+                           MarkeeMdnsMatchFn match, void *match_ctx, size_t *match_index) {
+    return discover_impl(out_services, max_results, timeout_ms, true, match, match_ctx, match_index);
 }

@@ -45,6 +45,13 @@ static bool contains_ci(const char *haystack, const char *needle) {
     return false;
 }
 
+/* mDNS match callback: ctx is the --discover=NAME filter (NULL/"" = any display). */
+static bool discover_match(const MarkeeMdnsService *svc, void *ctx) {
+    const char *filter = (const char *)ctx;
+    if (!filter || !*filter) return true;
+    return contains_ci(svc->name, filter) || contains_ci(svc->host, filter);
+}
+
 bool cli_parse_duration_sec(const char *s, double *out_sec) {
     if (!s || !*s || !out_sec) return false;
     const char *p = s;
@@ -489,16 +496,10 @@ int cli_run(int argc, char **argv) {
     char discovered_port[8] = {0};
     if (use_discover || strcasecmp(host, "auto") == 0 || strcasecmp(host, "discover") == 0) {
         MarkeeMdnsService svcs[MARKEE_MDNS_MAX_RESULTS];
-        size_t n = mdns_discover(svcs, MARKEE_MDNS_MAX_RESULTS, discover_timeout_ms);
-        const MarkeeMdnsService *picked = NULL;
-        for (size_t i = 0; i < n; i++) {
-            if (!discover_filter || !*discover_filter ||
-                contains_ci(svcs[i].name, discover_filter) ||
-                contains_ci(svcs[i].host, discover_filter)) {
-                picked = &svcs[i];
-                break;
-            }
-        }
+        size_t idx = SIZE_MAX;
+        (void)mdns_discover_until(svcs, MARKEE_MDNS_MAX_RESULTS, discover_timeout_ms,
+                                  discover_match, (void *)discover_filter, &idx);
+        const MarkeeMdnsService *picked = (idx != SIZE_MAX) ? &svcs[idx] : NULL;
         if (!picked) {
             if (discover_filter && *discover_filter) {
                 fprintf(stderr, "markee: no mDNS display matching '%s' found on LAN\n", discover_filter);

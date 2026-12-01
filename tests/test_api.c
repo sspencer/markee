@@ -3187,6 +3187,16 @@ static void test_audit2_fixes(void) {
     printf("[PASS] audit 2 regressions (concurrent draw, foreign origin, SSE keep-alive, int range, scroll speed, long text, 1 MiB cap, scroll passes)\n");
 }
 
+static double test_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+static bool test_mdns_match_name(const MarkeeMdnsService *svc, void *ctx) {
+    return strcmp(svc->name, (const char *)ctx) == 0;
+}
+
 static void test_mdns_discovery(void) {
     /* 1. Query packet wire encoding */
     uint8_t qpkt[256];
@@ -3281,6 +3291,25 @@ static void test_mdns_discovery(void) {
                 assert(found[i].auth_required == true);
             }
         }
+
+        /* Early stop: a matching display ends the browse well before the timeout. */
+        size_t idx = SIZE_MAX;
+        double t0 = test_now_ms();
+        size_t n2 = mdns_discover_until(found, MARKEE_MDNS_MAX_RESULTS, 3000,
+                                        test_mdns_match_name, (void *)"markee-unittest", &idx);
+        double elapsed = test_now_ms() - t0;
+        if (idx != SIZE_MAX) {
+            assert(idx < n2);
+            assert(strcmp(found[idx].name, "markee-unittest") == 0);
+            assert(found[idx].port == 17433);
+            assert(elapsed < 2000.0);
+        }
+
+        /* A filter that matches nothing reports no match. */
+        idx = 0;
+        (void)mdns_discover_until(found, MARKEE_MDNS_MAX_RESULTS, 100,
+                                  test_mdns_match_name, (void *)"no-such-display", &idx);
+        assert(idx == SIZE_MAX);
         mdns_advertiser_stop(adv);
     }
 

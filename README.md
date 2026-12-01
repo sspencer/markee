@@ -260,7 +260,7 @@ cat examples/ops.json | ./markee draw              # ...or piped on stdin
 | `info` | Prints the `GET /info` JSON | — |
 | `discover` | Finds mDNS/Bonjour `_markee._tcp.local.` displays on the LAN | `--timeout <ms>` (default `1200`), `--json` |
 
-All client subcommands also accept `--discover[=NAME]` (or `MARKEE_HOST=auto` / `host = auto` in `config.ini`) to resolve a LAN display automatically without hardcoding its IP address.
+All client subcommands also accept `--discover[=NAME]` (or `MARKEE_HOST=auto` / `host = auto` in `config.ini`) to resolve a LAN display automatically without hardcoding its IP address. Discovery stops as soon as a matching display answers, so it adds almost no delay; it waits the full `--timeout` only when no display matches. (`markee discover` always waits the full timeout, so that it can list every display.)
 
 ### Keyboard shortcuts
 

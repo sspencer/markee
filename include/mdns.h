@@ -7,6 +7,7 @@
 
 #define MARKEE_MDNS_SERVICE_TYPE "_markee._tcp.local."
 #define MARKEE_MDNS_MAX_RESULTS  32
+#define MARKEE_MDNS_SETTLE_MS    150  /* Wait for a missing A record after an early match */
 
 typedef struct MarkeeMdnsAdvertiser MarkeeMdnsAdvertiser;
 
@@ -43,6 +44,18 @@ void mdns_advertiser_stop(MarkeeMdnsAdvertiser *adv);
  * milliseconds (e.g. 1200). Writes up to max_results deduplicated entries into
  * out_services and returns the count found. */
 size_t mdns_discover(MarkeeMdnsService *out_services, size_t max_results, int timeout_ms);
+
+/* Returns true if svc is the display the caller wants. */
+typedef bool (*MarkeeMdnsMatchFn)(const MarkeeMdnsService *svc, void *ctx);
+
+/* Like mdns_discover, but stops early once a display that match accepts (NULL =
+ * any display) is found: at once when its IPv4 address is known, or after a short
+ * settle window (MARKEE_MDNS_SETTLE_MS) when only its hostname is known yet.
+ * Waits the full timeout_ms only when no matching display answers.
+ * Returns the count found; the first match is at out_services[*match_index]
+ * (*match_index is set to SIZE_MAX when there is no match). */
+size_t mdns_discover_until(MarkeeMdnsService *out_services, size_t max_results, int timeout_ms,
+                           MarkeeMdnsMatchFn match, void *match_ctx, size_t *match_index);
 
 /* Pure wire-format helpers (also exercised by unit tests and ASan/UBSan). */
 size_t mdns_build_query_packet(uint8_t *buf, size_t cap, uint16_t txid,
