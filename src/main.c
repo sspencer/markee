@@ -564,7 +564,14 @@ int main(int argc, char **argv) {
 
         while (!WindowShouldClose() && !atomic_load(&g_quit)) {
             if (hotkey(KEY_Q)) break;
-            renderer_handle_drag(&layout);
+            bool resize_done = false;
+            if (!renderer_handle_resize(&layout, &resize_done)) {
+                renderer_handle_drag(&layout);
+            }
+            if (resize_done) {
+                printf("zoom = %.2f\n", layout.zoom);
+                fflush(stdout);
+            }
             {
                 int cx = -1, cy = -1;
                 const char *cbtn = NULL;

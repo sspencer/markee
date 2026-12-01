@@ -415,6 +415,154 @@ void renderer_set_always_on_top(bool enabled) {
 
 static bool g_borderless_drag_moved = false;
 
+typedef enum {
+    RESIZE_NONE = 0,
+    RESIZE_TL,
+    RESIZE_TR,
+    RESIZE_BL,
+    RESIZE_BR
+} ResizeCorner;
+
+static ResizeCorner hit_resize_corner(const MarkeeLayout *L, Vector2 mp) {
+    if (!L || mp.x < 0.0f || mp.y < 0.0f ||
+        mp.x > (float)L->window_w || mp.y > (float)L->window_h) {
+        return RESIZE_NONE;
+    }
+    float r = fmaxf(12.0f, fminf(24.0f, L->body_h * 0.22f));
+    bool near_left   = mp.x <= L->body_x + r;
+    bool near_right  = mp.x >= L->body_x + L->body_w - r;
+    bool near_top    = mp.y <= L->body_y + r;
+    bool near_bottom = mp.y >= L->body_y + L->body_h - r;
+
+    if (near_top && near_left)     return RESIZE_TL;
+    if (near_top && near_right)    return RESIZE_TR;
+    if (near_bottom && near_left)  return RESIZE_BL;
+    if (near_bottom && near_right) return RESIZE_BR;
+    return RESIZE_NONE;
+}
+
+float renderer_compute_resize_zoom(float unit_body_w, float unit_body_h,
+                                   float want_w, float want_h) {
+    float denom = unit_body_w * unit_body_w + unit_body_h * unit_body_h;
+    if (unit_body_w <= 0.0f || unit_body_h <= 0.0f || denom <= 0.0f) {
+        return MARKEE_DEFAULT_ZOOM;
+    }
+    /* Project desired span onto the enclosure aspect-ratio diagonal. */
+    float z = (want_w * unit_body_w + want_h * unit_body_h) / denom;
+    z = roundf(z * 100.0f) / 100.0f;
+    if (z < MARKEE_MIN_ZOOM) z = MARKEE_MIN_ZOOM;
+    if (z > MARKEE_MAX_ZOOM) z = MARKEE_MAX_ZOOM;
+    return z;
+}
+
+bool renderer_handle_resize(MarkeeLayout *L, bool *out_finished) {
+    static ResizeCorner active = RESIZE_NONE;
+    static float anchor_x = 0.0f, anchor_y = 0.0f;
+    static float grab_dx = 0.0f, grab_dy = 0.0f;
+    static float unit_body_w = 0.0f, unit_body_h = 0.0f;
+    static float start_zoom = 1.0f;
+    static int cur_cursor = MOUSE_CURSOR_DEFAULT;
+
+    if (out_finished) *out_finished = false;
+    if (!L) {
+        active = RESIZE_NONE;
+        return false;
+    }
+
+    Vector2 mp = GetMousePosition();
+    ResizeCorner corner = (active != RESIZE_NONE) ? active : hit_resize_corner(L, mp);
+    int want_cursor = MOUSE_CURSOR_DEFAULT;
+    if (corner == RESIZE_TL || corner == RESIZE_BR) {
+        want_cursor = MOUSE_CURSOR_RESIZE_NWSE;
+    } else if (corner == RESIZE_TR || corner == RESIZE_BL) {
+        want_cursor = MOUSE_CURSOR_RESIZE_NESW;
+    }
+    if (want_cursor != cur_cursor) {
+        SetMouseCursor(want_cursor);
+        cur_cursor = want_cursor;
+    }
+
+    if (active == RESIZE_NONE && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && corner != RESIZE_NONE) {
+        Vector2 wp = GetWindowPosition();
+        float sx = wp.x + mp.x;
+        float sy = wp.y + mp.y;
+        float b_left   = wp.x + L->body_x;
+        float b_right  = b_left + L->body_w;
+        float b_top    = wp.y + L->body_y;
+        float b_bottom = b_top + L->body_h;
+
+        active = corner;
+        start_zoom = L->zoom;
+        unit_body_w = L->body_w / L->zoom;
+        unit_body_h = L->body_h / L->zoom;
+        g_borderless_drag_moved = true;
+
+        switch (corner) {
+            case RESIZE_BR:
+                anchor_x = b_left;  anchor_y = b_top;
+                grab_dx = sx - b_right; grab_dy = sy - b_bottom;
+                break;
+            case RESIZE_BL:
+                anchor_x = b_right; anchor_y = b_top;
+                grab_dx = sx - b_left;  grab_dy = sy - b_bottom;
+                break;
+            case RESIZE_TR:
+                anchor_x = b_left;  anchor_y = b_bottom;
+                grab_dx = sx - b_right; grab_dy = sy - b_top;
+                break;
+            case RESIZE_TL:
+                anchor_x = b_right; anchor_y = b_bottom;
+                grab_dx = sx - b_left;  grab_dy = sy - b_top;
+                break;
+            default:
+                break;
+        }
+        return true;
+    }
+
+    if (active != RESIZE_NONE) {
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            Vector2 wp = GetWindowPosition();
+            float cx = wp.x + mp.x - grab_dx;
+            float cy = wp.y + mp.y - grab_dy;
+            float want_w = (active == RESIZE_BR || active == RESIZE_TR) ? (cx - anchor_x) : (anchor_x - cx);
+            float want_h = (active == RESIZE_BR || active == RESIZE_BL) ? (cy - anchor_y) : (anchor_y - cy);
+            float new_zoom = renderer_compute_resize_zoom(unit_body_w, unit_body_h, want_w, want_h);
+
+            if (fabsf(new_zoom - L->zoom) >= 0.005f) {
+                MarkeeLayout next = renderer_compute_layout(L->width, L->height, new_zoom,
+                                                            L->pixel_shape, L->dpi, 0, 0);
+                next.borderless = L->borderless;
+                next.case_theme = L->case_theme;
+                renderer_apply_borderless_margins(&next);
+
+                int nx = (int)roundf((active == RESIZE_BR || active == RESIZE_TR)
+                                         ? (anchor_x - next.body_x)
+                                         : (anchor_x - (next.body_x + next.body_w)));
+                int ny = (int)roundf((active == RESIZE_BR || active == RESIZE_BL)
+                                         ? (anchor_y - next.body_y)
+                                         : (anchor_y - (next.body_y + next.body_h)));
+
+                if (next.window_w != L->window_w || next.window_h != L->window_h) {
+                    SetWindowSize(next.window_w, next.window_h);
+                }
+                if (nx != (int)roundf(wp.x) || ny != (int)roundf(wp.y)) {
+                    SetWindowPosition(nx, ny);
+                }
+                *L = next;
+            }
+            return true;
+        } else {
+            bool changed = fabsf(L->zoom - start_zoom) >= 0.005f;
+            active = RESIZE_NONE;
+            if (out_finished) *out_finished = changed;
+            return false;
+        }
+    }
+
+    return false;
+}
+
 bool renderer_handle_drag(const MarkeeLayout *L) {
     static bool dragging = false;
     static Vector2 grab_offset = {0.0f, 0.0f};

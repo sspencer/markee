@@ -323,6 +323,19 @@ static void test_layout_sizing(void) {
     assert(renderer_parse_case_theme("retro", &th) && th == MARKEE_CASE_RETRO);
     assert(renderer_parse_case_theme("beige", &th) && th == MARKEE_CASE_RETRO);
     assert(!renderer_parse_case_theme("neon", &th));
+
+    /* Corner-drag resize zoom: preserves aspect ratio & pixel count, clamps to min/max */
+    MarkeeLayout base = renderer_compute_layout(72, 16, 1.0f, MARKEE_PIXEL_SQUARE, 110.0f, 0, 0);
+    float z_grow = renderer_compute_resize_zoom(base.body_w, base.body_h,
+                                                base.body_w * 1.5f, base.body_h * 1.5f);
+    assert(fabsf(z_grow - 1.50f) < 0.001f);
+    MarkeeLayout grown = renderer_compute_layout(base.width, base.height, z_grow,
+                                                 base.pixel_shape, base.dpi, 0, 0);
+    assert(grown.width == base.width && grown.height == base.height);
+    assert(fabsf((grown.body_w / grown.body_h) - (base.body_w / base.body_h)) < 0.001f);
+    assert(fabsf(renderer_compute_resize_zoom(base.body_w, base.body_h, -50.0f, -50.0f) - MARKEE_MIN_ZOOM) < 0.001f);
+    assert(fabsf(renderer_compute_resize_zoom(base.body_w, base.body_h,
+                                              base.body_w * 50.0f, base.body_h * 50.0f) - MARKEE_MAX_ZOOM) < 0.001f);
     assert(strcmp(renderer_case_theme_name(MARKEE_CASE_ORANGE), "orange") == 0);
 
     printf("[PASS] layout physical sizing, zoom, pixel shape, custom resolution, placement, and case themes\n");

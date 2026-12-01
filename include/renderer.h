@@ -137,6 +137,17 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
 /* Toggle the OS always-on-top window flag at runtime. */
 void renderer_set_always_on_top(bool enabled);
 
+/* Compute the aspect-locked zoom factor from desired enclosure dimensions (want_w, want_h)
+ * given unit (zoom=1.0) enclosure dimensions, clamped to MARKEE_MIN_ZOOM..MARKEE_MAX_ZOOM
+ * and rounded to 0.01 so config.ini's `zoom = X.XX` reproduces the exact window size. */
+float renderer_compute_resize_zoom(float unit_body_w, float unit_body_h,
+                                   float want_w, float want_h);
+
+/* Handle corner-drag window resizing while preserving aspect ratio and pixel count.
+ * Updates *layout in place; sets *out_finished (if non-NULL) to true on the frame a resize
+ * completes with a changed zoom. Returns true while a corner resize is active. */
+bool renderer_handle_resize(MarkeeLayout *layout, bool *out_finished);
+
 /* Handle click-and-drag window repositioning when running in --borderless mode.
  * Returns true while a drag gesture is actively moving the window. */
 bool renderer_handle_drag(const MarkeeLayout *layout);
