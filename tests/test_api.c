@@ -2312,6 +2312,156 @@ static void test_notify_ttl_api(void) {
     printf("[PASS] transient notifications (POST /notify, POST /draw?ttl, auto-restore, DELETE /notify)\n");
 }
 
+static void test_draw_clear_after_api(void) {
+    MarkeeDisplay disp;
+    assert(display_init(&disp, 72, 16, false));
+    MarkeeAudio *audio = audio_create(false);
+    assert(audio != NULL);
+    MarkeeServer *srv = server_start_ex(&disp, audio, "127.0.0.1", 0, NULL);
+    assert(srv != NULL);
+    uint16_t port = server_get_port(srv);
+    uint8_t pr, pg, pb;
+
+    /* 1. Start with solid blue, then POST /draw?clear_after=3 (solid red) */
+    HttpResp r = do_request(port, "POST", "/fill?color=blue", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+    display_tick(&disp, 1.0);
+
+    const char *red_draw = "[{\"op\":\"clear\",\"color\":\"red\"}]";
+    r = do_request(port, "POST", "/draw?clear_after=3", "application/json", red_draw, strlen(red_draw));
+    assert(r.status == 200);
+    assert(strstr((char *)r.body, "\"clear_after_sec\":3.00") != NULL);
+    free(r.body);
+
+    /* Non-drawing requests must NOT cancel clear_after */
+    r = do_request(port, "POST", "/alert/ding", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+    r = do_request(port, "POST", "/brightness?value=80", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+    r = do_request(port, "GET", "/info", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+
+    /* Invalid /draw (400) must NOT cancel clear_after */
+    const char *bad_draw = "[{\"op\":\"bogus\"}]";
+    r = do_request(port, "POST", "/draw", "application/json", bad_draw, strlen(bad_draw));
+    assert(r.status == 400);
+    free(r.body);
+
+    /* Still red before expiry */
+    display_tick(&disp, 3.5);
+    assert(display_get_pixel(&disp, 0, 0, &pr, &pg, &pb) == MARKEE_OK);
+    assert(pr == 255 && pg == 0 && pb == 0);
+
+    /* Clears to black (NOT previous blue) after expiry */
+    display_tick(&disp, 4.1);
+    assert(display_get_pixel(&disp, 0, 0, &pr, &pg, &pb) == MARKEE_OK);
+    assert(pr == 0 && pg == 0 && pb == 0);
+
+    /* 2. Subsequent /draw cancels clear_after */
+    r = do_request(port, "POST", "/draw?clear_after=2", "application/json", red_draw, strlen(red_draw));
+    assert(r.status == 200);
+    free(r.body);
+    const char *green_draw = "[{\"op\":\"clear\",\"color\":\"green\"}]";
+    r = do_request(port, "POST", "/draw", "application/json", green_draw, strlen(green_draw));
+    assert(r.status == 200);
+    free(r.body);
+    display_tick(&disp, 10.0);
+    assert(display_get_pixel(&disp, 0, 0, &pr, &pg, &pb) == MARKEE_OK);
+    assert(pr == 0 && pg == 255 && pb == 0);
+
+    /* 3. Subsequent /fill, /pixel, /frame.rgb, /demo on all cancel clear_after */
+    r = do_request(port, "POST", "/draw?clear_after=2", "application/json", red_draw, strlen(red_draw));
+    assert(r.status == 200);
+    free(r.body);
+    r = do_request(port, "POST", "/fill?color=blue", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+    display_tick(&disp, 15.0);
+    assert(display_get_pixel(&disp, 0, 0, &pr, &pg, &pb) == MARKEE_OK);
+    assert(pr == 0 && pg == 0 && pb == 255);
+
+    r = do_request(port, "POST", "/draw?clear_after=2", "application/json", red_draw, strlen(red_draw));
+    assert(r.status == 200);
+    free(r.body);
+    r = do_request(port, "POST", "/pixel?x=0&y=0&color=white", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+    display_tick(&disp, 20.0);
+    assert(display_get_pixel(&disp, 0, 0, &pr, &pg, &pb) == MARKEE_OK);
+    assert(pr == 255 && pg == 255 && pb == 255);
+
+    r = do_request(port, "POST", "/draw?clear_after=2", "application/json", red_draw, strlen(red_draw));
+    assert(r.status == 200);
+    free(r.body);
+    uint8_t *raw = malloc(disp.frame_bytes);
+    assert(raw != NULL);
+    memset(raw, 42, disp.frame_bytes);
+    r = do_request(port, "POST", "/frame.rgb", "application/octet-stream", raw, disp.frame_bytes);
+    free(raw);
+    assert(r.status == 200);
+    free(r.body);
+    display_tick(&disp, 25.0);
+    assert(display_get_pixel(&disp, 0, 0, &pr, &pg, &pb) == MARKEE_OK);
+    assert(pr == 42 && pg == 42 && pb == 42);
+
+    r = do_request(port, "POST", "/draw?clear_after=2", "application/json", red_draw, strlen(red_draw));
+    assert(r.status == 200);
+    free(r.body);
+    r = do_request(port, "POST", "/demo?enabled=true", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+    display_tick(&disp, 30.0);
+    assert(display_is_demo_active(&disp));
+
+    /* 4. Scrolling text with clear_after stops scrolling and clears to black */
+    const char *scroll_draw = "[{\"op\":\"clear\"},{\"op\":\"text\",\"x\":0,\"y\":4,\"text\":\"LONG SCROLLING STATUS LINE FOR CLEAR TEST\",\"color\":\"white\",\"scroll\":true,\"speed\":20}]";
+    r = do_request(port, "POST", "/draw?clear_after=2", "application/json", scroll_draw, strlen(scroll_draw));
+    assert(r.status == 200);
+    free(r.body);
+    display_tick(&disp, 31.0);
+    display_tick(&disp, 33.0);
+    /* Verify entire framebuffer is black and scrolling stopped */
+    uint8_t *snap = malloc(disp.frame_bytes);
+    assert(snap != NULL);
+    assert(display_get_raw_rgb(&disp, snap, disp.frame_bytes));
+    for (size_t i = 0; i < disp.frame_bytes; i++) {
+        assert(snap[i] == 0);
+    }
+    free(snap);
+
+    /* 5. clear_after=0 disables auto-clear */
+    r = do_request(port, "POST", "/draw?clear_after=0", "application/json", red_draw, strlen(red_draw));
+    assert(r.status == 200);
+    assert(strstr((char *)r.body, "clear_after_sec") == NULL);
+    free(r.body);
+    display_tick(&disp, 100.0);
+    assert(display_get_pixel(&disp, 0, 0, &pr, &pg, &pb) == MARKEE_OK);
+    assert(pr == 255 && pg == 0 && pb == 0);
+
+    /* 6. Validation errors */
+    const char *bad_urls[] = {
+        "/draw?clear_after=-1",
+        "/draw?clear_after=nan",
+        "/draw?clear_after=86401",
+        "/draw?clear_after=abc",
+        "/draw?ttl=5&clear_after=5"
+    };
+    for (size_t i = 0; i < sizeof(bad_urls) / sizeof(bad_urls[0]); i++) {
+        r = do_request(port, "POST", bad_urls[i], "application/json", red_draw, strlen(red_draw));
+        assert(r.status == 400);
+        free(r.body);
+    }
+
+    server_stop(srv);
+    audio_destroy(audio);
+    display_destroy(&disp);
+    printf("[PASS] POST /draw?clear_after (auto-clear, cancel on write, scroll stop, validation)\n");
+}
+
 static void test_widgets_api(void) {
     MarkeeDisplay disp;
     assert(display_init(&disp, 72, 16, false));
@@ -3335,6 +3485,7 @@ int main(void) {
     test_draw_image_op();
     test_events_api();
     test_notify_ttl_api();
+    test_draw_clear_after_api();
     test_widgets_api();
     test_ini_config();
     test_cli_client();

@@ -188,6 +188,10 @@ typedef struct {
     MarkeeTransitionState trans;
     int pending_alert_sound;            /* 0=none, 1..3=pending sound from autonomous widget */
     MarkeeNotifyState notify;
+    bool clear_after_active;
+    double clear_after_sec;
+    bool clear_after_has_start_time;
+    double clear_after_start_time;
     MarkeeRecordState rec;
     MarkeeEvent events[MARKEE_EVENT_RING_CAP];
     size_t event_head;
@@ -270,6 +274,11 @@ void display_notify_begin_unlocked(MarkeeDisplay *disp, double ttl_sec);
 void display_notify_cancel_unlocked(MarkeeDisplay *disp);
 bool display_notify_dismiss(MarkeeDisplay *disp);
 bool display_get_notify_status(MarkeeDisplay *disp, double *out_ttl, double *out_remaining);
+
+/* Delayed auto-clear support: clear the display to black after clear_after_sec unless
+ * cancelled by a subsequent framebuffer write. */
+void display_clear_after_begin_unlocked(MarkeeDisplay *disp, double clear_after_sec);
+void display_clear_after_cancel_unlocked(MarkeeDisplay *disp);
 
 /* Idle dimming / night mode (GUI brightness dims after timeout_sec of no writes). */
 void display_set_idle_dim(MarkeeDisplay *disp, double timeout_sec, uint8_t idle_brightness);

@@ -27,7 +27,7 @@ A [Claude Code hook](https://docs.claude.com/en/docs/claude-code/hooks) that str
 - Live tool activity on `PostToolUse`: **Read N: files**, **Edit N: files**, **Ran: command**, `TodoWrite` tasks, subagents, plus latest thinking / narration tailed incrementally from `transcript_path`
 - Tool failure details on `PostToolUseFailure`
 - **NEEDS YOU** (orange, with a chime, plus the message on 3-line panels) on `Notification` or `AskUserQuestion`
-- **DONE** with turn duration and action counts (green, with a ding) on `Stop`
+- **DONE** with turn duration and action counts (green, with a ding) on `Stop`, automatically clearing after 30s if nothing else draws
 
 The top row shows `PROJECT` (or `LABEL:PROJECT` when `--label` / `MARKEE_LABEL` / `config.ini` `label` is set) plus compact `R`/`E`/`C` counters when they fit. Long lines scroll **once** (`scroll: 1`) and rest left-aligned with the right side clipped—no line ever scrolls continuously. The hook reads `~/.config/markee/config.ini` defaults, supports `--discover` / `MARKEE_HOST=auto` for mDNS/Bonjour LAN discovery, waits at most 2 seconds, and always exits 0.
 
@@ -53,7 +53,7 @@ Try it without Claude Code:
 echo '{"hook_event_name":"PostToolUse","cwd":"/src/myapp","session_id":"t","tool_name":"Edit","tool_input":{"file_path":"/src/myapp/main.c"}}' | python3 examples/claude_hook.py --label laptop
 ```
 
-Add `--mute` for silent updates, `--label <name>` to identify the machine, `--discover` (or `MARKEE_HOST=auto`) for LAN discovery, `--speed <px/s>`, or `--max-chars <n>`.
+Add `--mute` for silent updates, `--label <name>` to identify the machine, `--discover` (or `MARKEE_HOST=auto`) for LAN discovery, `--speed <px/s>`, `--max-chars <n>`, or `--clear-after <sec>` (default `30`, `0` disables auto-clear on `Stop`).
 
 ### antigravity_hook.py
 
@@ -65,7 +65,7 @@ A [Google Antigravity hook](https://antigravity.google/docs/hooks) that streams 
 - **Thinking** with elapsed time and the latest thought or progress note on `PreInvocation` and `PostInvocation` (tailed incrementally from `transcriptPath`)
 - Live tool activity on `PostToolUse`: **Read N: files**, **Edit N: files**, **Ran: command**, checklist steps, subagents, and tool errors, plus compact `R`/`E`/`C` counters in the header
 - **NEEDS YOU** (orange, with a chime, plus the question on 3-line panels) when Antigravity calls `ask_question`
-- **DONE** with turn duration and action counts (green, with a ding), **CANCELED** (slate), or **ERROR** (red, with a bell) on `Stop`
+- **DONE** with turn duration and action counts (green, with a ding), **CANCELED** (slate), or **ERROR** (red, with a bell) on `Stop`, automatically clearing after 30s if nothing else draws
 
 Lines that fit stay static; any overflowing line scrolls **once** (`scroll: 1`) and then rests left-aligned with the right side clipped—no line ever scrolls continuously. The hook never blocks Antigravity or changes tool permissions: it waits at most 2 seconds for markee, always writes valid hook JSON to stdout, and always exits 0.
 
@@ -112,7 +112,7 @@ Try it without Antigravity:
 echo '{"hookEventName":"PostToolUse","cwd":"/src/myapp","conversationId":"t","toolCall":{"name":"edit_file","args":{"Path":"/src/myapp/main.c"}}}' | python3 examples/antigravity_hook.py
 ```
 
-Add `--mute` for silent updates, `--label <name>` (or `MARKEE_LABEL` / `config.ini` `label`) to prefix the header with the computer name (`LABEL:PROJECT`), `--discover` (or `MARKEE_HOST=auto`) to auto-discover a LAN display broadcast with `markee --advertise`, `--speed <px/s>` to tune the single-pass scroll speed, or `--max-chars <n>` to cap long lines.
+Add `--mute` for silent updates, `--label <name>` (or `MARKEE_LABEL` / `config.ini` `label`) to prefix the header with the computer name (`LABEL:PROJECT`), `--discover` (or `MARKEE_HOST=auto`) to auto-discover a LAN display broadcast with `markee --advertise`, `--speed <px/s>` to tune the single-pass scroll speed, `--max-chars <n>` to cap long lines, or `--clear-after <sec>` to change the `Stop` auto-clear delay (default `30`, `0` disables).
 
 ### skills/markee-status
 

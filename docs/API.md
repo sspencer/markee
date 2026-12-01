@@ -87,7 +87,7 @@ curl -o capture.png http://127.0.0.1:7433/frame
 |---|---|---|---|
 | **Status** | `GET` | [`/info`](#get-info) (`/`, `/api/info`) | Resolution, settings, audio readiness, frame counter |
 | **Web UI** | `GET` | [`/ui`](#web-playground) (`/ui/`) | Built-in single-page browser studio (live preview, `/draw` editor, GIF/PNG dropzone, alerts) |
-| **Drawing** | `POST` `PUT` | [`/draw`](#post-draw) (`/api/draw`) | Run an atomic JSON batch of shapes, pixels, text, and images (optional `?ttl=<sec>`) |
+| **Drawing** | `POST` `PUT` | [`/draw`](#post-draw) (`/api/draw`) | Run an atomic JSON batch of shapes, pixels, text, and images (optional `?ttl=<sec>` or `?clear_after=<sec>`) |
 | **Notify** | `GET` `POST` `PUT` `DELETE` | [`/notify`](#post-notify) (`/api/notify`) | Show a transient notification banner or draw batch for `ttl` seconds, then restore prior state |
 | **Frames** | `GET` | [`/frame`](#get-frame) (`/frame.png`, `/frame.rgb`, `/api/frame`) | Read displayed pixels as a PNG or raw RGB24 |
 | | `POST` `PUT` | [`/frame`](#post-frame) (`/frame.png`, `/frame.rgb`, `/api/frame`) | Replace the entire frame with a PNG or raw RGB24 |
@@ -273,6 +273,7 @@ curl -X POST http://127.0.0.1:7433/draw -H "Content-Type: application/json" -d '
 
 **Optional query parameters on `POST /draw`:**
 - `?ttl=<sec>` (`0..86400`) — display the batch temporarily and automatically restore the previous display state when the timer expires.
+- `?clear_after=<sec>` (`0..86400`, `0` disables) — clear the display to black (and stop any active scroll, widget, GIF, or transition) after `<sec>` seconds unless another framebuffer write (`/draw`, `/notify`, `/frame`, `/fill`, `/pixel`, `/clear`, `/animate`, or `/demo` on) occurs first. Cannot be combined with `?ttl=`. When active, the response includes `"clear_after_sec"`.
 - `?transition=<fade|dip|slide-left|slide-right|slide-up|slide-down|wipe|wipe-left|wipe-up|wipe-down|split|center-out|blinds|dissolve>&transition_ms=<50..5000>` — animate the switch from the previous frame to the new frame (default `250` ms). Effects:
   - `fade` (alias `crossfade`): crossfade; `dip` (alias `dip-black`): fade out to black, then fade the new frame in.
   - `slide-left|right|up|down` (alias `slide` = `slide-left`): the new frame pushes the old one off in that direction (eased).

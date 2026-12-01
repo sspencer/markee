@@ -11,7 +11,8 @@ height 24+) to show:
     checklist steps, subagents, and tool errors)
   - NEEDS YOU (orange, with a chime) when Antigravity calls ask_question
   - DONE with turn duration & action counts (green, with a ding), CANCELED (slate),
-    or ERROR (red, with a bell) on Stop
+    or ERROR (red, with a bell) on Stop, auto-clearing after 30s (--clear-after)
+    if nothing else draws
 
 Lines that fit stay static; any overflowing status/detail line scrolls once
 (scroll: 1) and then rests left-aligned with the right side clipped. No line
@@ -81,6 +82,7 @@ MDNS_SERVICE = "_markee._tcp.local."
 MDNS_CACHE_TTL = 60.0
 DEFAULT_SCROLL_SPEED = 26
 DEFAULT_MAX_CHARS = 140
+DEFAULT_CLEAR_AFTER = 30.0
 MAX_TRANSCRIPT_TAIL_BYTES = 65536
 
 # Exact proportional glyph widths (0x20..0x7E) matching markee's FONT5X7 in src/draw.c
@@ -975,6 +977,7 @@ def handle(
     mute: bool,
     scroll_speed: int,
     max_chars: int,
+    clear_after: float = DEFAULT_CLEAR_AFTER,
 ) -> None:
     name = str(event.get("hookEventName") or "")
     if not name:
@@ -1121,7 +1124,8 @@ def handle(
         detail = ""
 
     ops = screen(project, label, counts_tag, icon, color, primary, detail, size, scroll_speed, max_chars)
-    request(base_url, token, "/draw", ops)
+    draw_path = f"/draw?clear_after={min(float(clear_after), 86400.0):g}" if (name == "Stop" and clear_after > 0) else "/draw"
+    request(base_url, token, draw_path, ops)
     if sound and not mute:
         request(base_url, token, f"/alert/{sound}", {})
 
@@ -1155,6 +1159,12 @@ def main() -> int:
         default=DEFAULT_MAX_CHARS,
         help="Maximum characters per status line (default: 140)",
     )
+    parser.add_argument(
+        "--clear-after",
+        type=float,
+        default=DEFAULT_CLEAR_AFTER,
+        help="Seconds to auto-clear the Stop screen if nothing else draws (default: 30, 0 disables)",
+    )
     args = parser.parse_args()
     event: Dict[str, Any] = {}
     try:
@@ -1182,13 +1192,13 @@ def main() -> int:
                 base_url = default_url(cfg)
             if base_url:
                 try:
-                    handle(event, base_url, token, label, args.mute, args.speed, args.max_chars)
+                    handle(event, base_url, token, label, args.mute, args.speed, args.max_chars, args.clear_after)
                 except Exception:  # noqa: BLE001 - retry once with fresh mDNS lookup if cached IP changed
                     if used_mdns:
                         invalidate_mdns_cache()
                         fresh = discover_mdns_url(args.discover or None)
                         if fresh and fresh != base_url:
-                            handle(event, fresh, token, label, args.mute, args.speed, args.max_chars)
+                            handle(event, fresh, token, label, args.mute, args.speed, args.max_chars, args.clear_after)
     except Exception:  # noqa: BLE001 - a display problem must never disturb Antigravity
         pass
     print(json.dumps(hook_response(event)))

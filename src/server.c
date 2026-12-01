@@ -1146,7 +1146,7 @@ static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest 
     MarkeeDisplay *disp = srv->disp;
     bool ka = req->keep_alive;
 
-    /* POST or PUT /draw (and /api/draw): JSON array of one or more draw ops (optional ?ttl=<sec>) */
+    /* POST or PUT /draw (and /api/draw): JSON array of one or more draw ops (optional ?ttl=<sec> or ?clear_after=<sec>) */
     if ((strcmp(req->method, "POST") == 0 || strcmp(req->method, "PUT") == 0) &&
         (strcmp(req->path, "/draw") == 0 || strcmp(req->path, "/api/draw") == 0)) {
         if (!req->body || req->body_len == 0) {
@@ -1166,6 +1166,23 @@ static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest 
             }
             ttl_sec = d;
         }
+        double clear_after_sec = 0.0;
+        char clear_val[32];
+        if (query_get(req->query, "clear_after", clear_val, sizeof(clear_val))) {
+            char *end = NULL;
+            double d = strtod(clear_val, &end);
+            if (end == clear_val || *end != '\0' || !(d >= 0.0 && d <= 86400.0)) {
+                send_json(fd, 400, "Bad Request",
+                          "{\"error\":\"clear_after must be a number in 0..86400 seconds\"}", ka);
+                return true;
+            }
+            clear_after_sec = d;
+        }
+        if (ttl_sec > 0.0 && clear_after_sec > 0.0) {
+            send_json(fd, 400, "Bad Request",
+                      "{\"error\":\"ttl and clear_after cannot be used together\"}", ka);
+            return true;
+        }
         MarkeeTransitionType tr_type = MARKEE_TRANS_NONE;
         int tr_ms = 250;
         if (!extract_transition_params(req, &tr_type, &tr_ms)) {
@@ -1182,8 +1199,9 @@ static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest 
 
         int executed = 0;
         char err[256] = {0};
-        if (!draw_exec_json_ttl(disp, (const char *)req->body, req->body_len, ttl_sec,
-                                &executed, err, sizeof(err))) {
+        if (!draw_exec_json_ex(disp, (const char *)req->body, req->body_len,
+                               ttl_sec, clear_after_sec,
+                               &executed, err, sizeof(err))) {
             free(tr_from);
             send_error(fd, 400, "Bad Request", err[0] ? err : "invalid draw request", ka);
             return true;
@@ -1195,6 +1213,8 @@ static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest 
         char json[160];
         if (ttl_sec > 0.0) {
             snprintf(json, sizeof(json), "{\"ok\":true,\"ops\":%d,\"ttl_sec\":%.2f}", executed, ttl_sec);
+        } else if (clear_after_sec > 0.0) {
+            snprintf(json, sizeof(json), "{\"ok\":true,\"ops\":%d,\"clear_after_sec\":%.2f}", executed, clear_after_sec);
         } else {
             snprintf(json, sizeof(json), "{\"ok\":true,\"ops\":%d}", executed);
         }

@@ -10,7 +10,8 @@ dimensions via GET /info (2 lines at height 16, 3 lines at height 24+) to show:
     TodoWrite tasks, subagents, plus latest thinking / narration from transcript_path)
   - Tool failure details on PostToolUseFailure
   - NEEDS YOU (orange, with a chime) on Notification or AskUserQuestion
-  - DONE with turn duration & action counts (green, with a ding) on Stop
+  - DONE with turn duration & action counts (green, with a ding) on Stop,
+    auto-clearing after 30s (--clear-after) if nothing else draws
 
 Header row shows PROJECT (or LABEL:PROJECT when --label / MARKEE_LABEL / config.ini
 label is set) plus compact R/E/C counters when they fit.
@@ -66,6 +67,7 @@ MDNS_SERVICE = "_markee._tcp.local."
 MDNS_CACHE_TTL = 60.0
 DEFAULT_SCROLL_SPEED = 26
 DEFAULT_MAX_CHARS = 140
+DEFAULT_CLEAR_AFTER = 30.0
 MAX_TRANSCRIPT_TAIL_BYTES = 65536
 
 # Exact proportional glyph widths (0x20..0x7E) matching markee's FONT5X7 in src/draw.c
@@ -891,6 +893,7 @@ def handle(
     mute: bool,
     scroll_speed: int,
     max_chars: int,
+    clear_after: float = DEFAULT_CLEAR_AFTER,
 ) -> None:
     name = str(event.get("hook_event_name") or "")
     if not name:
@@ -969,7 +972,8 @@ def handle(
     info = request(base_url, token, "/info")
     size = (int(info["width"]), int(info["height"]))
     ops = screen(project, label, counts_tag, icon, color, primary, detail, size, scroll_speed, max_chars)
-    request(base_url, token, "/draw", ops)
+    draw_path = f"/draw?clear_after={min(float(clear_after), 86400.0):g}" if (name == "Stop" and clear_after > 0) else "/draw"
+    request(base_url, token, draw_path, ops)
     if sound and not mute:
         request(base_url, token, f"/alert/{sound}", {})
 
@@ -1003,6 +1007,12 @@ def main() -> int:
         default=DEFAULT_MAX_CHARS,
         help="Maximum characters per status line (default: 140)",
     )
+    parser.add_argument(
+        "--clear-after",
+        type=float,
+        default=DEFAULT_CLEAR_AFTER,
+        help="Seconds to auto-clear the Stop screen if nothing else draws (default: 30, 0 disables)",
+    )
     try:
         args = parser.parse_args()
     except SystemExit:  # argparse exits 2, which would block a prompt or keep Claude from stopping
@@ -1032,13 +1042,13 @@ def main() -> int:
                 base_url = default_url(cfg)
             if base_url:
                 try:
-                    handle(parsed, base_url, token, label, args.mute, args.speed, args.max_chars)
+                    handle(parsed, base_url, token, label, args.mute, args.speed, args.max_chars, args.clear_after)
                 except Exception:  # noqa: BLE001 - retry once with fresh mDNS lookup if cached IP changed
                     if used_mdns:
                         invalidate_mdns_cache()
                         fresh = discover_mdns_url(args.discover or None)
                         if fresh and fresh != base_url:
-                            handle(parsed, fresh, token, label, args.mute, args.speed, args.max_chars)
+                            handle(parsed, fresh, token, label, args.mute, args.speed, args.max_chars, args.clear_after)
     except Exception:  # noqa: BLE001 - a display problem must never disturb Claude Code
         pass
     return 0

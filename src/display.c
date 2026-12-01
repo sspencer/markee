@@ -145,6 +145,7 @@ static void stop_transition_unlocked(MarkeeDisplay *disp) {
 
 static void stop_active_unlocked(MarkeeDisplay *disp) {
     display_notify_cancel_unlocked(disp);
+    display_clear_after_cancel_unlocked(disp);
     stop_scroll_unlocked(disp);
     stop_widget_unlocked(disp);
     display_stop_gif_unlocked(disp);
@@ -342,6 +343,21 @@ void display_notify_cancel_unlocked(MarkeeDisplay *disp) {
     disp->notify.active = false;
     disp->notify.has_start_time = false;
     disp->notify.duration_sec = 0.0;
+}
+
+void display_clear_after_cancel_unlocked(MarkeeDisplay *disp) {
+    if (!disp) return;
+    disp->clear_after_active = false;
+    disp->clear_after_has_start_time = false;
+    disp->clear_after_sec = 0.0;
+}
+
+void display_clear_after_begin_unlocked(MarkeeDisplay *disp, double clear_after_sec) {
+    if (!disp || clear_after_sec <= 0.0) return;
+    disp->clear_after_active = true;
+    disp->clear_after_sec = clear_after_sec;
+    disp->clear_after_has_start_time = disp->has_tick_time;
+    disp->clear_after_start_time = disp->has_tick_time ? disp->last_tick_time : 0.0;
 }
 
 void display_notify_begin_unlocked(MarkeeDisplay *disp, double ttl_sec) {
@@ -1551,6 +1567,16 @@ void display_tick(MarkeeDisplay *disp, double time_sec) {
             disp->notify.has_start_time = true;
         } else if ((time_sec - disp->notify.start_time) >= disp->notify.duration_sec) {
             display_notify_restore_unlocked(disp);
+        }
+    }
+    if (disp->clear_after_active) {
+        if (!disp->clear_after_has_start_time) {
+            disp->clear_after_start_time = time_sec;
+            disp->clear_after_has_start_time = true;
+        } else if ((time_sec - disp->clear_after_start_time) >= disp->clear_after_sec) {
+            stop_active_unlocked(disp);
+            memset(disp->pixels, 0, disp->frame_bytes);
+            disp->demo_active = false;
         }
     }
     if (disp->trans.type != MARKEE_TRANS_NONE) {

@@ -43,4 +43,10 @@ bool draw_exec_json(MarkeeDisplay *disp, const char *json_body, size_t json_len,
 bool draw_exec_json_ttl(MarkeeDisplay *disp, const char *json_body, size_t json_len,
                         double ttl_sec, int *out_ops_executed, char *err_buf, size_t err_size);
 
+/* Extended variant supporting ttl_sec (restore previous state on expiry) or
+ * clear_after_sec (clear display to black on expiry unless another draw occurs). */
+bool draw_exec_json_ex(MarkeeDisplay *disp, const char *json_body, size_t json_len,
+                       double ttl_sec, double clear_after_sec,
+                       int *out_ops_executed, char *err_buf, size_t err_size);
+
 #endif /* MARKEE_DRAW_H */
