@@ -203,17 +203,17 @@ int main(int argc, char **argv) {
     if (!skip_config) {
         if (explicit_config) {
             snprintf(active_config_path, sizeof(active_config_path), "%s", explicit_config);
-            char cerr[256] = {0};
+            char cerr[512] = {0};
             if (!markee_config_load_file(active_config_path, &cfg, NULL, cerr, sizeof(cerr))) {
                 fprintf(stderr, "Config error (%s): %s\n", active_config_path, cerr);
                 return 1;
             }
         } else if (markee_config_default_path(active_config_path, sizeof(active_config_path))) {
             bool not_found = false;
-            char cerr[256] = {0};
+            char cerr[512] = {0};
             if (!markee_config_load_file(active_config_path, &cfg, &not_found, cerr, sizeof(cerr)) &&
                 !not_found) {
-                fprintf(stderr, "Warning: ignoring %s (%s)\n", active_config_path, cerr);
+                fprintf(stderr, "Warning: %s (%s)\n", active_config_path, cerr);
             }
         }
     }
@@ -591,10 +591,15 @@ int main(int argc, char **argv) {
                 display_clear(&display, true);
             }
             if (hotkey(KEY_D)) {
-                display_set_demo(&display, !display_is_demo_active(&display));
+                bool next = !display_is_demo_active(&display);
+                display_set_demo(&display, next);
+                printf("demo = %s\n", next ? "true" : "false");
+                fflush(stdout);
             }
             if (hotkey(KEY_K)) {
                 layout.case_theme = (MarkeeCaseTheme)((layout.case_theme + 1) % MARKEE_CASE_COUNT);
+                printf("case = %s\n", renderer_case_theme_name(layout.case_theme));
+                fflush(stdout);
             }
             if (hotkey(KEY_M)) {
                 bool en = false;
@@ -602,6 +607,7 @@ int main(int argc, char **argv) {
                 display_get_monochrome(&display, &en, &mr, &mg, &mb);
                 if (en) {
                     display_set_monochrome(&display, false, 0, 0, 0);
+                    printf("monochrome = off\n");
                 } else {
                     if (mr == 0 && mg == 0 && mb == 0) {
                         mr = mono_color.r;
@@ -609,10 +615,14 @@ int main(int argc, char **argv) {
                         mb = mono_color.b;
                     }
                     display_set_monochrome(&display, true, mr, mg, mb);
+                    printf("monochrome = #%02x%02x%02x\n", mr, mg, mb);
                 }
+                fflush(stdout);
             }
             if (hotkey(KEY_P)) {
                 layout.pixel_shape = (MarkeePixelShape)((layout.pixel_shape + 1) % MARKEE_PIXEL_COUNT);
+                printf("shape = %s\n", renderer_pixel_shape_name(layout.pixel_shape));
+                fflush(stdout);
             }
             if (hotkey(KEY_R)) {
                 bool rec_active = false;
@@ -642,14 +652,22 @@ int main(int argc, char **argv) {
             if (hotkey(KEY_T)) {
                 always_on_top = !always_on_top;
                 renderer_set_always_on_top(always_on_top);
+                printf("always_on_top = %s\n", always_on_top ? "true" : "false");
+                fflush(stdout);
             }
             if (hotkey(KEY_EQUAL) || hotkey(KEY_KP_ADD)) {
                 uint8_t b = display_get_brightness(&display);
-                display_set_brightness(&display, b > 90 ? 100 : (uint8_t)(b + 10));
+                uint8_t next = b > 90 ? 100 : (uint8_t)(b + 10);
+                display_set_brightness(&display, next);
+                printf("brightness = %u\n", (unsigned)next);
+                fflush(stdout);
             }
             if (hotkey(KEY_MINUS) || hotkey(KEY_KP_SUBTRACT)) {
                 uint8_t b = display_get_brightness(&display);
-                display_set_brightness(&display, b < 10 ? 0 : (uint8_t)(b - 10));
+                uint8_t next = b < 10 ? 0 : (uint8_t)(b - 10);
+                display_set_brightness(&display, next);
+                printf("brightness = %u\n", (unsigned)next);
+                fflush(stdout);
             }
 
             double now = GetTime();

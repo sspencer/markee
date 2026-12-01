@@ -4,6 +4,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -135,9 +136,36 @@ static void strip_inline_comment(char *s) {
     }
 }
 
+static void append_err(char *err_buf, size_t err_size, size_t *err_len,
+                       const char *fmt, ...) {
+    if (!err_buf || err_size == 0 || *err_len + 1 >= err_size) return;
+    if (*err_len > 0) {
+        int sep = snprintf(err_buf + *err_len, err_size - *err_len, "; ");
+        if (sep > 0) {
+            size_t avail = err_size - 1 - *err_len;
+            *err_len += (size_t)sep < avail ? (size_t)sep : avail;
+        }
+        if (*err_len + 1 >= err_size) return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(err_buf + *err_len, err_size - *err_len, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        size_t avail = err_size - 1 - *err_len;
+        *err_len += (size_t)n < avail ? (size_t)n : avail;
+    }
+}
+
 bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                                 char *err_buf, size_t err_size) {
     if (!text || !cfg) return false;
+    if (err_buf && err_size > 0) err_buf[0] = '\0';
+
+    MarkeeConfig def;
+    markee_config_defaults(&def);
+    bool ok = true;
+    size_t err_len = 0;
 
     int line_no = 0;
     const char *p = text;
@@ -146,37 +174,34 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
         const char *nl = strchr(p, '\n');
         size_t len = nl ? (size_t)(nl - p) : strlen(p);
         if (len > 0 && p[len - 1] == '\r') len--;
+        const char *line_start = p;
+        p = nl ? nl + 1 : p + strlen(p);
 
         char line[512];
         if (len >= sizeof(line)) {
-            if (err_buf && err_size > 0) {
-                snprintf(err_buf, err_size, "line %d: line too long", line_no);
-            }
-            return false;
+            append_err(err_buf, err_size, &err_len, "line %d: line too long", line_no);
+            ok = false;
+            continue;
         }
-        memcpy(line, p, len);
+        memcpy(line, line_start, len);
         line[len] = '\0';
-        p = nl ? nl + 1 : p + strlen(p);
 
         char *s = trim_ws(line);
         if (*s == '\0' || *s == '#' || *s == ';') continue;
         if (*s == '[') {
             char *rb = strchr(s, ']');
             if (!rb) {
-                if (err_buf && err_size > 0) {
-                    snprintf(err_buf, err_size, "line %d: unterminated section header", line_no);
-                }
-                return false;
+                append_err(err_buf, err_size, &err_len, "line %d: unterminated section header", line_no);
+                ok = false;
             }
             continue;
         }
 
         char *eq = strchr(s, '=');
         if (!eq) {
-            if (err_buf && err_size > 0) {
-                snprintf(err_buf, err_size, "line %d: expected 'key = value'", line_no);
-            }
-            return false;
+            append_err(err_buf, err_size, &err_len, "line %d: expected 'key = value'", line_no);
+            ok = false;
+            continue;
         }
         *eq = '\0';
         char *key = trim_ws(s);
@@ -193,21 +218,32 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
 
         if (strcasecmp(key, "resolution") == 0) {
             if (!markee_parse_resolution(val, &cfg->width, &cfg->height)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid resolution '%s'", line_no, val);
-                return false;
+                cfg->width = def.width;
+                cfg->height = def.height;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid resolution '%s', using default %dx%d",
+                           line_no, val, def.width, def.height);
+                ok = false;
             }
         } else if (strcasecmp(key, "zoom") == 0) {
             char *end = NULL;
             float z = strtof(val, &end);
             if (end == val || *end != '\0' || !(z >= MARKEE_MIN_ZOOM && z <= MARKEE_MAX_ZOOM)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid zoom '%s'", line_no, val);
-                return false;
+                cfg->zoom = def.zoom;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid zoom '%s', using default %.1f",
+                           line_no, val, def.zoom);
+                ok = false;
+            } else {
+                cfg->zoom = z;
             }
-            cfg->zoom = z;
         } else if (strcasecmp(key, "shape") == 0 || strcasecmp(key, "pixel_shape") == 0) {
             if (!renderer_parse_pixel_shape(val, &cfg->pixel_shape)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid shape '%s'", line_no, val);
-                return false;
+                cfg->pixel_shape = def.pixel_shape;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid shape '%s', using default '%s'",
+                           line_no, val, renderer_pixel_shape_name(def.pixel_shape));
+                ok = false;
             }
         } else if (strcasecmp(key, "monochrome") == 0 || strcasecmp(key, "mono") == 0) {
             if (*val == '\0' || strcasecmp(val, "off") == 0 || strcasecmp(val, "false") == 0 ||
@@ -216,8 +252,12 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
             } else if (draw_parse_color_string(val, &cfg->mono_color)) {
                 cfg->mono_enabled = true;
             } else {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid monochrome color '%s'", line_no, val);
-                return false;
+                cfg->mono_enabled = def.mono_enabled;
+                cfg->mono_color = def.mono_color;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid monochrome '%s', using default 'off'",
+                           line_no, val);
+                ok = false;
             }
         } else if (strcasecmp(key, "host") == 0) {
             if (*val) {
@@ -228,10 +268,14 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
             char *end = NULL;
             long port = strtol(val, &end, 10);
             if (end == val || *end != '\0' || port < 0 || port > 65535) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid port '%s'", line_no, val);
-                return false;
+                cfg->port = def.port;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid port '%s', using default %u",
+                           line_no, val, (unsigned)def.port);
+                ok = false;
+            } else {
+                cfg->port = (uint16_t)port;
             }
-            cfg->port = (uint16_t)port;
         } else if (strcasecmp(key, "token") == 0) {
             snprintf(cfg->token, sizeof(cfg->token), "%s", val);
         } else if (strcasecmp(key, "label") == 0) {
@@ -253,19 +297,29 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
             char *end = NULL;
             float d = strtof(val, &end);
             if (end == val || *end != '\0' || !(d >= 0.0f && d <= 10000.0f)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid dpi '%s'", line_no, val);
-                return false;
+                cfg->override_dpi = def.override_dpi;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid dpi '%s', using default 0",
+                           line_no, val);
+                ok = false;
+            } else {
+                cfg->override_dpi = d;
             }
-            cfg->override_dpi = d;
         } else if (strcasecmp(key, "always_on_top") == 0 || strcasecmp(key, "topmost") == 0) {
             if (!parse_bool_val(val, &cfg->always_on_top)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid boolean '%s'", line_no, val);
-                return false;
+                cfg->always_on_top = def.always_on_top;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.always_on_top ? "true" : "false");
+                ok = false;
             }
         } else if (strcasecmp(key, "borderless") == 0 || strcasecmp(key, "frameless") == 0) {
             if (!parse_bool_val(val, &cfg->borderless)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid boolean '%s'", line_no, val);
-                return false;
+                cfg->borderless = def.borderless;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.borderless ? "true" : "false");
+                ok = false;
             }
         } else if (strcasecmp(key, "position") == 0 || strcasecmp(key, "pos") == 0) {
             if (*val == '\0' || strcasecmp(val, "auto") == 0 || strcasecmp(val, "none") == 0) {
@@ -286,75 +340,119 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                     cfg->pos_y = tmp.pos_y;
                     if (!tmp.has_position) cfg->corner = tmp.corner;
                 } else {
-                    if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid position '%s'", line_no, val);
-                    return false;
+                    cfg->has_position = def.has_position;
+                    cfg->center_x = def.center_x;
+                    cfg->center_y = def.center_y;
+                    cfg->from_right = def.from_right;
+                    cfg->from_bottom = def.from_bottom;
+                    cfg->pos_x = def.pos_x;
+                    cfg->pos_y = def.pos_y;
+                    cfg->corner = def.corner;
+                    append_err(err_buf, err_size, &err_len,
+                               "line %d: invalid position '%s', using default 'auto'",
+                               line_no, val);
+                    ok = false;
                 }
             }
         } else if (strcasecmp(key, "corner") == 0) {
             if (!renderer_parse_corner(val, &cfg->corner)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid corner '%s'", line_no, val);
-                return false;
+                cfg->corner = def.corner;
+                cfg->has_position = def.has_position;
+                cfg->center_x = def.center_x;
+                cfg->center_y = def.center_y;
+                cfg->from_right = def.from_right;
+                cfg->from_bottom = def.from_bottom;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid corner '%s', using default 'center'",
+                           line_no, val);
+                ok = false;
+            } else {
+                cfg->has_position = false;
+                cfg->center_x = false;
+                cfg->center_y = false;
+                cfg->from_right = false;
+                cfg->from_bottom = false;
             }
-            cfg->has_position = false;
-            cfg->center_x = false;
-            cfg->center_y = false;
-            cfg->from_right = false;
-            cfg->from_bottom = false;
         } else if (strcasecmp(key, "case") == 0 || strcasecmp(key, "case_theme") == 0) {
             if (!renderer_parse_case_theme(val, &cfg->case_theme)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid case theme '%s'", line_no, val);
-                return false;
+                cfg->case_theme = def.case_theme;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid case theme '%s', using default '%s'",
+                           line_no, val, renderer_case_theme_name(def.case_theme));
+                ok = false;
             }
         } else if (strcasecmp(key, "idle_dim") == 0) {
             char *end = NULL;
             double sec = strtod(val, &end);
             if (end == val || *end != '\0' || !(sec >= 0.0 && sec <= 86400.0)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid idle_dim '%s'", line_no, val);
-                return false;
+                cfg->idle_dim_sec = def.idle_dim_sec;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid idle_dim '%s', using default 0",
+                           line_no, val);
+                ok = false;
+            } else {
+                cfg->idle_dim_sec = sec;
             }
-            cfg->idle_dim_sec = sec;
         } else if (strcasecmp(key, "idle_brightness") == 0) {
             char *end = NULL;
             long b = strtol(val, &end, 10);
             if (end == val || *end != '\0' || b < 0 || b > 100) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid idle_brightness '%s'", line_no, val);
-                return false;
+                cfg->idle_brightness = def.idle_brightness;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid idle_brightness '%s', using default %u",
+                           line_no, val, (unsigned)def.idle_brightness);
+                ok = false;
+            } else {
+                cfg->idle_brightness = (uint8_t)b;
             }
-            cfg->idle_brightness = (uint8_t)b;
         } else if (strcasecmp(key, "wake_on_draw") == 0) {
             if (!parse_bool_val(val, &cfg->wake_on_draw)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid boolean '%s'", line_no, val);
-                return false;
+                cfg->wake_on_draw = def.wake_on_draw;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.wake_on_draw ? "true" : "false");
+                ok = false;
             }
         } else if (strcasecmp(key, "demo") == 0) {
             if (!parse_bool_val(val, &cfg->start_demo)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid boolean '%s'", line_no, val);
-                return false;
+                cfg->start_demo = def.start_demo;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.start_demo ? "true" : "false");
+                ok = false;
             }
         } else if (strcasecmp(key, "mute") == 0) {
             if (!parse_bool_val(val, &cfg->mute)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid boolean '%s'", line_no, val);
-                return false;
+                cfg->mute = def.mute;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.mute ? "true" : "false");
+                ok = false;
             }
         } else if (strcasecmp(key, "headless") == 0) {
             if (!parse_bool_val(val, &cfg->headless)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid boolean '%s'", line_no, val);
-                return false;
+                cfg->headless = def.headless;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.headless ? "true" : "false");
+                ok = false;
             }
         } else if (strcasecmp(key, "save_position") == 0) {
             if (!parse_bool_val(val, &cfg->save_position)) {
-                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid boolean '%s'", line_no, val);
-                return false;
+                cfg->save_position = def.save_position;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.save_position ? "true" : "false");
+                ok = false;
             }
         } else {
-            if (err_buf && err_size > 0) {
-                snprintf(err_buf, err_size, "line %d: unknown config key '%s'", line_no, key);
-            }
-            return false;
+            append_err(err_buf, err_size, &err_len,
+                       "line %d: unknown config key '%s'", line_no, key);
+            ok = false;
         }
     }
 
-    return true;
+    return ok;
 }
 
 bool markee_config_load_file(const char *path, MarkeeConfig *cfg,

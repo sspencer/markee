@@ -281,10 +281,11 @@ int cli_run(int argc, char **argv) {
         }
         if (cpath) {
             bool not_found = false;
-            char cerr[256] = {0};
+            char cerr[512] = {0};
             if (!markee_config_load_file(cpath, &cfg, &not_found, cerr, sizeof(cerr)) &&
                 (config_arg || !not_found)) {
-                fprintf(stderr, "markee: config error (%s): %s\n", cpath, cerr);
+                fprintf(stderr, "markee: %s (%s): %s\n",
+                        config_arg ? "config error" : "config warning", cpath, cerr);
                 if (config_arg) return 1;
             }
         }

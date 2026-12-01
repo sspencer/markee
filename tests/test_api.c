@@ -2829,11 +2829,31 @@ static void test_ini_config(void) {
     assert(markee_config_parse_string("position = center,90\n", &pcfg, err, sizeof(err)));
     assert(pcfg.has_position && pcfg.center_x && !pcfg.center_y && pcfg.pos_y == 90);
 
-    /* Reject unknown key and bad value */
+    /* Reject unknown key and bad value, while continuing to parse the rest of the file */
     MarkeeConfig bad;
     markee_config_defaults(&bad);
     assert(!markee_config_parse_string("bogus_key = 1\n", &bad, err, sizeof(err)));
     assert(!markee_config_parse_string("port = 99999\n", &bad, err, sizeof(err)));
+
+    /* Misconfigured property resets to default and does not skip subsequent keys */
+    MarkeeConfig partial;
+    markee_config_defaults(&partial);
+    char perr[256] = {0};
+    const char *mixed =
+        "resolution = 128x32\n"
+        "case = retro\n"
+        "case = graphite\n"
+        "port = 99999\n"
+        "zoom = 2.0\n"
+        "shape = circle\n";
+    assert(!markee_config_parse_string(mixed, &partial, perr, sizeof(perr)));
+    assert(partial.width == 128 && partial.height == 32);
+    assert(partial.case_theme == MARKEE_CASE_WHITE); /* reset to default */
+    assert(partial.port == MARKEE_DEFAULT_PORT);     /* reset to default */
+    assert(fabsf(partial.zoom - 2.0f) < 0.01f);      /* parsed after errors */
+    assert(partial.pixel_shape == MARKEE_PIXEL_CIRCLE);
+    assert(strstr(perr, "graphite") != NULL);
+    assert(strstr(perr, "99999") != NULL);
 
     /* Save position round-trip preserving existing keys */
     const char *tmp_path = "/tmp/markee_test_config.ini";

@@ -53,7 +53,8 @@ void markee_config_defaults(MarkeeConfig *cfg);
 bool markee_config_default_path(char *out, size_t out_size);
 
 /* Parse INI key=value text into cfg (only keys present in text are modified).
- * Returns false on syntax/value error and writes a message into err_buf (if non-NULL). */
+ * Misconfigured properties are reset to their defaults and parsing continues for the rest of the text.
+ * Returns false if any syntax/value error occurred and writes warnings into err_buf (if non-NULL). */
 bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                                 char *err_buf, size_t err_size);
 
