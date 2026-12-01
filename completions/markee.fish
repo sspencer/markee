@@ -51,6 +51,8 @@ complete -c markee -n "$__markee_no_sub" -l corner -x -a "$__markee_positions" -
 complete -c markee -n "$__markee_no_sub" -l case -x -a "$__markee_cases" -d "Enclosure color theme"
 complete -c markee -n "$__markee_no_sub" -l idle-dim -x -d "Dim brightness after N idle seconds"
 complete -c markee -n "$__markee_no_sub" -l idle-brightness -x -d "Dimmed brightness level (0..100)"
+complete -c markee -n "$__markee_no_sub" -l wake-on-draw -d "Reset screensaver/idle timer on draw events"
+complete -c markee -n "$__markee_no_sub" -l no-wake-on-draw -d "Do not reset screensaver/idle timer on draw events"
 complete -c markee -n "$__markee_no_sub" -l demo -d "Start with built-in demo animation"
 complete -c markee -n "$__markee_no_sub" -l blank -d "Start with blank display"
 complete -c markee -n "$__markee_no_sub" -l mute -l no-audio -d "Disable alert sound playback"

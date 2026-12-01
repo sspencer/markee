@@ -108,6 +108,11 @@ or user input.
 .BR \-\-idle\-brightness " " \fI0..100\fR
 Target GUI brightness level used by \fB\-\-idle\-dim\fR (default: \fB20\fR).
 .TP
+.BR \-\-wake\-on\-draw ", " \-\-no\-wake\-on\-draw
+Enable (default in GUI mode) or disable reporting OS user activity to reset the
+system screensaver/idle timer whenever the display receives a new draw, frame,
+animation, fill, pixel, or clear event.
+.TP
 .BR \-\-demo ", " \-\-blank
 Start with the built-in 60 Hz demo animation (\fB\-\-demo\fR) or blank display
 (\fB\-\-blank\fR, default).
@@ -279,8 +284,8 @@ flags. Supported keys: \fBresolution\fR, \fBzoom\fR, \fBshape\fR,
 \fBmonochrome\fR, \fBhost\fR, \fBport\fR, \fBtoken\fR, \fBlabel\fR,
 \fBadvertise\fR, \fBadvertise_name\fR, \fBdpi\fR,
 \fBalways_on_top\fR, \fBborderless\fR, \fBposition\fR, \fBcorner\fR,
-\fBcase\fR, \fBidle_dim\fR, \fBidle_brightness\fR, \fBdemo\fR, \fBmute\fR,
-\fBheadless\fR, and \fBsave_position\fR.
+\fBcase\fR, \fBidle_dim\fR, \fBidle_brightness\fR, \fBwake_on_draw\fR,
+\fBdemo\fR, \fBmute\fR, \fBheadless\fR, and \fBsave_position\fR.
 .SH ENVIRONMENT
 .TP
 .B MARKEE_HOST

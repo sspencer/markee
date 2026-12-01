@@ -131,6 +131,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `--case <theme>` | Enclosure color theme: `white`, `charcoal` (`black`/`dark`), `orange`, `retro` (`beige`) | `white` |
 | `--idle-dim <sec>` | Automatically dim GUI brightness after `sec` seconds with no API writes or input | Off (`0`) |
 | `--idle-brightness <0..100>` | Dimmed GUI brightness level used by `--idle-dim` | `20` |
+| `--no-wake-on-draw` | Disable reporting OS user activity / resetting the screensaver when new draw events arrive (`--wake-on-draw` overrides `wake_on_draw = false` in `config.ini`) | On (GUI mode) |
 | `--demo`, `--blank` | Start with the built-in 60 Hz demo animation, or with a blank display (`--blank` overrides `demo = true` in a config file) | `--blank` |
 | `--mute` | Disable alert sound playback. Alias: `--no-audio` | Off |
 | `--headless` | Run the API server without a GUI window (60 Hz demo, scrolling text, `GET /frame`, and alert audio still run) | Off |
@@ -206,6 +207,7 @@ Each line is `key = value`. Lines starting with `#` or `;` are comments, `[secti
 | `case` (`case_theme`) | `--case` | `charcoal` |
 | `idle_dim` | `--idle-dim` | `300` |
 | `idle_brightness` | `--idle-brightness` | `20` |
+| `wake_on_draw` | `--wake-on-draw` / `--no-wake-on-draw` | `true` |
 | `demo` | `--demo` | `true` |
 | `mute` | `--mute` | `true` |
 | `headless` | `--headless` | `false` |

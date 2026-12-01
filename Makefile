@@ -26,6 +26,7 @@ TEST_DIR    := tests
 BUILD_DIR   := build
 
 SRCS        := $(SRC_DIR)/main.c \
+               $(SRC_DIR)/activity.c \
                $(SRC_DIR)/audio.c \
                $(SRC_DIR)/cli.c \
                $(SRC_DIR)/display.c \
@@ -38,7 +39,8 @@ SRCS        := $(SRC_DIR)/main.c \
                $(SRC_DIR)/server.c \
                $(SRC_DIR)/webui.c
 
-CORE_SRCS   := $(SRC_DIR)/audio.c \
+CORE_SRCS   := $(SRC_DIR)/activity.c \
+               $(SRC_DIR)/audio.c \
                $(SRC_DIR)/cli.c \
                $(SRC_DIR)/display.c \
                $(SRC_DIR)/draw.c \
@@ -58,9 +60,9 @@ DEPS        := $(OBJS:.o=.d) $(TEST_OBJ:.o=.d)
 # Detect raylib flags via pkg-config with Homebrew/standard fallbacks
 RAYLIB_CFLAGS := $(shell pkg-config --cflags raylib 2>/dev/null)
 RAYLIB_LIBS   := $(shell pkg-config --libs raylib 2>/dev/null)
+UNAME_S       := $(shell uname -s)
 
 ifeq ($(strip $(RAYLIB_LIBS)),)
-  UNAME_S := $(shell uname -s)
   ifeq ($(UNAME_S),Darwin)
     BREW_PREFIX := $(shell brew --prefix raylib 2>/dev/null || echo /opt/homebrew/opt/raylib)
     RAYLIB_CFLAGS := -I$(BREW_PREFIX)/include
@@ -70,12 +72,19 @@ ifeq ($(strip $(RAYLIB_LIBS)),)
   endif
 endif
 
+PLATFORM_LIBS :=
+ifeq ($(UNAME_S),Darwin)
+  PLATFORM_LIBS := -framework IOKit -framework CoreFoundation
+else ifeq ($(UNAME_S),Linux)
+  PLATFORM_LIBS := -ldl
+endif
+
 WARN_FLAGS  := -Wall -Wextra -Wpedantic
 OPT_FLAGS   ?= -O2
 CFLAGS      := -std=c11 $(WARN_FLAGS) $(OPT_FLAGS) -I$(INC_DIR) $(RAYLIB_CFLAGS)
 DEPFLAGS    := -MMD -MP
 LDFLAGS     ?=
-LDLIBS      := $(RAYLIB_LIBS) -lpthread -lm
+LDLIBS      := $(RAYLIB_LIBS) $(PLATFORM_LIBS) -lpthread -lm
 SAN_FLAGS   := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 SAN_TARGET  := test_api_san
 FUZZ_DIR    := $(TEST_DIR)/fuzz

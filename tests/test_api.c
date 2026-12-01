@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "activity.h"
 #include "audio.h"
 #include "cli.h"
 #include "config.h"
@@ -2780,6 +2781,7 @@ static void test_ini_config(void) {
     MarkeeConfig cfg;
     markee_config_defaults(&cfg);
     assert(cfg.width == 72 && cfg.height == 16 && cfg.port == 7433);
+    assert(cfg.wake_on_draw == true);
 
     const char *sample =
         "# markee sample config\n"
@@ -2797,6 +2799,7 @@ static void test_ini_config(void) {
         "case = charcoal\n"
         "idle_dim = 120\n"
         "idle_brightness = 15\n"
+        "wake_on_draw = false\n"
         "demo = on\n"
         "mute = true\n"
         "save_position = true\n";
@@ -2813,6 +2816,10 @@ static void test_ini_config(void) {
     assert(cfg.corner == MARKEE_CORNER_TOP_RIGHT);
     assert(cfg.case_theme == MARKEE_CASE_CHARCOAL);
     assert(fabs(cfg.idle_dim_sec - 120.0) < 0.01 && cfg.idle_brightness == 15);
+    assert(cfg.wake_on_draw == false);
+    assert(markee_config_parse_string("wake_on_draw = yes\n", &cfg, err, sizeof(err)));
+    assert(cfg.wake_on_draw == true);
+    assert(!markee_config_parse_string("wake_on_draw = maybe\n", &cfg, err, sizeof(err)));
 
     /* Compass and mixed position values in INI config */
     MarkeeConfig pcfg;
@@ -3466,6 +3473,100 @@ static void test_mdns_discovery(void) {
     printf("[PASS] mDNS/Bonjour packet codec, safety, config, and discovery\n");
 }
 
+typedef struct {
+    atomic_uint count;
+} TestActivityCounter;
+
+static void test_activity_pulse_cb(void *userdata) {
+    TestActivityCounter *c = (TestActivityCounter *)userdata;
+    atomic_fetch_add(&c->count, 1);
+}
+
+static bool wait_for_pulses(MarkeeActivity *act, uint64_t want, int timeout_ms) {
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 2000000L}; /* 2 ms */
+    int waited = 0;
+    while (waited < timeout_ms) {
+        if (activity_pulse_count(act) >= want) return true;
+        nanosleep(&ts, NULL);
+        waited += 2;
+    }
+    return activity_pulse_count(act) >= want;
+}
+
+static void test_activity_notifier(void) {
+    /* Disabled mode never starts a worker or dispatches pulses. */
+    TestActivityCounter off_cnt = {0};
+    MarkeeActivity *off = activity_create_custom(false, 5.0, test_activity_pulse_cb, &off_cnt);
+    assert(off != NULL);
+    assert(!activity_is_enabled(off));
+    activity_ping(off, 1.0);
+    activity_ping(off, 100.0);
+    assert(activity_pulse_count(off) == 0);
+    assert(atomic_load(&off_cnt.count) == 0);
+    activity_destroy(off);
+
+    /* Enabled mode pulses immediately, coalesces within cooldown, and re-pulses after. */
+    TestActivityCounter cnt = {0};
+    MarkeeActivity *act = activity_create_custom(true, 5.0, test_activity_pulse_cb, &cnt);
+    assert(act != NULL);
+    assert(activity_is_enabled(act));
+
+    activity_ping(act, 10.0);
+    assert(wait_for_pulses(act, 1, 1000));
+    assert(atomic_load(&cnt.count) == 1);
+
+    /* Bursts inside the 5.0s cooldown must not trigger additional pulses. */
+    activity_ping(act, 10.1);
+    activity_ping(act, 12.5);
+    activity_ping(act, 14.99);
+    struct timespec brief = {.tv_sec = 0, .tv_nsec = 20000000L}; /* 20 ms */
+    nanosleep(&brief, NULL);
+    assert(activity_pulse_count(act) == 1);
+    assert(atomic_load(&cnt.count) == 1);
+
+    /* Once cooldown elapses, the next draw event pulses again. */
+    activity_ping(act, 15.0);
+    assert(wait_for_pulses(act, 2, 1000));
+    assert(atomic_load(&cnt.count) == 2);
+
+    /* Clock reset/wrap also permits a fresh pulse. */
+    activity_ping(act, 1.0);
+    assert(wait_for_pulses(act, 3, 1000));
+    assert(atomic_load(&cnt.count) == 3);
+
+    activity_destroy(act);
+
+    /* Confirm draw-type writes bump frames_received while autonomous ticks do not. */
+    MarkeeDisplay disp;
+    assert(display_init(&disp, 72, 16, true));
+    uint64_t f0 = display_get_frames_received(&disp);
+    display_tick(&disp, 0.5);
+    display_tick(&disp, 1.0);
+    assert(display_get_frames_received(&disp) == f0);
+
+    char err[128] = {0};
+    assert(draw_exec_json_ex(&disp, "[{\"op\":\"text\",\"text\":\"HI\"}]",
+                             strlen("[{\"op\":\"text\",\"text\":\"HI\"}]"),
+                             0.0, 1.0, NULL, err, sizeof(err)));
+    uint64_t f1 = display_get_frames_received(&disp);
+    assert(f1 == f0 + 1);
+
+    /* Autonomous clear_after expiry must not look like a new draw event. */
+    display_tick(&disp, 2.0);
+    display_tick(&disp, 4.0);
+    assert(display_get_frames_received(&disp) == f1);
+
+    display_fill(&disp, 10, 20, 30, true);
+    assert(display_get_frames_received(&disp) == f1 + 1);
+    assert(display_set_pixel(&disp, 0, 0, 255, 0, 0, true) == MARKEE_OK);
+    assert(display_get_frames_received(&disp) == f1 + 2);
+    display_clear(&disp, true);
+    assert(display_get_frames_received(&disp) == f1 + 3);
+    display_destroy(&disp);
+
+    printf("[PASS] OS activity notifier (cooldown, coalescing, draw event tracking)\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     SetTraceLogLevel(LOG_ERROR);
@@ -3492,6 +3593,7 @@ int main(void) {
     test_concurrency_and_security_regressions();
     test_audit2_fixes();
     test_mdns_discovery();
+    test_activity_notifier();
 
     printf("\nAll markee tests passed!\n");
     return 0;

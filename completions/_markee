@@ -183,6 +183,8 @@ _markee() {
         '--case[Enclosure color theme]:theme:('"${cases[*]}"')' \
         '--idle-dim[Seconds before idle dimming]:seconds:' \
         '--idle-brightness[Dimmed brightness 0..100]:brightness:' \
+        '--wake-on-draw[Reset screensaver/idle timer on draw events]' \
+        '--no-wake-on-draw[Do not reset screensaver/idle timer on draw events]' \
         '--demo[Start with built-in demo animation]' \
         '--blank[Start with blank display]' \
         '(--mute --no-audio)'{--mute,--no-audio}'[Disable alert sound playback]' \

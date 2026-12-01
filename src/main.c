@@ -10,6 +10,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "activity.h"
 #include "audio.h"
 #include "cli.h"
 #include "config.h"
@@ -96,6 +97,7 @@ static void print_usage(const char *prog) {
            "                          (default: white)\n"
            "      --idle-dim <sec>    Dim GUI brightness after N seconds with no API writes\n"
            "      --idle-brightness <0..100>  Dimmed brightness level for --idle-dim (default: 20)\n"
+           "      --no-wake-on-draw   Do not report OS user activity / reset screensaver on draw events\n"
            "      --demo              Start with the built-in demo animation (default: blank)\n"
            "      --mute              Disable alert sound playback (alias: --no-audio)\n"
            "      --headless          Run API server only without opening a GUI window\n"
@@ -242,6 +244,7 @@ int main(int argc, char **argv) {
     MarkeeCaseTheme case_theme = cfg.case_theme;
     double idle_dim_sec = cfg.idle_dim_sec;
     uint8_t idle_brightness = cfg.idle_brightness;
+    bool wake_on_draw = cfg.wake_on_draw;
     bool start_demo = cfg.start_demo;
     bool mute = cfg.mute;
     bool headless = cfg.headless;
@@ -387,6 +390,10 @@ int main(int argc, char **argv) {
                 return 1;
             }
             idle_brightness = (uint8_t)b;
+        } else if (strcmp(argv[i], "--wake-on-draw") == 0) {
+            wake_on_draw = true;
+        } else if (strcmp(argv[i], "--no-wake-on-draw") == 0) {
+            wake_on_draw = false;
         } else if (strcmp(argv[i], "--demo") == 0) {
             start_demo = true;
         } else if (strcmp(argv[i], "--blank") == 0) {
@@ -552,6 +559,9 @@ int main(int argc, char **argv) {
                                                       host, actual_port, override_dpi,
                                                       &win_opts);
 
+        MarkeeActivity *activity = activity_create(wake_on_draw);
+        uint64_t last_activity_frames = display_get_frames_received(&display);
+
         while (!WindowShouldClose() && !atomic_load(&g_quit)) {
             if (hotkey(KEY_Q)) break;
             renderer_handle_drag(&layout);
@@ -642,7 +652,15 @@ int main(int argc, char **argv) {
                 display_set_brightness(&display, b < 10 ? 0 : (uint8_t)(b - 10));
             }
 
-            display_tick(&display, GetTime());
+            double now = GetTime();
+            display_tick(&display, now);
+            {
+                uint64_t frames = display_get_frames_received(&display);
+                if (frames != last_activity_frames) {
+                    last_activity_frames = frames;
+                    activity_ping(activity, now);
+                }
+            }
             {
                 int pending_snd = display_take_pending_alert(&display);
                 if (pending_snd > 0) audio_trigger(audio, pending_snd, 100);
@@ -667,6 +685,7 @@ int main(int argc, char **argv) {
         }
 
         CloseWindow();
+        activity_destroy(activity);
         free(frame_buf);
     }
 

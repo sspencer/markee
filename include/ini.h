@@ -36,6 +36,7 @@ typedef struct {
     MarkeeCaseTheme case_theme;
     double idle_dim_sec;
     uint8_t idle_brightness;
+    bool wake_on_draw;
     bool start_demo;
     bool mute;
     bool headless;

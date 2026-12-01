@@ -45,6 +45,7 @@ void markee_config_defaults(MarkeeConfig *cfg) {
     cfg->case_theme = MARKEE_CASE_WHITE;
     cfg->idle_dim_sec = 0.0;
     cfg->idle_brightness = 20;
+    cfg->wake_on_draw = true;
     cfg->start_demo = false;
     cfg->mute = false;
     cfg->headless = false;
@@ -320,6 +321,11 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                 return false;
             }
             cfg->idle_brightness = (uint8_t)b;
+        } else if (strcasecmp(key, "wake_on_draw") == 0) {
+            if (!parse_bool_val(val, &cfg->wake_on_draw)) {
+                if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid boolean '%s'", line_no, val);
+                return false;
+            }
         } else if (strcasecmp(key, "demo") == 0) {
             if (!parse_bool_val(val, &cfg->start_demo)) {
                 if (err_buf && err_size > 0) snprintf(err_buf, err_size, "line %d: invalid boolean '%s'", line_no, val);
