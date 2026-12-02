@@ -703,6 +703,32 @@ static void test_draw_api(void) {
         free(r.body);
     }
 
+    /* 3d. 8x8 font (dhepper/font8x8 bitmaps) */
+    {
+        assert(draw_measure_text("AB", "8x8") == 16);
+        assert(draw_measure_text("AB", "bold") == 16);
+        const char *f8_json = "[{\"op\":\"clear\"},{\"op\":\"text\",\"x\":0,\"y\":0,\"text\":\"_A\",\"font\":\"8x8\",\"color\":\"white\"}]";
+        r = do_request(port, "POST", "/draw", "application/json", f8_json, strlen(f8_json));
+        assert(r.status == 200);
+        free(r.body);
+        /* '_' in font8x8_basic is 0xFF on row 7 (y=7), 0x00 on rows 0..6 */
+        for (int cx = 0; cx < 8; cx++) {
+            assert(display_get_pixel(&disp, cx, 7, &pr, &pg, &pb) == MARKEE_OK);
+            assert(pr == 255 && pg == 255 && pb == 255);
+            assert(display_get_pixel(&disp, cx, 6, &pr, &pg, &pb) == MARKEE_OK);
+            assert(pr == 0 && pg == 0 && pb == 0);
+        }
+        /* 'A' at x=8 has row 0 = 0x0C (bits 2 and 3 -> x=10, 11) */
+        assert(display_get_pixel(&disp, 9, 0, &pr, &pg, &pb) == MARKEE_OK);
+        assert(pr == 0 && pg == 0 && pb == 0);
+        assert(display_get_pixel(&disp, 10, 0, &pr, &pg, &pb) == MARKEE_OK);
+        assert(pr == 255 && pg == 255 && pb == 255);
+        assert(display_get_pixel(&disp, 11, 0, &pr, &pg, &pb) == MARKEE_OK);
+        assert(pr == 255 && pg == 255 && pb == 255);
+        assert(display_get_pixel(&disp, 12, 0, &pr, &pg, &pb) == MARKEE_OK);
+        assert(pr == 0 && pg == 0 && pb == 0);
+    }
+
     /* 4. Bare JSON object (not an array) and empty array [] are rejected with 400 */
     const char *bare_obj = "{ \"op\": \"line\", \"x1\": 0, \"y1\": 0, \"x2\": 5, \"y2\": 5, \"color\": \"white\" }";
     r = do_request(port, "POST", "/draw", "application/json", bare_obj, strlen(bare_obj));

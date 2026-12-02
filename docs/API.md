@@ -512,7 +512,7 @@ All static shape ops (`pixel`, `line`, `rect`, `oval`, `polygon`, `icon`, `gradi
 | `font` values | Glyph size | Advance | Supported characters | Fit on 72×16 |
 |---|---|---|---|---|
 | `"6x8"` (default), `"5x7"`, `"medium"`, `"default"`, or unknown | 5×7 | 6 px | Printable ASCII (`0x20–0x7E`) | 12 chars/line; `y: 4` centers vertically |
-| `"8x8"`, `"large"`, `"bold"` | 6×7 (bold 5×7) | 7 px | Printable ASCII (`0x20–0x7E`) | 10 chars/line; `y: 4` centers vertically |
+| `"8x8"`, `"large"`, `"bold"` | 8×8 (`dhepper/font8x8`) | 8 px | Printable ASCII (`0x20–0x7E`) | 9 chars/line; `y: 4` centers vertically |
 | `"4x6"`, `"3x5"`, `"small"` | 3×5 | 4 px | `A–Z` (case-insensitive), `0–9`, space, `! . : - + /` (others blank) | 18 chars/line; two rows fit at `y: 1` and `y: 9` |
 | `"prop"`, `"proportional"`, `"compact"` | variable×7 | glyph width + 1 px | Printable ASCII (`0x20–0x7E`) | Variable (~14–24 chars/line; narrow glyphs like `i`, `l`, `1`, `:` save space) |
 
