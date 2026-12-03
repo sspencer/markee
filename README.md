@@ -89,7 +89,7 @@ curl -o capture.png http://127.0.0.1:7433/frame
 | `make app` | Build a native macOS `build/Markee.app` bundle (see [`packaging/README.md`](packaging/README.md)) |
 | `make tarball` | Build a versioned release tarball in `build/` |
 | `make debug` / `make release` | Clean rebuild with `-O0 -g` or `-O3` |
-| `make install` / `make uninstall` | Install or remove the binary, man page (`man markee`), docs (`README.md`, `API.md`, `LICENSE`), and Bash/Zsh/Fish completions under `~/.local` (or `/usr/local`; override with `PREFIX=` / `DESTDIR=`) |
+| `make install` / `make uninstall` | Install or remove the binary, man page (`man markee`), docs (`README.md`, `API.md`, `LICENSE`), Bash/Zsh/Fish completions under `~/.local` (or `/usr/local`), and `Markee.app` under `/Applications` (or `~/Applications`) on macOS (override with `PREFIX=` / `APPDIR=` / `DESTDIR=`) |
 | `make clean` / `make distclean` | Remove build artifacts (`distclean` also deletes `snapshot.png`) |
 | `make help` | List all targets |
 
@@ -170,7 +170,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 
 ### Configuration file
 
-`markee` automatically reads `$XDG_CONFIG_HOME/markee/config.ini` (falling back to `~/.config/markee/config.ini`) on startup when the file exists. Use `--config <path>` to load a different file, or `--no-config` to skip it. [`examples/config.ini`](examples/config.ini) is a commented starter file listing every key.
+`markee` automatically reads `$XDG_CONFIG_HOME/markee/config.ini` (falling back to `~/.config/markee/config.ini`) on startup when the file exists. Use `--config <path>` to load a different file, or `--no-config` to skip it. [`examples/config.ini`](examples/config.ini) is a commented starter file listing every key. On macOS, **Markee → Settings…** (⌘,) opens a native settings window that edits this file in place, keeping your comments; pixel style, monochrome, case, always-on-top and save-position take effect immediately, the rest on next launch.
 
 ```ini
 # ~/.config/markee/config.ini
@@ -284,6 +284,8 @@ Available when running in GUI mode:
 | `Q` / `ESC` | Quit |
 
 Shortcuts are ignored while Ctrl, Cmd or Alt is held, so terminal keys like Ctrl-S or Cmd-C pressed while the markee window has focus do nothing. `ESC` and closing the window always quit.
+
+Shortcut changes last until markee quits; they are not written to `config.ini`. On macOS the same actions are in the **View** and **Controls** menus, with checkmarks for the current pixel style, case, monochrome, keep-on-top and demo state. **View → Save Display as Default** (⌘S) writes the current pixel style, case, monochrome and always-on-top to `config.ini`. **Help → Markee Help** (⌘?) shows a quick guide, and the Help menu also opens the Web Playground, the API reference and the config file. When opened from `Markee.app` in Finder or the Dock, `Q` and `ESC` do nothing and ⌘Q quits, as in other Mac apps.
 
 ## HTTP API
 

@@ -512,8 +512,76 @@ static void mkdir_p_parent(const char *path) {
     (void)mkdir(tmp, 0755);
 }
 
-bool markee_config_save_position(const char *path, int pos_x, int pos_y) {
-    if (!path || !*path) return false;
+static const char *canonical_key(const char *k) {
+    static const char *const aliases[][2] = {
+        {"pixel_shape", "shape"}, {"mono", "monochrome"}, {"topmost", "always_on_top"},
+        {"frameless", "borderless"}, {"pos", "position"}, {"case_theme", "case"},
+        {"bonjour", "advertise"}, {"mdns", "advertise"}, {"bonjour_name", "advertise_name"},
+    };
+    for (size_t i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++) {
+        if (strcasecmp(k, aliases[i][0]) == 0) return aliases[i][1];
+    }
+    return k;
+}
+
+enum { LINE_BLANK, LINE_SECTION, LINE_KEY, LINE_OTHER };
+
+/* Classify one raw INI line; for a section or key line, copy its name (keys canonicalised). */
+static int ini_line_kind(const char *p, size_t len, char *name, size_t name_size) {
+    char line[512];
+    if (len >= sizeof(line)) return LINE_OTHER;
+    memcpy(line, p, len);
+    line[len] = '\0';
+    char *s = trim_ws(line);
+    if (*s == '\0') return LINE_BLANK;
+    if (*s == '#' || *s == ';') return LINE_OTHER;
+    if (*s == '[') {
+        char *rb = strchr(s, ']');
+        if (!rb) return LINE_OTHER;
+        *rb = '\0';
+        snprintf(name, name_size, "%s", trim_ws(s + 1));
+        return LINE_SECTION;
+    }
+    char *eq = strchr(s, '=');
+    if (!eq) return LINE_OTHER;
+    *eq = '\0';
+    snprintf(name, name_size, "%s", canonical_key(trim_ws(s)));
+    return LINE_KEY;
+}
+
+static void write_ini_entry(FILE *out, const char *key, const char *value) {
+    size_t n = strlen(value);
+    bool plain = n > 0 && !isspace((unsigned char)value[0]) && !isspace((unsigned char)value[n - 1]) &&
+                 !strpbrk(value, "#;\"'");
+    if (plain) {
+        fprintf(out, "%s = %s\n", key, value);
+    } else {
+        char q = strchr(value, '"') ? '\'' : '"';
+        fprintf(out, "%s = %c%s%c\n", key, q, value, q);
+    }
+}
+
+static bool in_key_list(const char *const *list, const char *name) {
+    for (; list && *list; list++) {
+        if (strcasecmp(canonical_key(*list), name) == 0) return true;
+    }
+    return false;
+}
+
+bool markee_config_set_key(const char *path, const char *section, const char *key,
+                           const char *value, const char *const *remove_keys,
+                           char *err_buf, size_t err_size) {
+    if (err_buf && err_size > 0) err_buf[0] = '\0';
+    if (!path || !*path || !section || !key) return false;
+    key = canonical_key(key);
+    if (value && strpbrk(value, "\r\n")) {
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "value must be a single line");
+        return false;
+    }
+    if (value && strchr(value, '"') && strchr(value, '\'')) {
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "value cannot contain both single and double quotes");
+        return false;
+    }
     mkdir_p_parent(path);
 
     char *existing = NULL;
@@ -550,79 +618,117 @@ bool markee_config_save_position(const char *path, int pos_x, int pos_y) {
         }
         existing[got] = '\0';
     } else if (errno != ENOENT) {
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "cannot open '%s': %s", path, strerror(errno));
         return false;
     }
+
+    char *text = NULL;
+    size_t text_len = 0;
+    FILE *out = open_memstream(&text, &text_len);
+    if (!out) {
+        free(existing);
+        return false;
+    }
+
+    /* Pass 0 finds the key and the last non-blank line of its section; pass 1 writes.
+     * The first existing occurrence (under any alias) is replaced in place, later ones dropped. */
+    bool found = false, placed = false;
+    size_t insert_after = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        char cur[64] = "";
+        size_t idx = 0;
+        for (const char *p = existing ? existing : ""; *p; idx++) {
+            const char *nl = strchr(p, '\n');
+            size_t raw_len = nl ? (size_t)(nl - p) : strlen(p);
+            char name[64] = "";
+            int kind = ini_line_kind(p, raw_len, name, sizeof(name));
+            bool drop = false;
+            if (kind == LINE_SECTION) {
+                snprintf(cur, sizeof(cur), "%s", name);
+            } else if (kind == LINE_KEY && strcasecmp(name, key) == 0) {
+                found = true;
+                if (pass == 1 && value && !placed) {
+                    write_ini_entry(out, key, value);
+                    placed = true;
+                }
+                drop = true;
+            } else if (kind == LINE_KEY && in_key_list(remove_keys, name)) {
+                drop = true;
+            }
+            if (pass == 0 && !drop && kind != LINE_BLANK && strcasecmp(cur, section) == 0) {
+                insert_after = idx + 1;
+            }
+            if (pass == 1 && !drop) {
+                fwrite(p, 1, raw_len, out);
+                fputc('\n', out);
+                if (value && !found && !placed && idx + 1 == insert_after) {
+                    write_ini_entry(out, key, value);
+                    placed = true;
+                }
+            }
+            p = nl ? nl + 1 : p + raw_len;
+        }
+    }
+    if (value && !placed) {
+        if (existing && *existing) fputc('\n', out);
+        fprintf(out, "[%s]\n", section);
+        write_ini_entry(out, key, value);
+    }
+    if (fclose(out) != 0) {
+        free(text);
+        free(existing);
+        return false;
+    }
+
+    /* Refuse an edit that turns a valid file invalid; a file that already had errors stays editable. */
+    MarkeeConfig check;
+    markee_config_defaults(&check);
+    bool old_ok = !existing || markee_config_parse_string(existing, &check, NULL, 0);
+    markee_config_defaults(&check);
+    bool new_ok = markee_config_parse_string(text, &check, err_buf, err_size);
+    free(existing);
+    if (!new_ok && old_ok) {
+        free(text);
+        return false;
+    }
+    if (err_buf && err_size > 0) err_buf[0] = '\0';
 
     char tmp_path[1100];
     int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.XXXXXX", path);
     if (tn <= 0 || (size_t)tn >= sizeof(tmp_path)) {
-        free(existing);
+        free(text);
         return false;
     }
     int tfd = mkstemp(tmp_path);
     if (tfd < 0) {
-        free(existing);
+        free(text);
         return false;
     }
-    if (had_mode) {
-        (void)fchmod(tfd, orig_mode);
-    }
-    FILE *out = fdopen(tfd, "wb");
-    if (!out) {
-        close(tfd);
-        unlink(tmp_path);
-        free(existing);
-        return false;
-    }
-
-    bool replaced = false;
-    if (existing) {
-        const char *p = existing;
-        while (*p) {
-            const char *nl = strchr(p, '\n');
-            size_t len = nl ? (size_t)(nl - p) : strlen(p);
-            size_t raw_len = len;
-            if (len > 0 && p[len - 1] == '\r') len--;
-
-            char line[512];
-            bool is_pos = false;
-            if (len < sizeof(line)) {
-                memcpy(line, p, len);
-                line[len] = '\0';
-                char *s = trim_ws(line);
-                char *eq = strchr(s, '=');
-                if (eq && *s != '#' && *s != ';') {
-                    *eq = '\0';
-                    char *k = trim_ws(s);
-                    if (strcasecmp(k, "position") == 0 || strcasecmp(k, "pos") == 0) {
-                        is_pos = true;
-                    }
-                }
-            }
-
-            if (is_pos) {
-                if (!replaced) {
-                    fprintf(out, "position = %d,%d\n", pos_x, pos_y);
-                    replaced = true;
-                }
-            } else {
-                fwrite(p, 1, raw_len, out);
-                fputc('\n', out);
-            }
-            p = nl ? nl + 1 : p + strlen(p);
+    (void)fchmod(tfd, had_mode ? orig_mode : 0600);
+    size_t off = 0;
+    bool write_ok = true;
+    while (off < text_len) {
+        ssize_t w = write(tfd, text + off, text_len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            write_ok = false;
+            break;
         }
-        free(existing);
+        off += (size_t)w;
     }
-
-    if (!replaced) {
-        fprintf(out, "position = %d,%d\n", pos_x, pos_y);
-    }
-
-    bool write_ok = (ferror(out) == 0);
-    if (fclose(out) != 0) write_ok = false;
+    free(text);
+    if (close(tfd) != 0) write_ok = false;
     if (!write_ok || rename(tmp_path, path) != 0) {
         unlink(tmp_path);
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "cannot write '%s'", path);
         return false;
     }
     return true;
+}
+
+bool markee_config_save_position(const char *path, int pos_x, int pos_y) {
+    char val[32];
+    snprintf(val, sizeof(val), "%d,%d", pos_x, pos_y);
+    const char *drop_corner[] = {"corner", NULL};
+    return markee_config_set_key(path, "window", "position", val, drop_corner, NULL, 0);
 }

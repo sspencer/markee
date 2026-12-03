@@ -21,6 +21,10 @@
 #include "raylib.h"
 #include "renderer.h"
 #include "server.h"
+#include "commands.h"
+#ifdef __APPLE__
+#include "macos_ui.h"
+#endif
 
 static atomic_bool g_quit = false;
 
@@ -178,6 +182,189 @@ static void save_snapshot_png(MarkeeDisplay *disp, const char *filename) {
     fclose(fp);
     display_free_buffer(png);
 }
+
+/* What the keyboard shortcuts and the macOS menus act on. */
+typedef struct {
+    const char *config_path;
+    MarkeeLayout *layout;
+    MarkeeDisplay *display;
+    MarkeeAudio *audio;
+    bool *always_on_top;
+    bool *save_position;
+    MarkeeColor *mono_color;
+} AppContext;
+
+/* Write the live look (shape, monochrome, case, always-on-top) to config.ini as the new defaults. */
+static bool save_display_defaults(AppContext *app) {
+    const char *path = app->config_path;
+    if (!path || !*path) {
+        fprintf(stderr, "No config file to save to (--no-config)\n");
+        return false;
+    }
+    bool en = false;
+    uint8_t r = 0, g = 0, b = 0;
+    display_get_monochrome(app->display, &en, &r, &g, &b);
+    char mono[16];
+    if (en) {
+        snprintf(mono, sizeof(mono), "#%02x%02x%02x", r, g, b);
+    } else {
+        snprintf(mono, sizeof(mono), "off");
+    }
+    char err[512] = {0};
+    bool ok =
+        markee_config_set_key(path, "display", "shape", renderer_pixel_shape_name(app->layout->pixel_shape),
+                              NULL, err, sizeof(err)) &&
+        markee_config_set_key(path, "display", "monochrome", mono, NULL, err, sizeof(err)) &&
+        markee_config_set_key(path, "window", "case", renderer_case_theme_name(app->layout->case_theme),
+                              NULL, err, sizeof(err)) &&
+        markee_config_set_key(path, "window", "always_on_top", *app->always_on_top ? "true" : "false",
+                              NULL, err, sizeof(err));
+    if (ok) {
+        printf("Saved display settings to %s\n", path);
+    } else {
+        fprintf(stderr, "Failed to save display settings to %s: %s\n", path, err[0] ? err : "write error");
+    }
+    return ok;
+}
+
+static bool run_command(MarkeeCommand cmd, int arg, void *user) {
+    AppContext *app = user;
+    MarkeeDisplay *display = app->display;
+    bool ok = true;
+    switch (cmd) {
+        case MARKEE_CMD_ACTION:
+            display_push_event(display, MARKEE_EVT_BUTTON, -1, -1, "action");
+            break;
+        case MARKEE_CMD_SOUND:
+            audio_trigger(app->audio, arg, 100);
+            break;
+        case MARKEE_CMD_CLEAR:
+            display_clear(display, true);
+            break;
+        case MARKEE_CMD_DEMO: {
+            bool next = !display_is_demo_active(display);
+            display_set_demo(display, next);
+            printf("demo = %s\n", next ? "true" : "false");
+            break;
+        }
+        case MARKEE_CMD_CASE:
+            app->layout->case_theme = (arg >= 0 && arg < MARKEE_CASE_COUNT)
+                                          ? (MarkeeCaseTheme)arg
+                                          : (MarkeeCaseTheme)((app->layout->case_theme + 1) % MARKEE_CASE_COUNT);
+            printf("case = %s\n", renderer_case_theme_name(app->layout->case_theme));
+            break;
+        case MARKEE_CMD_MONO: {
+            bool en = false;
+            uint8_t mr = 0, mg = 0, mb = 0;
+            display_get_monochrome(display, &en, &mr, &mg, &mb);
+            if (en) {
+                display_set_monochrome(display, false, 0, 0, 0);
+                printf("monochrome = off\n");
+            } else {
+                if (mr == 0 && mg == 0 && mb == 0) {
+                    mr = app->mono_color->r;
+                    mg = app->mono_color->g;
+                    mb = app->mono_color->b;
+                }
+                display_set_monochrome(display, true, mr, mg, mb);
+                printf("monochrome = #%02x%02x%02x\n", mr, mg, mb);
+            }
+            break;
+        }
+        case MARKEE_CMD_SHAPE:
+            app->layout->pixel_shape = (arg >= 0 && arg < MARKEE_PIXEL_COUNT)
+                                           ? (MarkeePixelShape)arg
+                                           : (MarkeePixelShape)((app->layout->pixel_shape + 1) % MARKEE_PIXEL_COUNT);
+            printf("shape = %s\n", renderer_pixel_shape_name(app->layout->pixel_shape));
+            break;
+        case MARKEE_CMD_RECORD: {
+            bool rec_active = false;
+            display_get_record_status(display, &rec_active, NULL, NULL, NULL);
+            if (!rec_active) {
+                display_record_start(display, 15, 300);
+                printf("Recording started (press R again to save recording.gif)\n");
+            } else {
+                uint8_t *gif = NULL;
+                size_t glen = 0;
+                if (display_record_stop(display, &gif, &glen)) {
+                    FILE *fp = fopen("recording.gif", "wb");
+                    if (fp) {
+                        fwrite(gif, 1, glen, fp);
+                        fclose(fp);
+                        printf("Saved recording.gif (%zu bytes)\n", glen);
+                    }
+                    free(gif);
+                }
+            }
+            break;
+        }
+        case MARKEE_CMD_SNAPSHOT:
+            save_snapshot_png(display, "snapshot.png");
+            break;
+        case MARKEE_CMD_ON_TOP:
+            *app->always_on_top = !*app->always_on_top;
+            renderer_set_always_on_top(*app->always_on_top);
+            printf("always_on_top = %s\n", *app->always_on_top ? "true" : "false");
+            break;
+        case MARKEE_CMD_BRIGHTER: {
+            uint8_t b = display_get_brightness(display);
+            uint8_t next = b > 90 ? 100 : (uint8_t)(b + 10);
+            display_set_brightness(display, next);
+            printf("brightness = %u\n", (unsigned)next);
+            break;
+        }
+        case MARKEE_CMD_DIMMER: {
+            uint8_t b = display_get_brightness(display);
+            uint8_t next = b < 10 ? 0 : (uint8_t)(b - 10);
+            display_set_brightness(display, next);
+            printf("brightness = %u\n", (unsigned)next);
+            break;
+        }
+        case MARKEE_CMD_SAVE_DEFAULTS:
+            ok = save_display_defaults(app);
+            break;
+    }
+    fflush(stdout);
+    return ok;
+}
+
+#ifdef __APPLE__
+static void get_app_state(MarkeeAppState *s, void *user) {
+    AppContext *app = user;
+    s->shape = app->layout->pixel_shape;
+    s->case_theme = app->layout->case_theme;
+    s->on_top = *app->always_on_top;
+    display_get_monochrome(app->display, &s->mono, &s->mono_r, &s->mono_g, &s->mono_b);
+    if (!s->mono) {  /* the tint M would turn on */
+        s->mono_r = app->mono_color->r;
+        s->mono_g = app->mono_color->g;
+        s->mono_b = app->mono_color->b;
+    }
+    s->demo = display_is_demo_active(app->display);
+    display_get_record_status(app->display, &s->recording, NULL, NULL, NULL);
+}
+
+/* Called by the Settings window after it saves a key: apply what can change without a restart. */
+static void apply_live_setting(const char *key, void *user) {
+    AppContext *app = user;
+    MarkeeConfig c;
+    markee_config_defaults(&c);
+    (void)markee_config_load_file(app->config_path, &c, NULL, NULL, 0);
+    if (strcmp(key, "shape") == 0) {
+        app->layout->pixel_shape = c.pixel_shape;
+    } else if (strcmp(key, "case") == 0) {
+        app->layout->case_theme = c.case_theme;
+    } else if (strcmp(key, "monochrome") == 0) {
+        if (c.mono_enabled) *app->mono_color = c.mono_color;
+        display_set_monochrome(app->display, c.mono_enabled, c.mono_color.r, c.mono_color.g, c.mono_color.b);
+    } else if (strcmp(key, "always_on_top") == 0) {
+        *app->always_on_top = c.always_on_top;
+        renderer_set_always_on_top(c.always_on_top);
+    } else if (strcmp(key, "save_position") == 0) {
+        *app->save_position = c.save_position;
+    }
+}
+#endif
 
 int main(int argc, char **argv) {
     if (argc >= 2 && cli_is_subcommand(argv[1])) {
@@ -559,11 +746,29 @@ int main(int argc, char **argv) {
                                                       host, actual_port, override_dpi,
                                                       &win_opts);
 
+        AppContext app = {active_config_path, &layout, &display, audio, &always_on_top, &save_position, &mono_color};
+        bool native_app = false;
+#ifdef __APPLE__
+        MarkeeMacUI mac_ui = {
+            .user = &app,
+            .run = run_command,
+            .state = get_app_state,
+            .setting_changed = apply_live_setting,
+            .config_path = active_config_path,
+            .host = host,
+            .port = actual_port,
+            .token = auth_token,
+        };
+        macos_ui_install(&mac_ui);
+        native_app = macos_ui_is_native_app();
+#endif
+        if (native_app) SetExitKey(KEY_NULL);  /* Mac apps quit with Cmd-Q, not Esc */
+
         MarkeeActivity *activity = activity_create(wake_on_draw);
         uint64_t last_activity_frames = display_get_frames_received(&display);
 
         while (!WindowShouldClose() && !atomic_load(&g_quit)) {
-            if (hotkey(KEY_Q)) break;
+            if (!native_app && hotkey(KEY_Q)) break;
             bool resize_done = false;
             if (!renderer_handle_resize(&layout, &resize_done)) {
                 renderer_handle_drag(&layout);
@@ -582,100 +787,20 @@ int main(int argc, char **argv) {
                     display_push_event(&display, MARKEE_EVT_BUTTON, -1, -1, "bezel");
                 }
             }
-            if (hotkey(KEY_SPACE) || hotkey(KEY_ENTER)) {
-                display_push_event(&display, MARKEE_EVT_BUTTON, -1, -1, "action");
-            }
-            if (hotkey(KEY_ONE) || hotkey(KEY_KP_1)) {
-                audio_trigger(audio, 1, 100);
-            }
-            if (hotkey(KEY_TWO) || hotkey(KEY_KP_2)) {
-                audio_trigger(audio, 2, 100);
-            }
-            if (hotkey(KEY_THREE) || hotkey(KEY_KP_3)) {
-                audio_trigger(audio, 3, 100);
-            }
-            if (hotkey(KEY_C)) {
-                display_clear(&display, true);
-            }
-            if (hotkey(KEY_D)) {
-                bool next = !display_is_demo_active(&display);
-                display_set_demo(&display, next);
-                printf("demo = %s\n", next ? "true" : "false");
-                fflush(stdout);
-            }
-            if (hotkey(KEY_K)) {
-                layout.case_theme = (MarkeeCaseTheme)((layout.case_theme + 1) % MARKEE_CASE_COUNT);
-                printf("case = %s\n", renderer_case_theme_name(layout.case_theme));
-                fflush(stdout);
-            }
-            if (hotkey(KEY_M)) {
-                bool en = false;
-                uint8_t mr = 0, mg = 0, mb = 0;
-                display_get_monochrome(&display, &en, &mr, &mg, &mb);
-                if (en) {
-                    display_set_monochrome(&display, false, 0, 0, 0);
-                    printf("monochrome = off\n");
-                } else {
-                    if (mr == 0 && mg == 0 && mb == 0) {
-                        mr = mono_color.r;
-                        mg = mono_color.g;
-                        mb = mono_color.b;
-                    }
-                    display_set_monochrome(&display, true, mr, mg, mb);
-                    printf("monochrome = #%02x%02x%02x\n", mr, mg, mb);
-                }
-                fflush(stdout);
-            }
-            if (hotkey(KEY_P)) {
-                layout.pixel_shape = (MarkeePixelShape)((layout.pixel_shape + 1) % MARKEE_PIXEL_COUNT);
-                printf("shape = %s\n", renderer_pixel_shape_name(layout.pixel_shape));
-                fflush(stdout);
-            }
-            if (hotkey(KEY_R)) {
-                bool rec_active = false;
-                display_get_record_status(&display, &rec_active, NULL, NULL, NULL);
-                if (!rec_active) {
-                    display_record_start(&display, 15, 300);
-                    printf("Recording started (press R again to save recording.gif)\n");
-                    fflush(stdout);
-                } else {
-                    uint8_t *gif = NULL;
-                    size_t glen = 0;
-                    if (display_record_stop(&display, &gif, &glen)) {
-                        FILE *fp = fopen("recording.gif", "wb");
-                        if (fp) {
-                            fwrite(gif, 1, glen, fp);
-                            fclose(fp);
-                            printf("Saved recording.gif (%zu bytes)\n", glen);
-                        }
-                        free(gif);
-                    }
-                    fflush(stdout);
-                }
-            }
-            if (hotkey(KEY_F12)) {
-                save_snapshot_png(&display, "snapshot.png");
-            }
-            if (hotkey(KEY_T)) {
-                always_on_top = !always_on_top;
-                renderer_set_always_on_top(always_on_top);
-                printf("always_on_top = %s\n", always_on_top ? "true" : "false");
-                fflush(stdout);
-            }
-            if (hotkey(KEY_EQUAL) || hotkey(KEY_KP_ADD)) {
-                uint8_t b = display_get_brightness(&display);
-                uint8_t next = b > 90 ? 100 : (uint8_t)(b + 10);
-                display_set_brightness(&display, next);
-                printf("brightness = %u\n", (unsigned)next);
-                fflush(stdout);
-            }
-            if (hotkey(KEY_MINUS) || hotkey(KEY_KP_SUBTRACT)) {
-                uint8_t b = display_get_brightness(&display);
-                uint8_t next = b < 10 ? 0 : (uint8_t)(b - 10);
-                display_set_brightness(&display, next);
-                printf("brightness = %u\n", (unsigned)next);
-                fflush(stdout);
-            }
+            if (hotkey(KEY_SPACE) || hotkey(KEY_ENTER)) run_command(MARKEE_CMD_ACTION, 0, &app);
+            if (hotkey(KEY_ONE) || hotkey(KEY_KP_1)) run_command(MARKEE_CMD_SOUND, 1, &app);
+            if (hotkey(KEY_TWO) || hotkey(KEY_KP_2)) run_command(MARKEE_CMD_SOUND, 2, &app);
+            if (hotkey(KEY_THREE) || hotkey(KEY_KP_3)) run_command(MARKEE_CMD_SOUND, 3, &app);
+            if (hotkey(KEY_C)) run_command(MARKEE_CMD_CLEAR, 0, &app);
+            if (hotkey(KEY_D)) run_command(MARKEE_CMD_DEMO, 0, &app);
+            if (hotkey(KEY_K)) run_command(MARKEE_CMD_CASE, -1, &app);
+            if (hotkey(KEY_M)) run_command(MARKEE_CMD_MONO, 0, &app);
+            if (hotkey(KEY_P)) run_command(MARKEE_CMD_SHAPE, -1, &app);
+            if (hotkey(KEY_R)) run_command(MARKEE_CMD_RECORD, 0, &app);
+            if (hotkey(KEY_F12)) run_command(MARKEE_CMD_SNAPSHOT, 0, &app);
+            if (hotkey(KEY_T)) run_command(MARKEE_CMD_ON_TOP, 0, &app);
+            if (hotkey(KEY_EQUAL) || hotkey(KEY_KP_ADD)) run_command(MARKEE_CMD_BRIGHTER, 0, &app);
+            if (hotkey(KEY_MINUS) || hotkey(KEY_KP_SUBTRACT)) run_command(MARKEE_CMD_DIMMER, 0, &app);
 
             double now = GetTime();
             display_tick(&display, now);

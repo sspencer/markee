@@ -67,4 +67,13 @@ bool markee_config_load_file(const char *path, MarkeeConfig *cfg,
  * and preserving all other keys and comments. */
 bool markee_config_save_position(const char *path, int pos_x, int pos_y);
 
+/* Set `key = value` in the INI file, preserving comments and other keys. The first existing line
+ * for key (or an alias) is replaced in place; otherwise it is added at the end of [section],
+ * which is created if missing. value NULL removes the key. Keys in the NULL-terminated
+ * remove_keys list are removed too. Refuses (returns false, reason in err_buf) an edit that
+ * would make a valid file fail to parse. Writes atomically, keeping the file's mode (new: 0600). */
+bool markee_config_set_key(const char *path, const char *section, const char *key,
+                           const char *value, const char *const *remove_keys,
+                           char *err_buf, size_t err_size);
+
 #endif /* MARKEE_INI_H */

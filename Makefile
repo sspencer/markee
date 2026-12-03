@@ -61,6 +61,13 @@ DEPS        := $(OBJS:.o=.d) $(TEST_OBJ:.o=.d)
 RAYLIB_CFLAGS := $(shell pkg-config --cflags raylib 2>/dev/null)
 RAYLIB_LIBS   := $(shell pkg-config --libs raylib 2>/dev/null)
 UNAME_S       := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+DEFAULT_APPDIR := $(shell \
+	if [ -w "/Applications" ]; then echo "/Applications"; \
+	elif [ -n "$$HOME" ]; then echo "$$HOME/Applications"; \
+	else echo "/Applications"; fi)
+APPDIR        ?= $(DEFAULT_APPDIR)
+endif
 
 ifeq ($(strip $(RAYLIB_LIBS)),)
   ifeq ($(UNAME_S),Darwin)
@@ -74,7 +81,9 @@ endif
 
 PLATFORM_LIBS :=
 ifeq ($(UNAME_S),Darwin)
-  PLATFORM_LIBS := -framework IOKit -framework CoreFoundation
+  PLATFORM_LIBS := -framework IOKit -framework CoreFoundation -framework Cocoa
+  OBJS += $(BUILD_DIR)/macos_ui.o
+  DEPS += $(BUILD_DIR)/macos_ui.d
 else ifeq ($(UNAME_S),Linux)
   PLATFORM_LIBS := -ldl
 endif
@@ -108,6 +117,9 @@ $(TEST_TARGET): $(CORE_OBJS) $(TEST_OBJ)
 
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
+
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.m | $(BUILD_DIR)
+	$(CC) $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -fobjc-arc $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD_DIR)/test_api.o: $(TEST_DIR)/test_api.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
@@ -164,6 +176,13 @@ install: $(TARGET)
 	install -m 0644 completions/markee.bash "$(DESTDIR)$(BASHCOMPDIR)/markee"
 	install -m 0644 completions/_markee "$(DESTDIR)$(ZSHCOMPDIR)/_markee"
 	install -m 0644 completions/markee.fish "$(DESTDIR)$(FISHCOMPDIR)/markee.fish"
+ifeq ($(UNAME_S),Darwin)
+	./packaging/build-macos-app.sh
+	install -d "$(DESTDIR)$(APPDIR)"
+	rm -rf "$(DESTDIR)$(APPDIR)/Markee.app"
+	cp -R "$(BUILD_DIR)/Markee.app" "$(DESTDIR)$(APPDIR)/Markee.app"
+	@echo "Installed $(DESTDIR)$(APPDIR)/Markee.app"
+endif
 	@if [ -z "$(DESTDIR)" ]; then \
 		case ":$$PATH:" in \
 			*":$(BINDIR):"*) ;; \
@@ -178,6 +197,9 @@ uninstall:
 	rm -f "$(DESTDIR)$(BASHCOMPDIR)/markee"
 	rm -f "$(DESTDIR)$(ZSHCOMPDIR)/_markee"
 	rm -f "$(DESTDIR)$(FISHCOMPDIR)/markee.fish"
+ifeq ($(UNAME_S),Darwin)
+	rm -rf "$(DESTDIR)$(APPDIR)/Markee.app"
+endif
 
 clean:
 	rm -rf $(BUILD_DIR) $(TARGET) $(TEST_TARGET) $(SAN_TARGET) $(SAN_TARGET).dSYM
@@ -197,8 +219,8 @@ help:
 	@echo "  make fuzz       Build libFuzzer binaries (requires LLVM clang)"
 	@echo "  make app        Build macOS Markee.app bundle in build/Markee.app"
 	@echo "  make tarball    Build release tarball in build/"
-	@echo "  make install    Install binary, man page, docs, and shell completions to $(PREFIX)"
-	@echo "  make uninstall  Remove installed binary, man page, docs, and completions from $(PREFIX)"
+	@echo "  make install    Install binary, man page, docs, completions (and Markee.app on macOS)"
+	@echo "  make uninstall  Remove installed binary, man page, docs, completions (and Markee.app on macOS)"
 	@echo "  make clean      Remove build artifacts and binaries"
 	@echo "  make distclean  Clean everything including snapshot.png and recording.gif"
 

@@ -2909,6 +2909,60 @@ static void test_ini_config(void) {
     assert(fabsf(loaded.zoom - 2.0f) < 0.01f);
     assert(loaded.case_theme == MARKEE_CASE_RETRO);
     assert(loaded.has_position && loaded.pos_x == 345 && loaded.pos_y == 678);
+
+    /* set_key: alias replaced in place, insert at end of section, new section, removal, invalid refused */
+    fp = fopen(tmp_path, "wb");
+    assert(fp != NULL);
+    fprintf(fp, "[display]\n# comment\nzoom = 2.0\n\n[window]\ntopmost = false\nposition = 1,2\n");
+    fclose(fp);
+    const char *drop_position[] = {"position", NULL};
+    assert(markee_config_set_key(tmp_path, "window", "always_on_top", "true", NULL, NULL, 0));
+    assert(markee_config_set_key(tmp_path, "display", "shape", "circle", NULL, NULL, 0));
+    assert(markee_config_set_key(tmp_path, "window", "corner", "top-left", drop_position, NULL, 0));
+    assert(markee_config_set_key(tmp_path, "server", "token", "a#b c", NULL, NULL, 0));
+    assert(markee_config_set_key(tmp_path, "display", "zoom", NULL, NULL, NULL, 0));
+    char serr[256] = {0};
+    assert(!markee_config_set_key(tmp_path, "server", "port", "99999", NULL, serr, sizeof(serr)));
+    assert(strstr(serr, "99999") != NULL);
+    assert(!markee_config_set_key(tmp_path, "server", "label", "a\nb", NULL, NULL, 0));
+    assert(!markee_config_set_key(tmp_path, "server", "token", "a\"b';c", NULL, serr, sizeof(serr)));
+    assert(strstr(serr, "quote") != NULL);
+    char got[512] = {0};
+    fp = fopen(tmp_path, "rb");
+    assert(fp != NULL);
+    size_t got_len = fread(got, 1, sizeof(got) - 1, fp);
+    fclose(fp);
+    got[got_len] = '\0';
+    assert(strcmp(got, "[display]\n# comment\nshape = circle\n\n[window]\nalways_on_top = true\n"
+                       "corner = top-left\n\n[server]\ntoken = \"a#b c\"\n") == 0);
+    markee_config_defaults(&loaded);
+    assert(markee_config_load_file(tmp_path, &loaded, NULL, err, sizeof(err)));
+    assert(loaded.always_on_top && loaded.pixel_shape == MARKEE_PIXEL_CIRCLE && !loaded.has_position);
+    assert(loaded.corner == MARKEE_CORNER_TOP_LEFT && strcmp(loaded.token, "a#b c") == 0);
+
+    /* Alias key and alias remove_keys canonicalize without duplicating keys */
+    fp = fopen(tmp_path, "wb");
+    assert(fp != NULL);
+    fprintf(fp, "[window]\ntopmost = false\npos = 1,2\n");
+    fclose(fp);
+    const char *drop_pos_alias[] = {"pos", NULL};
+    assert(markee_config_set_key(tmp_path, "window", "topmost", "true", drop_pos_alias, NULL, 0));
+    fp = fopen(tmp_path, "rb");
+    assert(fp != NULL);
+    got_len = fread(got, 1, sizeof(got) - 1, fp);
+    fclose(fp);
+    got[got_len] = '\0';
+    assert(strcmp(got, "[window]\nalways_on_top = true\n") == 0);
+
+    /* save_position drops corner even when position precedes corner in the file */
+    fp = fopen(tmp_path, "wb");
+    assert(fp != NULL);
+    fprintf(fp, "position = 10,20\n[window]\ncorner = top-right\n");
+    fclose(fp);
+    assert(markee_config_save_position(tmp_path, 345, 678));
+    markee_config_defaults(&loaded);
+    assert(markee_config_load_file(tmp_path, &loaded, NULL, err, sizeof(err)));
+    assert(loaded.has_position && loaded.pos_x == 345 && loaded.pos_y == 678);
     remove(tmp_path);
 
     printf("[PASS] INI config file parsing and window position persistence\n");
