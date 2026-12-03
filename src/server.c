@@ -1404,7 +1404,9 @@ static bool handle_draw_and_notify(MarkeeServer *srv, int fd, const HttpRequest 
         bool do_scroll = has_scroll_opt ? scroll_opt : (tw > disp->width - (border[0] ? 4 : 0));
         int tx = do_scroll ? disp->width : (disp->width - tw) / 2;
         int glyph_h = (strcasecmp(font, "4x6") == 0 || strcasecmp(font, "3x5") == 0 ||
-                       strcasecmp(font, "small") == 0) ? 5 : 7;
+                       strcasecmp(font, "small") == 0) ? 5 :
+                      (strcasecmp(font, "8x11") == 0 || strcasecmp(font, "8x8") == 0 ||
+                       strcasecmp(font, "large") == 0 || strcasecmp(font, "bold") == 0) ? 9 : 7;
         int ty = (disp->height - glyph_h) / 2;
         if (ty < 0) ty = 0;
 

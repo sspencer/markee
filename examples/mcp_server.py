@@ -220,9 +220,9 @@ def font_height(font: str) -> int:
     f = font.lower()
     if f in ("3x5", "4x6", "small"):
         return 5
-    if f in ("8x8", "large", "bold"):
-        return 8
-    return 7  # 5x7 / 6x8 / prop
+    if f in ("8x11", "8x8", "large", "bold"):
+        return 11
+    return 9  # 5x7 / 6x8 / medium / prop (7 px caps + 2 px descenders)
 
 
 def execute_tool(client: MarkeeClient, name: str, args: Dict[str, Any]) -> Any:

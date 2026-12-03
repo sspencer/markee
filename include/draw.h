@@ -18,7 +18,7 @@ typedef struct {
 bool draw_parse_color_string(const char *s, MarkeeColor *out);
 
 /* Render bitmap text directly into an RGB pixel buffer (returns pixel width of rendered text).
- * Supported fonts: "4x6" ("small"), "5x7", "6x8" ("medium"/"default"), "8x8" ("large"). */
+ * Supported fonts: "4x6"/"3x5" ("small"), "5x7"/"6x8" ("medium"/"default"), "prop", "8x11"/"8x8" ("large"/"bold"). */
 int draw_measure_text(const char *text, const char *font);
 void draw_render_text_buf(uint8_t *buf, int buf_w, int buf_h,
                           int x, int y, const char *text, const char *font,

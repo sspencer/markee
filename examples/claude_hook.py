@@ -651,7 +651,7 @@ def best_detail(state: Dict[str, Any]) -> str:
 
 
 def center_band(ops: List[Dict[str, Any]], h: int, band_h: int) -> List[Dict[str, Any]]:
-    """Center a 16-row (2-line) or 24-row (3-line) layout vertically on taller displays."""
+    """Center a 16-row (2-line) or 26-row (3-line) layout vertically on taller displays."""
     top = max(0, (h - band_h) // 2)
     if top == 0:
         return ops
@@ -704,8 +704,8 @@ def screen(
 ) -> List[Dict[str, Any]]:
     """Build /draw ops sized dynamically to markee's GET /info dimensions.
 
-    Height < 24 (e.g. 16): 2-line layout (header + primary).
-    Height >= 24 (e.g. 24): 3-line layout (header + primary + detail/wrap).
+    Height < 26 (e.g. 16..24): 2-line layout (header + primary).
+    Height >= 26 (e.g. 26..32): 3-line layout (header + primary + detail/wrap).
 
     Overflowing lines never scroll continuously: at most one line gets
     scroll: 1 (single pass, then rests left-aligned with right side clipped),
@@ -714,13 +714,13 @@ def screen(
     w, h = size
     clip_x = 12
     clip_w = max(8, w - clip_x - 1)
-    three_line = h >= 24
-    band_h = 24 if three_line else 16
+    three_line = h >= 26
+    band_h = 26 if three_line else 16
 
     if three_line:
-        icon_y, hdr_y, line2_y, line3_y = 8, 1, 8, 16
+        icon_y, hdr_y, line2_y, line3_y = 9, 1, 7, 17
     else:
-        icon_y, hdr_y, line2_y, line3_y = 4, 1, 8, 0
+        icon_y, hdr_y, line2_y, line3_y = 4, 1, 7, 0
 
     ops: List[Dict[str, Any]] = [
         {"op": "clear"},
@@ -760,7 +760,7 @@ def screen(
             "text": line2,
             "font": "prop",
             "color": color,
-            "clip": [clip_x, line2_y, clip_w, 7],
+            "clip": [clip_x, line2_y, clip_w, 9],
         }
         text_ops.append((line2_op, measure_prop(line2) > clip_w))
 
@@ -772,7 +772,7 @@ def screen(
                 "text": line3,
                 "font": "prop",
                 "color": line3_color,
-                "clip": [clip_x, line3_y, clip_w, 7],
+                "clip": [clip_x, line3_y, clip_w, 9],
             }
             text_ops.append((line3_op, measure_prop(line3) > clip_w))
     else:
@@ -783,7 +783,7 @@ def screen(
             "text": msg,
             "font": "prop",
             "color": color,
-            "clip": [clip_x, line2_y, clip_w, 7],
+            "clip": [clip_x, line2_y, clip_w, 9],
         }
         text_ops.append((line2_op, measure_prop(msg) > clip_w))
 

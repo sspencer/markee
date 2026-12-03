@@ -704,29 +704,36 @@ static void test_draw_api(void) {
         free(r.body);
     }
 
-    /* 3d. 8x8 font (dhepper/font8x8 bitmaps) */
+    /* 3d. Large 8x11 bold font (9px caps, 2px descenders, 9px advance) */
     {
-        assert(draw_measure_text("AB", "8x8") == 16);
-        assert(draw_measure_text("AB", "bold") == 16);
-        const char *f8_json = "[{\"op\":\"clear\"},{\"op\":\"text\",\"x\":0,\"y\":0,\"text\":\"_A\",\"font\":\"8x8\",\"color\":\"white\"}]";
+        assert(draw_measure_text("AB", "8x8") == 18);
+        assert(draw_measure_text("AB", "8x11") == 18);
+        assert(draw_measure_text("AB", "bold") == 18);
+        assert(draw_measure_text("AB", "large") == 18);
+        const char *f8_json = "[{\"op\":\"clear\"},{\"op\":\"text\",\"x\":0,\"y\":0,\"text\":\"_Ag\",\"font\":\"large\",\"color\":\"white\"}]";
         r = do_request(port, "POST", "/draw", "application/json", f8_json, strlen(f8_json));
         assert(r.status == 200);
         free(r.body);
-        /* '_' in font8x8_basic is 0xFF on row 7 (y=7), 0x00 on rows 0..6 */
+        /* '_' in FONT8X11 is 0xFF on row 9 (y=9), 0x00 on rows 0..8 */
         for (int cx = 0; cx < 8; cx++) {
-            assert(display_get_pixel(&disp, cx, 7, &pr, &pg, &pb) == MARKEE_OK);
+            assert(display_get_pixel(&disp, cx, 9, &pr, &pg, &pb) == MARKEE_OK);
             assert(pr == 255 && pg == 255 && pb == 255);
-            assert(display_get_pixel(&disp, cx, 6, &pr, &pg, &pb) == MARKEE_OK);
+            assert(display_get_pixel(&disp, cx, 8, &pr, &pg, &pb) == MARKEE_OK);
             assert(pr == 0 && pg == 0 && pb == 0);
         }
-        /* 'A' at x=8 has row 0 = 0x0C (bits 2 and 3 -> x=10, 11) */
-        assert(display_get_pixel(&disp, 9, 0, &pr, &pg, &pb) == MARKEE_OK);
-        assert(pr == 0 && pg == 0 && pb == 0);
+        /* 'A' at x=9 has row 0 = 0x3C (bits 2..5 -> x=11..14) */
         assert(display_get_pixel(&disp, 10, 0, &pr, &pg, &pb) == MARKEE_OK);
-        assert(pr == 255 && pg == 255 && pb == 255);
+        assert(pr == 0 && pg == 0 && pb == 0);
         assert(display_get_pixel(&disp, 11, 0, &pr, &pg, &pb) == MARKEE_OK);
         assert(pr == 255 && pg == 255 && pb == 255);
-        assert(display_get_pixel(&disp, 12, 0, &pr, &pg, &pb) == MARKEE_OK);
+        assert(display_get_pixel(&disp, 14, 0, &pr, &pg, &pb) == MARKEE_OK);
+        assert(pr == 255 && pg == 255 && pb == 255);
+        assert(display_get_pixel(&disp, 15, 0, &pr, &pg, &pb) == MARKEE_OK);
+        assert(pr == 0 && pg == 0 && pb == 0);
+        /* 'g' at x=18 has descender hook on row 10 = 0x7E (bits 1..6 -> x=19..24) */
+        assert(display_get_pixel(&disp, 19, 10, &pr, &pg, &pb) == MARKEE_OK);
+        assert(pr == 255 && pg == 255 && pb == 255);
+        assert(display_get_pixel(&disp, 18, 10, &pr, &pg, &pb) == MARKEE_OK);
         assert(pr == 0 && pg == 0 && pb == 0);
     }
 

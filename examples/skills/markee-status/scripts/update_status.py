@@ -335,8 +335,8 @@ def build_ops(
     w, h = size
     clip_x = 12
     clip_w = max(8, w - clip_x - 1)
-    three_line = h >= 24
-    band_h = 24 if three_line else 16
+    pct = max(0, min(100, progress)) if progress is not None else None
+    three_line = h >= (28 if pct is not None else 26)
 
     hdr = sanitize_3x5(header)
     raw_lines = [part.strip() for part in message.splitlines() if part.strip()]
@@ -345,18 +345,23 @@ def build_ops(
         sanitize_ascii(" ".join(raw_lines[1:])) if len(raw_lines) > 1 else ""
     )
 
-    pct = max(0, min(100, progress)) if progress is not None else None
-
     if three_line:
         if pct is not None:
-            icon_y, hdr_y, line2_y, line3_y, bar_y = 7, 0, 6, 14, 22
+            band_h = 28
+            icon_y, hdr_y, line2_y, line3_y, bar_y = 9, 0, 6, 16, 26
         else:
-            icon_y, hdr_y, line2_y, line3_y, bar_y = 8, 1, 8, 16, 22
+            band_h = 26
+            icon_y, hdr_y, line2_y, line3_y, bar_y = 9, 1, 7, 17, 26
     else:
-        if pct is not None:
+        if pct is not None and h >= 18:
+            band_h = 18
+            icon_y, hdr_y, line2_y, line3_y, bar_y = 4, 0, 6, 0, 16
+        elif pct is not None:
+            band_h = 16
             icon_y, hdr_y, line2_y, line3_y, bar_y = 3, 0, 6, 0, 14
         else:
-            icon_y, hdr_y, line2_y, line3_y, bar_y = 4, 1, 8, 0, 14
+            band_h = 16
+            icon_y, hdr_y, line2_y, line3_y, bar_y = 4, 1, 7, 0, 16
 
     # Draw static background elements first; any scrolling text op MUST be last
     # so markee preserves everything before it as the background behind the scroller.
@@ -413,7 +418,7 @@ def build_ops(
             "text": line2,
             "font": "prop",
             "color": color,
-            "clip": [clip_x, line2_y, clip_w, 7],
+            "clip": [clip_x, line2_y, clip_w, 9],
         }
         text_ops.append((line2_op, estimate_prop_width(line2) > clip_w))
 
@@ -425,7 +430,7 @@ def build_ops(
                 "text": line3,
                 "font": "prop",
                 "color": line3_color,
-                "clip": [clip_x, line3_y, clip_w, 7],
+                "clip": [clip_x, line3_y, clip_w, 9],
             }
             text_ops.append((line3_op, estimate_prop_width(line3) > clip_w))
     else:
@@ -437,7 +442,7 @@ def build_ops(
             "text": combined,
             "font": "prop",
             "color": color,
-            "clip": [clip_x, line2_y, clip_w, 7],
+            "clip": [clip_x, line2_y, clip_w, 9],
         }
         text_ops.append((line2_op, estimate_prop_width(combined) > clip_w))
 
