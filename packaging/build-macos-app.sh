@@ -42,6 +42,28 @@ mkdir -p "${OUT_APP}/Contents/MacOS" "${OUT_APP}/Contents/Resources" "${OUT_APP}
 cp "${ROOT_DIR}/markee" "${OUT_APP}/Contents/MacOS/markee"
 chmod 0755 "${OUT_APP}/Contents/MacOS/markee"
 
+# Finder launches apps with cwd "/", where the snapshot/recording hotkeys can't write.
+cat > "${OUT_APP}/Contents/MacOS/markee-launcher" <<'EOF'
+#!/bin/sh
+cd "$HOME/Desktop" 2>/dev/null || cd "$HOME"
+exec "$(dirname "$0")/markee" "$@"
+EOF
+chmod 0755 "${OUT_APP}/Contents/MacOS/markee-launcher"
+
+ICON_TMP="$(mktemp -d)"
+ICONSET="${ICON_TMP}/Markee.iconset"
+mkdir -p "${ICONSET}"
+if swift "${ROOT_DIR}/packaging/make-icon.swift" "${ICON_TMP}/icon.png"; then
+  for s in 16 32 128 256 512; do
+    sips -z $s $s "${ICON_TMP}/icon.png" --out "${ICONSET}/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s * 2)) $((s * 2)) "${ICON_TMP}/icon.png" --out "${ICONSET}/icon_${s}x${s}@2x.png" >/dev/null
+  done
+  iconutil -c icns "${ICONSET}" -o "${OUT_APP}/Contents/Resources/Markee.icns"
+else
+  echo "warning: icon generation failed (needs swift from Xcode CLT); app will use the generic icon" >&2
+fi
+rm -rf "${ICON_TMP}"
+
 if [[ "${STANDALONE}" == "true" ]]; then
   RAYLIB_DYLIB="$(otool -L "${OUT_APP}/Contents/MacOS/markee" | awk '/libraylib/ {print $1; exit}')"
   if [[ -n "${RAYLIB_DYLIB}" && -f "${RAYLIB_DYLIB}" ]]; then
@@ -66,7 +88,9 @@ cat > "${OUT_APP}/Contents/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleExecutable</key>
-  <string>markee</string>
+  <string>markee-launcher</string>
+  <key>CFBundleIconFile</key>
+  <string>Markee</string>
   <key>CFBundleIdentifier</key>
   <string>com.markee.display</string>
   <key>CFBundleInfoDictionaryVersion</key>

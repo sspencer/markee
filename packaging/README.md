@@ -4,7 +4,7 @@
 
 ## macOS `.app` Bundle & Login Item
 
-Build `build/Markee.app` (requires `raylib`):
+Build `build/Markee.app`, a double-clickable app with its own icon (requires `raylib`; the icon is drawn by `packaging/make-icon.swift`, so it needs `swift` from the Xcode Command Line Tools):
 
 ```bash
 make app
