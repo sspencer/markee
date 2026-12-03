@@ -3,8 +3,8 @@
 Google Antigravity hook for markee: live agent activity on your LED matrix.
 
 Wire this script to Antigravity's lifecycle hooks and the display queries
-markee's live dimensions via GET /info (2 lines at height 16, 3 lines at
-height 24+) to show:
+markee's live dimensions and font heights via GET /info (2 lines when only
+header + primary fit, 3 lines when header + primary + detail fit) to show:
   - READY (blue) on SessionStart
   - Thinking elapsed time & latest thought / narration on PreInvocation & PostInvocation
   - Live tool activity on PostToolUse (Explored N files, Edited N files, Ran command,
@@ -717,8 +717,28 @@ def best_detail(state: Dict[str, Any]) -> str:
     return str(state.get("last_user_input") or "")
 
 
+def font_heights_from_info(info: Dict[str, Any]) -> Tuple[int, int]:
+    """Return (small_h, prop_h) from GET /info 'fonts', with 5/9 fallbacks."""
+    fonts = info.get("fonts") if isinstance(info, dict) else None
+    small_h, prop_h = 5, 9
+    if isinstance(fonts, dict):
+        sm = fonts.get("small")
+        if isinstance(sm, dict) and isinstance(sm.get("height"), int) and sm["height"] > 0:
+            small_h = sm["height"]
+        pr = fonts.get("prop") or fonts.get("medium")
+        if isinstance(pr, dict) and isinstance(pr.get("height"), int) and pr["height"] > 0:
+            prop_h = pr["height"]
+    return small_h, prop_h
+
+
+def three_line_min_height(font_heights: Tuple[int, int]) -> int:
+    """Minimum display height needed for 1 small header + 2 prop lines with 1 px gaps."""
+    small_h, prop_h = font_heights
+    return 1 + small_h + 1 + prop_h + 1 + prop_h
+
+
 def center_band(ops: List[Dict[str, Any]], h: int, band_h: int) -> List[Dict[str, Any]]:
-    """Center a 16-row (2-line) or 26-row (3-line) layout vertically on taller displays."""
+    """Center a band_h-row layout vertically on taller displays."""
     top = max(0, (h - band_h) // 2)
     if top == 0:
         return ops
@@ -768,26 +788,29 @@ def screen(
     size: Tuple[int, int],
     scroll_speed: int,
     max_chars: int,
+    font_heights: Tuple[int, int] = (5, 9),
 ) -> List[Dict[str, Any]]:
-    """Build /draw ops sized dynamically to markee's GET /info dimensions.
+    """Build /draw ops sized dynamically to markee's GET /info dimensions & font heights.
 
-    Height < 26 (e.g. 16..24): 2-line layout (header + primary).
-    Height >= 26 (e.g. 26..32): 3-line layout (header + primary + detail/wrap).
+    Computes whether 2 lines (header + primary) or 3 lines (header + primary + detail/wrap)
+    fit based on the live display height and the small/prop font heights from GET /info.
 
     Overflowing lines never scroll continuously: at most one line gets
     scroll: 1 (single pass, then rests left-aligned with right side clipped),
     and all other lines are statically clipped on the right.
     """
     w, h = size
+    small_h, prop_h = font_heights
     clip_x = 12
     clip_w = max(8, w - clip_x - 1)
-    three_line = h >= 26
-    band_h = 26 if three_line else 16
-
-    if three_line:
-        icon_y, hdr_y, line2_y, line3_y = 9, 1, 7, 17
-    else:
-        icon_y, hdr_y, line2_y, line3_y = 4, 1, 7, 0
+    hdr_y = 1
+    line2_y = hdr_y + small_h + 1
+    line3_y = line2_y + prop_h + 1
+    band2_h = line2_y + prop_h
+    band3_h = line3_y + prop_h
+    three_line = h >= band3_h
+    band_h = band3_h if three_line else band2_h
+    icon_y = max(0, (band_h - 8) // 2)
 
     ops: List[Dict[str, Any]] = [
         {"op": "clear"},
@@ -804,7 +827,7 @@ def screen(
                 "text": hdr,
                 "font": "3x5",
                 "color": "#8899aa",
-                "clip": [clip_x, hdr_y, clip_w, 5],
+                "clip": [clip_x, hdr_y, clip_w, small_h],
             }
         )
 
@@ -827,7 +850,7 @@ def screen(
             "text": line2,
             "font": "prop",
             "color": color,
-            "clip": [clip_x, line2_y, clip_w, 9],
+            "clip": [clip_x, line2_y, clip_w, prop_h],
         }
         text_ops.append((line2_op, measure_prop(line2) > clip_w))
 
@@ -839,7 +862,7 @@ def screen(
                 "text": line3,
                 "font": "prop",
                 "color": line3_color,
-                "clip": [clip_x, line3_y, clip_w, 9],
+                "clip": [clip_x, line3_y, clip_w, prop_h],
             }
             text_ops.append((line3_op, measure_prop(line3) > clip_w))
     else:
@@ -850,7 +873,7 @@ def screen(
             "text": msg,
             "font": "prop",
             "color": color,
-            "clip": [clip_x, line2_y, clip_w, 9],
+            "clip": [clip_x, line2_y, clip_w, prop_h],
         }
         text_ops.append((line2_op, measure_prop(msg) > clip_w))
 
@@ -1097,10 +1120,12 @@ def handle(
 
     info = request(base_url, token, "/info")
     size = (int(info["width"]), int(info["height"]))
+    font_heights = font_heights_from_info(info)
+    has_three_lines = size[1] >= three_line_min_height(font_heights)
 
     # On 3-line displays, PostToolUse/PreInvocation already show detail on row 3;
     # record it as shown so PostInvocation won't restart the same scroll redundantly.
-    if name in ("PostToolUse", "PreInvocation") and size[1] >= 24 and detail:
+    if name in ("PostToolUse", "PreInvocation") and has_three_lines and detail:
         dirty = False
         if detail == state.get("last_note") and int(state.get("last_note_step", -1)) > int(
             state.get("shown_note_step", -1)
@@ -1119,11 +1144,11 @@ def handle(
             save_state(spath, state)
 
     # On 2-line displays during PostInvocation, surface the fresh narration/thought directly.
-    if name == "PostInvocation" and size[1] < 24 and detail:
+    if name == "PostInvocation" and not has_three_lines and detail:
         primary = detail
         detail = ""
 
-    ops = screen(project, label, counts_tag, icon, color, primary, detail, size, scroll_speed, max_chars)
+    ops = screen(project, label, counts_tag, icon, color, primary, detail, size, scroll_speed, max_chars, font_heights)
     draw_path = f"/draw?clear_after={min(float(clear_after), 86400.0):g}" if (name == "Stop" and clear_after > 0) else "/draw"
     request(base_url, token, draw_path, ops)
     if sound and not mute:

@@ -203,21 +203,39 @@ class MarkeeClient:
         return self.request("POST", path, body=data, content_type="application/json")
 
 
+def display_info(client: MarkeeClient) -> Tuple[int, int, Dict[str, Any]]:
+    """Return (width, height, fonts_dict) from GET /info."""
+    info = client.request("GET", "/info")
+    if not isinstance(info, dict):
+        return 72, 16, {}
+    fonts = info.get("fonts") if isinstance(info.get("fonts"), dict) else {}
+    return max(1, int(info.get("width", 72))), max(1, int(info.get("height", 16))), fonts
+
+
 def display_size(client: MarkeeClient) -> Tuple[int, int]:
     """Return the live (width, height) of the matrix from GET /info.
 
     Queried on every layout-dependent tool call, so the layout stays correct
     even if markee is restarted with a different --resolution.
     """
-    info = client.request("GET", "/info")
-    if not isinstance(info, dict):
-        return 72, 16
-    return max(1, int(info.get("width", 72))), max(1, int(info.get("height", 16)))
+    w, h, _ = display_info(client)
+    return w, h
 
 
-def font_height(font: str) -> int:
-    """Glyph height in pixels for a markee font name."""
+def font_height(font: str, fonts: Optional[Dict[str, Any]] = None) -> int:
+    """Glyph height in pixels for a markee font name, preferring GET /info metrics."""
     f = font.lower()
+    if isinstance(fonts, dict):
+        entry = fonts.get(f)
+        if not isinstance(entry, dict):
+            for candidate in fonts.values():
+                if isinstance(candidate, dict):
+                    aliases = candidate.get("aliases")
+                    if isinstance(aliases, list) and any(str(a).lower() == f for a in aliases):
+                        entry = candidate
+                        break
+        if isinstance(entry, dict) and isinstance(entry.get("height"), int) and entry["height"] > 0:
+            return entry["height"]
     if f in ("3x5", "4x6", "small"):
         return 5
     if f in ("8x11", "8x8", "large", "bold"):
@@ -265,8 +283,8 @@ def execute_tool(client: MarkeeClient, name: str, args: Dict[str, Any]) -> Any:
         font = str(args.get("font", "prop"))
         scroll = bool(args.get("scroll", False))
         speed = float(args.get("speed", 28))
-        w, h = display_size(client)
-        text_y = max(0, (h - font_height(font)) // 2)
+        w, h, fonts = display_info(client)
+        text_y = max(0, (h - font_height(font, fonts)) // 2)
         right = w - 2  # right edge of the text area (2 px margin)
 
         ops: List[Dict[str, Any]] = []

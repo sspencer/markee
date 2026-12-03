@@ -208,7 +208,13 @@ curl http://127.0.0.1:7433/info
   "animation_active": false,
   "frames_received": 0,
   "audio_ready": true,
-  "alert_sounds": 3
+  "alert_sounds": 3,
+  "fonts": {
+    "small":  { "height": 5,  "cap_height": 5, "descender": 0, "advance": 4,    "aliases": ["3x5", "4x6"] },
+    "medium": { "height": 9,  "cap_height": 7, "descender": 2, "advance": 6,    "aliases": ["5x7", "6x8", "default"] },
+    "prop":   { "height": 9,  "cap_height": 7, "descender": 2, "advance": null, "aliases": ["proportional", "compact"] },
+    "large":  { "height": 11, "cap_height": 9, "descender": 2, "advance": 9,    "aliases": ["8x11", "8x8", "bold"] }
+  }
 }
 ```
 
@@ -227,6 +233,7 @@ curl http://127.0.0.1:7433/info
 | `frames_received` | int | Count of successful framebuffer writes since startup |
 | `audio_ready` | bool | Whether an audio output device is ready for alert chimes |
 | `alert_sounds` | int | Number of built-in alert sounds (`3`) |
+| `fonts` | object | Built-in font metrics keyed by `small`, `medium`, `prop`, and `large`, each reporting `height` (full vertical bounding box including descenders), `cap_height`, `descender`, `advance` (`null` for proportional), and `aliases` |
 
 ---
 

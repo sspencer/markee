@@ -193,7 +193,7 @@ ifeq ($(UNAME_S),Darwin)
 	fi; \
 	if [ "$$DO_INSTALL" = "1" ]; then \
 		./packaging/build-macos-app.sh; \
-		install -d "$(DESTDIR)$(APPDIR)"; \
+		mkdir -p "$(DESTDIR)$(APPDIR)"; \
 		rm -rf "$$DEST_APP"; \
 		cp -R "$(BUILD_DIR)/Markee.app" "$$DEST_APP"; \
 		echo "Installed $$DEST_APP"; \
@@ -210,7 +210,7 @@ else ifeq ($(UNAME_S),Linux)
 		esac; \
 	fi; \
 	if [ "$$DO_INSTALL" = "1" ]; then \
-		install -d "$(DESTDIR)$(APPDIR)"; \
+		mkdir -p "$(DESTDIR)$(APPDIR)"; \
 		printf '[Desktop Entry]\nType=Application\nName=Markee\nComment=Simulated 72x16 24-bit RGB LED matrix display with HTTP API\nExec=%s/markee %%u\nTerminal=false\nCategories=Utility;\nMimeType=x-scheme-handler/markee;\n' "$(BINDIR)" > "$$DEST_DESKTOP"; \
 		chmod 0644 "$$DEST_DESKTOP"; \
 		if [ -z "$(DESTDIR)" ] && command -v update-desktop-database >/dev/null 2>&1; then \

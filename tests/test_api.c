@@ -1187,11 +1187,16 @@ static void test_alert_http_api(void) {
     assert(r.status == 200);
     free(r.body);
 
-    /* GET /info includes audio_ready and alert_sounds */
+    /* GET /info includes audio_ready, alert_sounds, and font metrics */
     r = do_request(port, "GET", "/info", NULL, NULL, 0);
     assert(r.status == 200);
     assert(strstr((char *)r.body, "\"audio_ready\":false") != NULL);
     assert(strstr((char *)r.body, "\"alert_sounds\":3") != NULL);
+    assert(strstr((char *)r.body, "\"fonts\":{") != NULL);
+    assert(strstr((char *)r.body, "\"small\":{\"height\":5,\"cap_height\":5,\"descender\":0,\"advance\":4") != NULL);
+    assert(strstr((char *)r.body, "\"medium\":{\"height\":9,\"cap_height\":7,\"descender\":2,\"advance\":6") != NULL);
+    assert(strstr((char *)r.body, "\"prop\":{\"height\":9,\"cap_height\":7,\"descender\":2,\"advance\":null") != NULL);
+    assert(strstr((char *)r.body, "\"large\":{\"height\":11,\"cap_height\":9,\"descender\":2,\"advance\":9") != NULL);
     free(r.body);
 
     /* 2. POST /alert with empty body defaults to sound 1 (ding) at volume 100 */

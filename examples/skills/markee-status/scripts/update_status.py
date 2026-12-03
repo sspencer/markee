@@ -312,6 +312,20 @@ def wrap_two_lines(text: str, max_px: int) -> Tuple[str, str]:
     return text, ""
 
 
+def font_heights_from_info(info: Dict[str, Any]) -> Tuple[int, int]:
+    """Return (small_h, prop_h) from GET /info 'fonts', with 5/9 fallbacks."""
+    fonts = info.get("fonts") if isinstance(info, dict) else None
+    small_h, prop_h = 5, 9
+    if isinstance(fonts, dict):
+        sm = fonts.get("small")
+        if isinstance(sm, dict) and isinstance(sm.get("height"), int) and sm["height"] > 0:
+            small_h = sm["height"]
+        pr = fonts.get("prop") or fonts.get("medium")
+        if isinstance(pr, dict) and isinstance(pr.get("height"), int) and pr["height"] > 0:
+            prop_h = pr["height"]
+    return small_h, prop_h
+
+
 def center_band(ops: List[Dict[str, Any]], h: int, band_h: int) -> List[Dict[str, Any]]:
     """Center a band_h-row layout vertically on taller displays."""
     top = max(0, (h - band_h) // 2)
@@ -331,12 +345,19 @@ def build_ops(
     color: str,
     progress: Optional[int],
     size: Tuple[int, int],
+    font_heights: Tuple[int, int] = (5, 9),
 ) -> List[Dict[str, Any]]:
     w, h = size
+    small_h, prop_h = font_heights
     clip_x = 12
     clip_w = max(8, w - clip_x - 1)
     pct = max(0, min(100, progress)) if progress is not None else None
-    three_line = h >= (28 if pct is not None else 26)
+    bar_h = 2
+    band3_plain = 1 + small_h + 1 + prop_h + 1 + prop_h
+    band3_bar = small_h + 1 + prop_h + 1 + prop_h + 1 + bar_h
+    band2_plain = 1 + small_h + 1 + prop_h
+    band2_bar = small_h + 1 + prop_h + 1 + bar_h
+    three_line = h >= (band3_bar if pct is not None else band3_plain)
 
     hdr = sanitize_3x5(header)
     raw_lines = [part.strip() for part in message.splitlines() if part.strip()]
@@ -347,21 +368,41 @@ def build_ops(
 
     if three_line:
         if pct is not None:
-            band_h = 28
-            icon_y, hdr_y, line2_y, line3_y, bar_y = 9, 0, 6, 16, 26
+            band_h = band3_bar
+            hdr_y = 0
+            line2_y = hdr_y + small_h + 1
+            line3_y = line2_y + prop_h + 1
+            bar_y = line3_y + prop_h + 1
+            icon_y = max(0, (bar_y - 8) // 2)
         else:
-            band_h = 26
-            icon_y, hdr_y, line2_y, line3_y, bar_y = 9, 1, 7, 17, 26
+            band_h = band3_plain
+            hdr_y = 1
+            line2_y = hdr_y + small_h + 1
+            line3_y = line2_y + prop_h + 1
+            bar_y = band_h
+            icon_y = max(0, (band_h - 8) // 2)
     else:
-        if pct is not None and h >= 18:
-            band_h = 18
-            icon_y, hdr_y, line2_y, line3_y, bar_y = 4, 0, 6, 0, 16
+        if pct is not None and h >= band2_bar:
+            band_h = band2_bar
+            hdr_y = 0
+            line2_y = hdr_y + small_h + 1
+            line3_y = 0
+            bar_y = line2_y + prop_h + 1
+            icon_y = max(0, (bar_y - 8) // 2)
         elif pct is not None:
-            band_h = 16
-            icon_y, hdr_y, line2_y, line3_y, bar_y = 3, 0, 6, 0, 14
+            band_h = min(h, band2_plain)
+            hdr_y = 0
+            line2_y = hdr_y + small_h + 1
+            line3_y = 0
+            bar_y = max(0, band_h - bar_h)
+            icon_y = max(0, (bar_y - 8) // 2)
         else:
-            band_h = 16
-            icon_y, hdr_y, line2_y, line3_y, bar_y = 4, 1, 7, 0, 16
+            band_h = band2_plain
+            hdr_y = 1
+            line2_y = hdr_y + small_h + 1
+            line3_y = 0
+            bar_y = band_h
+            icon_y = max(0, (band_h - 8) // 2)
 
     # Draw static background elements first; any scrolling text op MUST be last
     # so markee preserves everything before it as the background behind the scroller.
@@ -398,7 +439,7 @@ def build_ops(
                 "text": hdr,
                 "font": "3x5",
                 "color": "#8899aa",
-                "clip": [clip_x, hdr_y, clip_w, 5],
+                "clip": [clip_x, hdr_y, clip_w, small_h],
             }
         )
 
@@ -418,7 +459,7 @@ def build_ops(
             "text": line2,
             "font": "prop",
             "color": color,
-            "clip": [clip_x, line2_y, clip_w, 9],
+            "clip": [clip_x, line2_y, clip_w, prop_h],
         }
         text_ops.append((line2_op, estimate_prop_width(line2) > clip_w))
 
@@ -430,7 +471,7 @@ def build_ops(
                 "text": line3,
                 "font": "prop",
                 "color": line3_color,
-                "clip": [clip_x, line3_y, clip_w, 9],
+                "clip": [clip_x, line3_y, clip_w, prop_h],
             }
             text_ops.append((line3_op, estimate_prop_width(line3) > clip_w))
     else:
@@ -442,7 +483,7 @@ def build_ops(
             "text": combined,
             "font": "prop",
             "color": color,
-            "clip": [clip_x, line2_y, clip_w, 9],
+            "clip": [clip_x, line2_y, clip_w, prop_h],
         }
         text_ops.append((line2_op, estimate_prop_width(combined) > clip_w))
 
@@ -566,12 +607,13 @@ def main() -> int:
 
         info = request(base_url, token, "/info")
         size = (int(info.get("width", 72)), int(info.get("height", 16)))
+        font_heights = font_heights_from_info(info)
 
         icon, color, default_sound = STATES[args.state]
         header = detect_header() if args.header is None else args.header
         if label:
             header = f"{label}:{header}" if header else label
-        ops = build_ops(header, args.message, args.detail, icon, color, args.progress, size)
+        ops = build_ops(header, args.message, args.detail, icon, color, args.progress, size, font_heights)
         request(base_url, token, "/draw", ops)
 
         sound = default_sound if args.sound is None else (None if args.sound == "none" else args.sound)

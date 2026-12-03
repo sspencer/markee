@@ -739,7 +739,7 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
         } else {
             snprintf(mono_json, sizeof(mono_json), "null");
         }
-        char json[640];
+        char json[1280];
         snprintf(json, sizeof(json),
                  "{\"name\":\"markee\","
                  "\"width\":%d,"
@@ -754,7 +754,13 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
                  "\"animation_active\":%s,"
                  "\"frames_received\":%llu,"
                  "\"audio_ready\":%s,"
-                 "\"alert_sounds\":%d}",
+                 "\"alert_sounds\":%d,"
+                 "\"fonts\":{"
+                   "\"small\":{\"height\":5,\"cap_height\":5,\"descender\":0,\"advance\":4,\"aliases\":[\"3x5\",\"4x6\"]},"
+                   "\"medium\":{\"height\":9,\"cap_height\":7,\"descender\":2,\"advance\":6,\"aliases\":[\"5x7\",\"6x8\",\"default\"]},"
+                   "\"prop\":{\"height\":9,\"cap_height\":7,\"descender\":2,\"advance\":null,\"aliases\":[\"proportional\",\"compact\"]},"
+                   "\"large\":{\"height\":11,\"cap_height\":9,\"descender\":2,\"advance\":9,\"aliases\":[\"8x11\",\"8x8\",\"bold\"]}"
+                 "}}",
                  disp->width, disp->height, disp->frame_bytes,
                  MARKEE_REFRESH_HZ, phys_w_in,
                  (unsigned)display_get_brightness(disp),
