@@ -22,6 +22,7 @@
 #include "renderer.h"
 #include "server.h"
 #include "commands.h"
+#include "url.h"
 #ifdef __APPLE__
 #include "macos_ui.h"
 #endif
@@ -362,6 +363,20 @@ static void apply_live_setting(const char *key, void *user) {
         renderer_set_always_on_top(c.always_on_top);
     } else if (strcmp(key, "save_position") == 0) {
         *app->save_position = c.save_position;
+    }
+}
+
+static void handle_open_url(const char *url, void *user) {
+    AppContext *app = user;
+    MarkeeUrlTarget target = {
+        .display = app->display,
+        .audio = app->audio,
+        .layout = app->layout,
+        .mono_color = app->mono_color,
+    };
+    char err[256] = {0};
+    if (!markee_url_dispatch(url, &target, err, sizeof(err))) {
+        fprintf(stderr, "URL error (%s): %s\n", url, err[0] ? err : "invalid URL");
     }
 }
 #endif
@@ -742,6 +757,9 @@ int main(int argc, char **argv) {
             .corner = corner,
             .case_theme = case_theme
         };
+#ifdef __APPLE__
+        macos_ui_register_url_handler();
+#endif
         MarkeeLayout layout = renderer_init_window_ex(width, height, zoom, pixel_shape,
                                                       host, actual_port, override_dpi,
                                                       &win_opts);
@@ -754,6 +772,7 @@ int main(int argc, char **argv) {
             .run = run_command,
             .state = get_app_state,
             .setting_changed = apply_live_setting,
+            .open_url = handle_open_url,
             .config_path = active_config_path,
             .host = host,
             .port = actual_port,

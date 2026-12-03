@@ -660,6 +660,11 @@ static NSString *esc(NSString *s) {
         "GIF and PNG files. The command-line client does the same without curl: "
         "<code>markee say</code>, <code>notify</code>, <code>gif</code>, <code>timer</code>, "
         "<code>clock</code>, <code>alert</code>, <code>draw</code>, <code>clear</code> and <code>info</code>.</p>"
+        "<p>From Shortcuts, Spotlight, Raycast or Terminal, <code>Markee.app</code> also handles "
+        "<code>markee://</code> URLs directly (no port or token needed): "
+        "<code>open 'markee://say?text=Hello'</code>, <code>markee://notify?text=Done&amp;ttl=5</code>, "
+        "<code>markee://timer/5m</code>, <code>markee://clock</code>, <code>markee://alert/chime</code>, "
+        "<code>markee://clear</code>.</p>"
 
         "<h2>Keyboard shortcuts</h2>"
         "<p>These work while the display window is active, and are also in the View and Controls menus.</p>"
@@ -804,6 +809,36 @@ static NSString *esc(NSString *s) {
 
 static MarkeeSettingsController *gController;
 static MarkeeMenuController *gMenus;
+static NSMutableArray<NSString *> *gPendingURLs;
+
+@interface MarkeeURLHandler : NSObject
+@end
+
+@implementation MarkeeURLHandler
+- (void)handleURLEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)reply {
+    (void)reply;
+    NSString *url = [[event paramDescriptorForKeyword:keyDirectObject] stringValue];
+    if (!url.length) return;
+    if (gUI.open_url) {
+        gUI.open_url(url.UTF8String, gUI.user);
+    } else {
+        if (!gPendingURLs) gPendingURLs = [NSMutableArray array];
+        [gPendingURLs addObject:url];
+    }
+}
+@end
+
+static MarkeeURLHandler *gURLHandler;
+
+void macos_ui_register_url_handler(void) {
+    if (gURLHandler) return;
+    gURLHandler = [MarkeeURLHandler new];
+    [[NSAppleEventManager sharedAppleEventManager]
+        setEventHandler:gURLHandler
+            andSelector:@selector(handleURLEvent:withReplyEvent:)
+          forEventClass:kInternetEventClass
+             andEventID:kAEGetURL];
+}
 
 static NSMenuItem *topMenu(NSMenu *menu) {
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:menu.title action:NULL keyEquivalent:@""];
@@ -812,12 +847,19 @@ static NSMenuItem *topMenu(NSMenu *menu) {
 }
 
 void macos_ui_install(const MarkeeMacUI *ui) {
+    macos_ui_register_url_handler();
     NSMenu *bar = NSApp.mainMenu;
     NSMenu *appMenu = bar.itemArray.firstObject.submenu;
     if (!appMenu || !ui || gMenus) return;
     gUI = *ui;
     gConfigPath = ui->config_path && *ui->config_path ? @(ui->config_path) : @"";
     gMenus = [MarkeeMenuController new];
+
+    if (gUI.open_url && gPendingURLs.count) {
+        NSArray<NSString *> *queued = [gPendingURLs copy];
+        gPendingURLs = nil;
+        for (NSString *url in queued) gUI.open_url(url.UTF8String, gUI.user);
+    }
 
     if (gConfigPath.length) {
         gController = [MarkeeSettingsController new];

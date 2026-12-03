@@ -287,6 +287,8 @@ Shortcuts are ignored while Ctrl, Cmd or Alt is held, so terminal keys like Ctrl
 
 Shortcut changes last until markee quits; they are not written to `config.ini`. On macOS the same actions are in the **View** and **Controls** menus, with checkmarks for the current pixel style, case, monochrome, keep-on-top and demo state. **View → Save Display as Default** (⌘S) writes the current pixel style, case, monochrome and always-on-top to `config.ini`. **Help → Markee Help** (⌘?) shows a quick guide, and the Help menu also opens the Web Playground, the API reference and the config file. When opened from `Markee.app` in Finder or the Dock, `Q` and `ESC` do nothing and ⌘Q quits, as in other Mac apps.
 
+`Markee.app` also registers the `markee://` URL scheme for native macOS integration (Shortcuts, Raycast, Alfred, `open`) without needing a port or auth token — e.g. `open 'markee://say?text=Build+passed&color=green'`, `open 'markee://notify?text=Done&ttl=5&sound=chime'`, `open 'markee://timer/5m'`, `open 'markee://clock'`, `open 'markee://alert/ding'`, `open 'markee://clear'`. Also supports `demo`, `brightness`, `shape`, `case`, `monochrome`, and `draw?ops=...`. See [docs/URL-SCHEME.md](docs/URL-SCHEME.md) for every action and parameter.
+
 ## HTTP API
 
 `markee` serves an HTTP/1.1 API on `http://127.0.0.1:7433` by default, with persistent Keep-Alive connections and open CORS. Start with `--token <secret>` to require `Authorization: Bearer <secret>` on every request (see [Security note](docs/API.md#security-note)). Any write to the framebuffer automatically stops the demo animation if it is running.

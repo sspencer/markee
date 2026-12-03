@@ -13,11 +13,17 @@ typedef struct {
     void (*state)(MarkeeAppState *out, void *user);
     /* Called after the Settings window writes `key` (its canonical config.ini name). */
     void (*setting_changed)(const char *key, void *user);
+    /* Called on the main thread when macOS opens a markee:// URL. */
+    void (*open_url)(const char *url, void *user);
     const char *config_path;  /* "" or NULL: no Settings window, no Save as Default (--no-config) */
     const char *host;
     uint16_t port;
     const char *token;        /* NULL or "" when the API is open */
 } MarkeeMacUI;
+
+/* Register the markee:// Apple Event handler before InitWindow so cold-launch URLs are queued
+ * and delivered once macos_ui_install() runs. */
+void macos_ui_register_url_handler(void);
 
 /* Add Settings…, View, Controls and Help menus to the macOS menu bar. Call once after the raylib
  * window exists (GLFW builds the menu bar then). ui must outlive the window. */

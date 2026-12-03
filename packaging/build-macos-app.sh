@@ -111,6 +111,17 @@ cat > "${OUT_APP}/Contents/Info.plist" <<EOF
   <true/>
   <key>LSUIElement</key>
   <${LSUI_ELEMENT}/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.markee.display.url</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>markee</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 EOF

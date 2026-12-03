@@ -29,6 +29,7 @@
 #include "raylib.h"
 #include "renderer.h"
 #include "server.h"
+#include "url.h"
 
 typedef struct {
     int status;
@@ -3680,6 +3681,76 @@ static void test_activity_notifier(void) {
     printf("[PASS] OS activity notifier (cooldown, coalescing, draw event tracking)\n");
 }
 
+static void test_url_scheme(void) {
+    MarkeeDisplay disp;
+    assert(display_init(&disp, 72, 16, false));
+    MarkeeAudio *audio = audio_create(false);
+    assert(audio != NULL);
+    MarkeeLayout layout = renderer_compute_layout(72, 16, 2.0f, MARKEE_PIXEL_SQUARE, 0.0f, 0, 0);
+    MarkeeColor mono_default = {255, 191, 0};
+    MarkeeUrlTarget target = {&disp, audio, &layout, &mono_default};
+    char err[256] = {0};
+
+    /* say + sound */
+    assert(markee_url_dispatch("markee://say?text=Build+passed&color=green&sound=chime", &target, err, sizeof(err)));
+    assert(audio_get_trigger_count(audio) == 1);
+    assert(audio_get_last_alert_id(audio) == 2);
+
+    /* notify with TTL */
+    assert(markee_url_dispatch("markee://notify?text=Alert%21&ttl=3&border=red", &target, err, sizeof(err)));
+    double ttl = 0.0, rem = 0.0;
+    assert(display_get_notify_status(&disp, &ttl, &rem) && fabs(ttl - 3.0) < 0.01);
+
+    /* clear */
+    assert(markee_url_dispatch("markee://clear", &target, err, sizeof(err)));
+    uint8_t r = 1, g = 1, b = 1;
+    assert(display_get_pixel(&disp, 0, 0, &r, &g, &b) == MARKEE_OK && r == 0 && g == 0 && b == 0);
+
+    /* timer, clock, alert */
+    assert(markee_url_dispatch("markee://timer/5m?sound=bell", &target, err, sizeof(err)));
+    assert(markee_url_dispatch("markee://clock?format=12h", &target, err, sizeof(err)));
+    assert(markee_url_dispatch("markee://alert/3?volume=75", &target, err, sizeof(err)));
+    assert(audio_get_last_alert_id(audio) == 3 && audio_get_last_volume(audio) == 75);
+
+    /* demo, brightness, shape, case, monochrome */
+    assert(markee_url_dispatch("markee://demo?active=true", &target, err, sizeof(err)));
+    assert(display_is_demo_active(&disp));
+    assert(markee_url_dispatch("markee://demo", &target, err, sizeof(err)));
+    assert(!display_is_demo_active(&disp));
+
+    assert(markee_url_dispatch("markee://brightness/42", &target, err, sizeof(err)));
+    assert(display_get_brightness(&disp) == 42);
+
+    assert(markee_url_dispatch("markee://shape/bulb", &target, err, sizeof(err)));
+    assert(layout.pixel_shape == MARKEE_PIXEL_BULB);
+    assert(markee_url_dispatch("markee://case/retro", &target, err, sizeof(err)));
+    assert(layout.case_theme == MARKEE_CASE_RETRO);
+
+    assert(markee_url_dispatch("markee://monochrome/%2300ff00", &target, err, sizeof(err)));
+    bool mono_en = false;
+    display_get_monochrome(&disp, &mono_en, &r, &g, &b);
+    assert(mono_en && r == 0 && g == 255 && b == 0);
+    assert(markee_url_dispatch("markee://monochrome/off", &target, err, sizeof(err)));
+    display_get_monochrome(&disp, &mono_en, &r, &g, &b);
+    assert(!mono_en);
+
+    /* draw */
+    assert(markee_url_dispatch("markee://draw?ops=%5B%7B%22op%22%3A%22pixel%22%2C%22x%22%3A0%2C%22y%22%3A0%2C%22color%22%3A%22%23ff0000%22%7D%5D",
+                               &target, err, sizeof(err)));
+    assert(display_get_pixel(&disp, 0, 0, &r, &g, &b) == MARKEE_OK && r == 255 && g == 0 && b == 0);
+
+    /* invalid inputs rejected */
+    assert(!markee_url_dispatch("http://say?text=hi", &target, err, sizeof(err)));
+    assert(!markee_url_dispatch("markee://nope", &target, err, sizeof(err)));
+    assert(!markee_url_dispatch("markee://say", &target, err, sizeof(err)));
+    assert(!markee_url_dispatch("markee://say?text=a%00b", &target, err, sizeof(err)));
+    assert(!markee_url_dispatch("markee://brightness/150", &target, err, sizeof(err)));
+
+    audio_destroy(audio);
+    display_destroy(&disp);
+    printf("[PASS] markee:// URL scheme dispatch\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     SetTraceLogLevel(LOG_ERROR);
@@ -3707,6 +3778,7 @@ int main(void) {
     test_audit2_fixes();
     test_mdns_discovery();
     test_activity_notifier();
+    test_url_scheme();
 
     printf("\nAll markee tests passed!\n");
     return 0;
