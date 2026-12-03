@@ -69,6 +69,8 @@ DEFAULT_APPDIR := $(shell \
 	elif [ -n "$$HOME" ]; then echo "$$HOME/Applications"; \
 	else echo "/Applications"; fi)
 APPDIR        ?= $(DEFAULT_APPDIR)
+else ifeq ($(UNAME_S),Linux)
+APPDIR        ?= $(DATADIR)/applications
 endif
 
 ifeq ($(strip $(RAYLIB_LIBS)),)
@@ -179,11 +181,43 @@ install: $(TARGET)
 	install -m 0644 completions/_markee "$(DESTDIR)$(ZSHCOMPDIR)/_markee"
 	install -m 0644 completions/markee.fish "$(DESTDIR)$(FISHCOMPDIR)/markee.fish"
 ifeq ($(UNAME_S),Darwin)
-	./packaging/build-macos-app.sh
-	install -d "$(DESTDIR)$(APPDIR)"
-	rm -rf "$(DESTDIR)$(APPDIR)/Markee.app"
-	cp -R "$(BUILD_DIR)/Markee.app" "$(DESTDIR)$(APPDIR)/Markee.app"
-	@echo "Installed $(DESTDIR)$(APPDIR)/Markee.app"
+	@DEST_APP="$(DESTDIR)$(APPDIR)/Markee.app"; \
+	DO_INSTALL=1; \
+	if [ -e "$$DEST_APP" ] && [ "$(FORCE)" != "1" ] && [ -t 0 ]; then \
+		printf "Overwrite existing %s? [y/N] " "$$DEST_APP"; \
+		read ans || ans=""; \
+		case "$$ans" in \
+			[yY]|[yY][eE][sS]) ;; \
+			*) DO_INSTALL=0; echo "Skipped installing $$DEST_APP" ;; \
+		esac; \
+	fi; \
+	if [ "$$DO_INSTALL" = "1" ]; then \
+		./packaging/build-macos-app.sh; \
+		install -d "$(DESTDIR)$(APPDIR)"; \
+		rm -rf "$$DEST_APP"; \
+		cp -R "$(BUILD_DIR)/Markee.app" "$$DEST_APP"; \
+		echo "Installed $$DEST_APP"; \
+	fi
+else ifeq ($(UNAME_S),Linux)
+	@DEST_DESKTOP="$(DESTDIR)$(APPDIR)/markee.desktop"; \
+	DO_INSTALL=1; \
+	if [ -e "$$DEST_DESKTOP" ] && [ "$(FORCE)" != "1" ] && [ -t 0 ]; then \
+		printf "Overwrite existing %s? [y/N] " "$$DEST_DESKTOP"; \
+		read ans || ans=""; \
+		case "$$ans" in \
+			[yY]|[yY][eE][sS]) ;; \
+			*) DO_INSTALL=0; echo "Skipped installing $$DEST_DESKTOP" ;; \
+		esac; \
+	fi; \
+	if [ "$$DO_INSTALL" = "1" ]; then \
+		install -d "$(DESTDIR)$(APPDIR)"; \
+		printf '[Desktop Entry]\nType=Application\nName=Markee\nComment=Simulated 72x16 24-bit RGB LED matrix display with HTTP API\nExec=%s/markee %%u\nTerminal=false\nCategories=Utility;\nMimeType=x-scheme-handler/markee;\n' "$(BINDIR)" > "$$DEST_DESKTOP"; \
+		chmod 0644 "$$DEST_DESKTOP"; \
+		if [ -z "$(DESTDIR)" ] && command -v update-desktop-database >/dev/null 2>&1; then \
+			update-desktop-database "$(APPDIR)" 2>/dev/null || true; \
+		fi; \
+		echo "Installed $$DEST_DESKTOP"; \
+	fi
 endif
 	@if [ -z "$(DESTDIR)" ]; then \
 		case ":$$PATH:" in \
@@ -201,6 +235,11 @@ uninstall:
 	rm -f "$(DESTDIR)$(FISHCOMPDIR)/markee.fish"
 ifeq ($(UNAME_S),Darwin)
 	rm -rf "$(DESTDIR)$(APPDIR)/Markee.app"
+else ifeq ($(UNAME_S),Linux)
+	rm -f "$(DESTDIR)$(APPDIR)/markee.desktop"
+	@if [ -z "$(DESTDIR)" ] && command -v update-desktop-database >/dev/null 2>&1; then \
+		update-desktop-database "$(APPDIR)" 2>/dev/null || true; \
+	fi
 endif
 
 clean:
@@ -221,8 +260,8 @@ help:
 	@echo "  make fuzz       Build libFuzzer binaries (requires LLVM clang)"
 	@echo "  make app        Build macOS Markee.app bundle in build/Markee.app"
 	@echo "  make tarball    Build release tarball in build/"
-	@echo "  make install    Install binary, man page, docs, completions (and Markee.app on macOS)"
-	@echo "  make uninstall  Remove installed binary, man page, docs, completions (and Markee.app on macOS)"
+	@echo "  make install    Install binary, man page, docs, completions, and native app (Markee.app / markee.desktop)"
+	@echo "  make uninstall  Remove installed binary, man page, docs, completions, and native app"
 	@echo "  make clean      Remove build artifacts and binaries"
 	@echo "  make distclean  Clean everything including snapshot.png and recording.gif"
 
