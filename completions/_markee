@@ -14,6 +14,8 @@ _markee() {
         'demo:Start or stop the built-in demo animation'
         'info:Show server status and capabilities JSON'
         'discover:Find mDNS/Bonjour markee displays on the local network'
+        'claude-hook:Built-in Claude Code lifecycle hook (reads stdin JSON)'
+        'antigravity-hook:Built-in Google Antigravity lifecycle hook (reads stdin JSON)'
     )
     positions=(nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right)
     colors=(white warmwhite red green blue cyan magenta yellow amber orange purple pink black)
@@ -166,6 +168,25 @@ _markee() {
                 _arguments \
                     '--timeout[Discovery timeout in ms (50..10000)]:milliseconds:(500 1000 1200 2000)' \
                     '--json[Output discovered displays as JSON]'
+                return
+                ;;
+            claude-hook|claude-hooks|antigravity-hook|antigravity-hooks)
+                _arguments \
+                    '(-H --host)'{-H,--host}'[Server host]:host:_hosts' \
+                    '(-p --port)'{-p,--port}'[Server TCP port]:port:' \
+                    '--url[Full markee base URL]:url:' \
+                    '--discover[Auto-discover LAN display via mDNS/Bonjour]' \
+                    '--timeout[mDNS discovery timeout in ms]:milliseconds:(500 800 1200 2000)' \
+                    '--token[Bearer auth token]:token:' \
+                    '--label[Preferred machine/sender label]:label:' \
+                    '--no-label[Ignore label from env or config.ini]' \
+                    '--config[Read host/port/token from INI file]:config file:_files' \
+                    '--no-config[Ignore config.ini]' \
+                    '--mute[Disable alert sounds]' \
+                    '--speed[Single-pass scroll speed in px/s]:speed:(18 26 36 48)' \
+                    '--max-chars[Maximum characters per status line]:chars:(80 140 200)' \
+                    '--clear-after[Auto-clear Stop screen after N seconds (0 disables)]:seconds:(0 15 30 60)' \
+                    '(-h --help)'{-h,--help}'[Show hook help and exit]'
                 return
                 ;;
         esac

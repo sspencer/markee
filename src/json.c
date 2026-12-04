@@ -43,6 +43,27 @@ static JsonValue *alloc_val(JsonType t) {
 
 static JsonValue *parse_value(JsonParser *p);
 
+static bool parse_hex4(JsonParser *p, unsigned int *out_cp) {
+    if (p->pos + 4 > p->len) {
+        set_err(p, "short unicode escape");
+        return false;
+    }
+    unsigned int cp = 0;
+    for (int i = 0; i < 4; i++) {
+        char h = p->src[p->pos++];
+        cp <<= 4;
+        if (h >= '0' && h <= '9') cp |= (unsigned int)(h - '0');
+        else if (h >= 'a' && h <= 'f') cp |= (unsigned int)(h - 'a' + 10);
+        else if (h >= 'A' && h <= 'F') cp |= (unsigned int)(h - 'A' + 10);
+        else {
+            set_err(p, "invalid hex in \\u escape");
+            return false;
+        }
+    }
+    *out_cp = cp;
+    return true;
+}
+
 static char *parse_string_raw(JsonParser *p) {
     if (p->pos >= p->len || p->src[p->pos] != '"') {
         set_err(p, "expected '\"'");
@@ -66,6 +87,8 @@ static char *parse_string_raw(JsonParser *p) {
             free(buf);
             return NULL;
         }
+        char utf8[4];
+        size_t utf8_len = 0;
         if (c == '\\') {
             if (p->pos >= p->len) {
                 set_err(p, "unterminated escape sequence");
@@ -83,25 +106,50 @@ static char *parse_string_raw(JsonParser *p) {
                 case 'r':  c = '\r'; break;
                 case 't':  c = '\t'; break;
                 case 'u': {
-                    if (p->pos + 4 > p->len) {
-                        set_err(p, "short unicode escape");
+                    unsigned int cp = 0;
+                    if (!parse_hex4(p, &cp)) {
                         free(buf);
                         return NULL;
                     }
-                    unsigned int cp = 0;
-                    for (int i = 0; i < 4; i++) {
-                        char h = p->src[p->pos++];
-                        cp <<= 4;
-                        if (h >= '0' && h <= '9') cp |= (unsigned int)(h - '0');
-                        else if (h >= 'a' && h <= 'f') cp |= (unsigned int)(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') cp |= (unsigned int)(h - 'A' + 10);
-                        else {
-                            set_err(p, "invalid hex in \\u escape");
-                            free(buf);
-                            return NULL;
+                    if (cp >= 0xD800 && cp <= 0xDBFF &&
+                        p->pos + 6 <= p->len &&
+                        p->src[p->pos] == '\\' && p->src[p->pos + 1] == 'u') {
+                        size_t saved = p->pos;
+                        p->pos += 2;
+                        unsigned int lo = 0;
+                        if (parse_hex4(p, &lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
+                            cp = 0x10000U + (((cp - 0xD800U) << 10) | (lo - 0xDC00U));
+                        } else {
+                            p->pos = saved;
+                            if (p->err_buf && p->err_size > 0) p->err_buf[0] = '\0';
                         }
                     }
-                    c = (cp >= 0x20 && cp <= 0x7E) ? (char)cp : '?';
+                    if (cp == 0 || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) {
+                        utf8[0] = '?';
+                        utf8_len = 1;
+                    } else if (cp < 0x80) {
+                        if (cp >= 0x20 || cp == '\t' || cp == '\n' || cp == '\r') {
+                            utf8[0] = (char)cp;
+                        } else {
+                            utf8[0] = '?';
+                        }
+                        utf8_len = 1;
+                    } else if (cp < 0x800) {
+                        utf8[0] = (char)(0xC0U | (cp >> 6));
+                        utf8[1] = (char)(0x80U | (cp & 0x3FU));
+                        utf8_len = 2;
+                    } else if (cp < 0x10000) {
+                        utf8[0] = (char)(0xE0U | (cp >> 12));
+                        utf8[1] = (char)(0x80U | ((cp >> 6) & 0x3FU));
+                        utf8[2] = (char)(0x80U | (cp & 0x3FU));
+                        utf8_len = 3;
+                    } else {
+                        utf8[0] = (char)(0xF0U | (cp >> 18));
+                        utf8[1] = (char)(0x80U | ((cp >> 12) & 0x3FU));
+                        utf8[2] = (char)(0x80U | ((cp >> 6) & 0x3FU));
+                        utf8[3] = (char)(0x80U | (cp & 0x3FU));
+                        utf8_len = 4;
+                    }
                     break;
                 }
                 default:
@@ -110,8 +158,12 @@ static char *parse_string_raw(JsonParser *p) {
                     return NULL;
             }
         }
-        if (out_len + 2 >= cap) {
-            cap *= 2;
+        if (utf8_len == 0) {
+            utf8[0] = c;
+            utf8_len = 1;
+        }
+        if (out_len + utf8_len + 1 >= cap) {
+            while (out_len + utf8_len + 1 >= cap) cap *= 2;
             char *nb = realloc(buf, cap);
             if (!nb) {
                 free(buf);
@@ -119,7 +171,8 @@ static char *parse_string_raw(JsonParser *p) {
             }
             buf = nb;
         }
-        buf[out_len++] = c;
+        memcpy(buf + out_len, utf8, utf8_len);
+        out_len += utf8_len;
     }
 
     set_err(p, "unterminated string");

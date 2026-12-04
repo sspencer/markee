@@ -40,6 +40,7 @@ SRCS        := $(SRC_DIR)/main.c \
                $(SRC_DIR)/display.c \
                $(SRC_DIR)/draw.c \
                $(SRC_DIR)/gif.c \
+               $(SRC_DIR)/hooks.c \
                $(SRC_DIR)/ini.c \
                $(SRC_DIR)/ipc.c \
                $(SRC_DIR)/json.c \
@@ -58,6 +59,7 @@ CORE_SRCS   := $(SRC_DIR)/activity.c \
                $(SRC_DIR)/display.c \
                $(SRC_DIR)/draw.c \
                $(SRC_DIR)/gif.c \
+               $(SRC_DIR)/hooks.c \
                $(SRC_DIR)/ini.c \
                $(SRC_DIR)/ipc.c \
                $(SRC_DIR)/json.c \

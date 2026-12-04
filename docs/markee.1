@@ -15,7 +15,8 @@ HTTP/1.1 API (with Keep-Alive, open CORS, SSE events, and a built-in Web
 Playground at \fB/ui\fR).
 .PP
 When invoked with a client subcommand (\fBsay\fR, \fBnotify\fR, \fBgif\fR,
-\fBtimer\fR, \fBclock\fR, \fBalert\fR, \fBclear\fR, \fBdemo\fR, or \fBinfo\fR),
+\fBtimer\fR, \fBclock\fR, \fBalert\fR, \fBdraw\fR, \fBclear\fR, \fBdemo\fR,
+\fBinfo\fR, \fBdiscover\fR, \fBclaude-hook\fR, or \fBantigravity-hook\fR),
 .B markee
 acts as a CLI client talking to an already running instance.
 .PP
@@ -218,6 +219,18 @@ Print JSON status and capabilities from \fBGET /info\fR.
 Browse the local network via mDNS/Bonjour for \fB_markee._tcp.local.\fR displays
 (\fB\-\-timeout \fIms\fR, \fB\-\-json\fR). Other client subcommands also accept
 \fB\-\-discover[=\fIname\fR]\fR or \fBMARKEE_HOST=auto\fR.
+.TP
+.BR claude\-hook ", " antigravity\-hook
+Built-in lifecycle hooks for Claude Code (\fBclaude\-hook\fR / \fBclaude\-hooks\fR)
+and Google Antigravity (\fBantigravity\-hook\fR / \fBantigravity\-hooks\fR) with no
+Python dependency. Read a hook event JSON object from stdin, query \fBGET /info\fR
+to adapt between 2-line and 3-line layouts, tail transcripts incrementally, and
+update the display (never blocking the agent, always exiting 0; \fBantigravity\-hook\fR
+writes the required hook JSON response to stdout). Accept \fB\-\-url\fR (or
+\fBMARKEE_URL\fR), \fB\-H\fR/\fB\-p\fR, \fB\-\-discover[=\fIname\fR]\fR,
+\fB\-\-token\fR, \fB\-\-label\fR/\fB\-\-no\-label\fR, \fB\-\-mute\fR,
+\fB\-\-speed \fIpx/s\fR (default 26), \fB\-\-max\-chars \fIn\fR (default 140),
+and \fB\-\-clear\-after \fIsec\fR (default 30, 0 disables).
 .SH KEYBOARD SHORTCUTS
 In GUI mode:
 .TP

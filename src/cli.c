@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "config.h"
+#include "hooks.h"
 #include "ini.h"
 #include "json.h"
 #include "ipc.h"
@@ -23,7 +24,8 @@
 bool cli_is_subcommand(const char *arg) {
     if (!arg || !*arg) return false;
     static const char *const CMDS[] = {
-        "say", "notify", "gif", "timer", "clock", "alert", "clear", "demo", "info", "draw", "discover"
+        "say", "notify", "gif", "timer", "clock", "alert", "clear", "demo", "info", "draw", "discover",
+        "claude-hook", "claude-hooks", "antigravity-hook", "antigravity-hooks"
     };
     for (size_t i = 0; i < sizeof(CMDS) / sizeof(CMDS[0]); i++) {
         if (strcmp(arg, CMDS[i]) == 0) return true;
@@ -292,6 +294,13 @@ static void build_draw_path(char *path, size_t size, const char *transition, int
 
 int cli_run(int argc, char **argv) {
     const char *cmd = argv[1];
+
+    if (strcmp(cmd, "claude-hook") == 0 || strcmp(cmd, "claude-hooks") == 0) {
+        return hooks_run(MARKEE_HOOK_CLAUDE, argc, argv);
+    }
+    if (strcmp(cmd, "antigravity-hook") == 0 || strcmp(cmd, "antigravity-hooks") == 0) {
+        return hooks_run(MARKEE_HOOK_ANTIGRAVITY, argc, argv);
+    }
 
     /* Connection settings, lowest to highest precedence: built-in defaults,
      * config.ini (the same file the display reads), MARKEE_* env vars, flags. */

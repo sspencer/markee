@@ -2,6 +2,10 @@
 """
 Google Antigravity hook for markee: live agent activity on your LED matrix.
 
+Note: This hook is also built directly into the markee binary as
+`markee antigravity-hook` (alias `markee antigravity-hooks`) with zero Python
+dependency and instant startup. This script remains as a Python reference example.
+
 Wire this script to Antigravity's lifecycle hooks and the display queries
 markee's live dimensions and font heights via GET /info (2 lines when only
 header + primary fit, 3 lines when header + primary + detail fit) to show:

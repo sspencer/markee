@@ -20,7 +20,7 @@ The screenshots are 72×16 frames read back from markee with `GET /frame?format=
 
 ![claude_hook.py: check mark, MYAPP, DONE 3S](examples/claude_hook.png)
 
-A [Claude Code hook](https://docs.claude.com/en/docs/claude-code/hooks) that streams live agent activity to your display. Like `antigravity_hook.py`, it queries `GET /info` on each update to adapt to the panel size (2 lines at height `16`, 3 lines at height `24+`), showing:
+A [Claude Code hook](https://docs.claude.com/en/docs/claude-code/hooks) that streams live agent activity to your display. **Built directly into the `markee` binary** as `markee claude-hook` (alias `markee claude-hooks`) for instant startup and zero Python dependency (`examples/claude_hook.py` remains as a Python reference). Like `markee antigravity-hook`, it queries `GET /info` on each update to adapt to the panel size (2 lines at height `16`, 3 lines at height `24+`), showing:
 
 - **READY** (blue) on `SessionStart`
 - **Thinking...** and prompt context on `UserPromptSubmit`
@@ -31,18 +31,18 @@ A [Claude Code hook](https://docs.claude.com/en/docs/claude-code/hooks) that str
 
 The top row shows `PROJECT` (or `LABEL:PROJECT` when `--label` / `MARKEE_LABEL` / `config.ini` `label` is set) plus compact `R`/`E`/`C` counters when they fit. Long lines scroll **once** (`scroll: 1`) and rest left-aligned with the right side clipped—no line ever scrolls continuously. The hook reads `~/.config/markee/config.ini` defaults, supports `--discover` / `MARKEE_HOST=auto` for mDNS/Bonjour LAN discovery, waits at most 2 seconds, and always exits 0.
 
-Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`), with the real path to the script:
+Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`):
 
 ```json
 {
   "hooks": {
-    "SessionStart":       [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
-    "UserPromptSubmit":   [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
-    "PreToolUse":         [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
-    "PostToolUse":        [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
-    "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
-    "Notification":       [{"matcher": "permission_prompt|idle_prompt|elicitation_dialog|agent_needs_input", "hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}],
-    "Stop":               [{"hooks": [{"type": "command", "command": "python3 /path/to/markee/examples/claude_hook.py"}]}]
+    "SessionStart":       [{"hooks": [{"type": "command", "command": "markee claude-hook"}]}],
+    "UserPromptSubmit":   [{"hooks": [{"type": "command", "command": "markee claude-hook"}]}],
+    "PreToolUse":         [{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "markee claude-hook"}]}],
+    "PostToolUse":        [{"matcher": "*", "hooks": [{"type": "command", "command": "markee claude-hook"}]}],
+    "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "markee claude-hook"}]}],
+    "Notification":       [{"matcher": "permission_prompt|idle_prompt|elicitation_dialog|agent_needs_input", "hooks": [{"type": "command", "command": "markee claude-hook"}]}],
+    "Stop":               [{"hooks": [{"type": "command", "command": "markee claude-hook"}]}]
   }
 }
 ```
@@ -50,7 +50,7 @@ Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`), 
 Try it without Claude Code:
 
 ```bash
-echo '{"hook_event_name":"PostToolUse","cwd":"/src/myapp","session_id":"t","tool_name":"Edit","tool_input":{"file_path":"/src/myapp/main.c"}}' | python3 examples/claude_hook.py --label laptop
+echo '{"hook_event_name":"PostToolUse","cwd":"/src/myapp","session_id":"t","tool_name":"Edit","tool_input":{"file_path":"/src/myapp/main.c"}}' | markee claude-hook --label laptop
 ```
 
 Add `--mute` for silent updates, `--label <name>` to identify the machine, `--discover` (or `MARKEE_HOST=auto`) for LAN discovery, `--speed <px/s>`, `--max-chars <n>`, or `--clear-after <sec>` (default `30`, `0` disables auto-clear on `Stop`).
@@ -59,7 +59,7 @@ Add `--mute` for silent updates, `--label <name>` to identify the machine, `--di
 
 ![antigravity_hook.py: lightning bolt, MYAPP, WORKING](examples/antigravity_hook.png)
 
-A [Google Antigravity hook](https://antigravity.google/docs/hooks) that streams live agent activity to your display. It queries `GET /info` on each update to adapt to the panel size (2 lines at height `16`, 3 lines at height `24+`), showing:
+A [Google Antigravity hook](https://antigravity.google/docs/hooks) that streams live agent activity to your display. **Built directly into the `markee` binary** as `markee antigravity-hook` (alias `markee antigravity-hooks`) for instant startup and zero Python dependency (`examples/antigravity_hook.py` remains as a Python reference). It queries `GET /info` on each update to adapt to the panel size (2 lines at height `16`, 3 lines at height `24+`), showing:
 
 - **READY** (blue) on `SessionStart`
 - **Thinking** with elapsed time and the latest thought or progress note on `PreInvocation` and `PostInvocation` (tailed incrementally from `transcriptPath`)
@@ -69,22 +69,22 @@ A [Google Antigravity hook](https://antigravity.google/docs/hooks) that streams 
 
 Lines that fit stay static; any overflowing line scrolls **once** (`scroll: 1`) and then rests left-aligned with the right side clipped—no line ever scrolls continuously. The hook never blocks Antigravity or changes tool permissions: it waits at most 2 seconds for markee, always writes valid hook JSON to stdout, and always exits 0.
 
-Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (project-specific), with the real path to the script:
+Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (project-specific):
 
 ```json
 {
   "markee": {
     "SessionStart": [
-      {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+      {"type": "command", "command": "markee antigravity-hook"}
     ],
     "PreInvocation": [
-      {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+      {"type": "command", "command": "markee antigravity-hook"}
     ],
     "PreToolUse": [
       {
         "matcher": "ask_question",
         "hooks": [
-          {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+          {"type": "command", "command": "markee antigravity-hook"}
         ]
       }
     ],
@@ -92,15 +92,15 @@ Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (proj
       {
         "matcher": "*",
         "hooks": [
-          {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+          {"type": "command", "command": "markee antigravity-hook"}
         ]
       }
     ],
     "PostInvocation": [
-      {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+      {"type": "command", "command": "markee antigravity-hook"}
     ],
     "Stop": [
-      {"type": "command", "command": "python3 /path/to/markee/examples/antigravity_hook.py"}
+      {"type": "command", "command": "markee antigravity-hook"}
     ]
   }
 }
@@ -109,7 +109,7 @@ Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (proj
 Try it without Antigravity:
 
 ```bash
-echo '{"hookEventName":"PostToolUse","cwd":"/src/myapp","conversationId":"t","toolCall":{"name":"edit_file","args":{"Path":"/src/myapp/main.c"}}}' | python3 examples/antigravity_hook.py
+echo '{"hookEventName":"PostToolUse","cwd":"/src/myapp","conversationId":"t","toolCall":{"name":"edit_file","args":{"Path":"/src/myapp/main.c"}}}' | markee antigravity-hook
 ```
 
 Add `--mute` for silent updates, `--label <name>` (or `MARKEE_LABEL` / `config.ini` `label`) to prefix the header with the computer name (`LABEL:PROJECT`), `--discover` (or `MARKEE_HOST=auto`) to auto-discover a LAN display broadcast with `markee --advertise`, `--speed <px/s>` to tune the single-pass scroll speed, `--max-chars <n>` to cap long lines, or `--clear-after <sec>` to change the `Stop` auto-clear delay (default `30`, `0` disables).

@@ -230,7 +230,7 @@ With `save_position = true` (or `--save-position`), `markee` remembers the windo
 | `MARKEE_TOKEN` | Server and client subcommands | Bearer token to require (server) or send (client) |
 | `MARKEE_LABEL` | Server, client subcommands, hooks | Preferred computer/sender label shown on shared displays |
 | `MARKEE_HOST` | Client subcommands | Server address to connect to (`127.0.0.1`, or `auto` for mDNS/Bonjour LAN discovery) |
-| `MARKEE_URL` | Python examples | Full base URL; overrides `MARKEE_HOST`/`MARKEE_PORT` |
+| `MARKEE_URL` | Built-in hooks and Python examples | Full base URL; overrides `MARKEE_HOST`/`MARKEE_PORT` |
 | `XDG_CONFIG_HOME` | Server | Base directory for `markee/config.ini` (defaults to `~/.config`) |
 | `XDG_RUNTIME_DIR` | Server and client subcommands | Directory for the [local control socket](docs/API.md#local-control-socket) `markee-<port>.sock` (falls back to `$TMPDIR` or `/tmp`) |
 
@@ -268,6 +268,8 @@ cat examples/ops.json | ./markee draw              # ...or piped on stdin
 | `demo [on\|off]` | Starts (default) or stops the built-in demo animation (`POST /demo`) | — |
 | `info` | Prints the `GET /info` JSON | — |
 | `discover` | Finds mDNS/Bonjour `_markee._tcp.local.` displays on the LAN | `--timeout <ms>` (default `1200`), `--json` |
+| `claude-hook` | Built-in Claude Code lifecycle hook (reads hook JSON from stdin, always exits 0; alias `claude-hooks`) | `--url <url>`, `--mute`, `--speed <px/s>` (default `26`), `--max-chars <n>` (default `140`), `--clear-after <sec>` (default `30`, `0` disables) |
+| `antigravity-hook` | Built-in Google Antigravity lifecycle hook (reads hook JSON from stdin, writes hook JSON response to stdout, always exits 0; alias `antigravity-hooks`) | `--url <url>`, `--mute`, `--speed <px/s>` (default `26`), `--max-chars <n>` (default `140`), `--clear-after <sec>` (default `30`, `0` disables) |
 
 All client subcommands also accept `--discover[=NAME]` (or `MARKEE_HOST=auto` / `host = auto` in `config.ini`) to resolve a LAN display automatically without hardcoding its IP address. Discovery stops as soon as a matching display answers, so it adds almost no delay; it waits the full `--timeout` only when no display matches. (`markee discover` always waits the full timeout, so that it can list every display.)
 
@@ -389,8 +391,8 @@ Zero-dependency Python 3 integrations live in `examples/`. **[docs/examples.md](
 - [`examples/weather.py`](examples/weather.py) — Current conditions, temperature, a 12-hour temperature line and rain chances from Open-Meteo, no API key (`python3 examples/weather.py --city London`)
 - [`examples/sky.py`](examples/sky.py) — Sunrise, sunset, day length, a daylight bar and the moon phase, computed locally (`python3 examples/sky.py --lat 51.48 --lon 0.0`)
 - [`examples/next_meeting.py`](examples/next_meeting.py) — Next meeting from any `.ics` calendar, with a live countdown, a two-minute warning and a chime at the start (`python3 examples/next_meeting.py --ics ~/calendar.ics`)
-- [`examples/claude_hook.py`](examples/claude_hook.py) — Claude Code hook: queries `GET /info` for 2-line (`16px`) or 3-line (`24px+`) layouts and streams live tool activity (`Read`, `Edit`, `Ran`), thinking/narration from `transcript_path`, `NEEDS YOU`, and `DONE` (with single-pass `scroll: 1`, `--label`, and mDNS `--discover`); see [docs/examples.md](docs/examples.md#claude_hookpy) for the `settings.json` setup
-- [`examples/antigravity_hook.py`](examples/antigravity_hook.py) — Google Antigravity hook: queries `GET /info` for 2-line (`16px`) or 3-line (`24px+`) layouts and streams live tool activity (`Read`, `Edit`, `Ran`), thought/progress summaries from `transcriptPath`, `NEEDS YOU`, and `DONE` (with single-pass `scroll: 1`, `--label`, and mDNS `--discover`); see [docs/examples.md](docs/examples.md#antigravity_hookpy) for the `hooks.json` setup
+- `markee claude-hook` (and Python reference [`examples/claude_hook.py`](examples/claude_hook.py)) — Claude Code hook built directly into `markee` with zero Python dependency: queries `GET /info` for 2-line (`16px`) or 3-line (`24px+`) layouts and streams live tool activity (`Read`, `Edit`, `Ran`), thinking/narration from `transcript_path`, `NEEDS YOU`, and `DONE` (with single-pass `scroll: 1`, `--label`, and mDNS `--discover`); see [docs/examples.md](docs/examples.md#claude_hookpy) for the `settings.json` setup
+- `markee antigravity-hook` (and Python reference [`examples/antigravity_hook.py`](examples/antigravity_hook.py)) — Google Antigravity hook built directly into `markee` with zero Python dependency: queries `GET /info` for 2-line (`16px`) or 3-line (`24px+`) layouts and streams live tool activity (`Read`, `Edit`, `Ran`), thought/progress summaries from `transcriptPath`, `NEEDS YOU`, and `DONE` (with single-pass `scroll: 1`, `--label`, and mDNS `--discover`); see [docs/examples.md](docs/examples.md#antigravity_hookpy) for the `hooks.json` setup
 - [`examples/run.py`](examples/run.py) — Wrap any command with a spinner, an elapsed timer and an OK/FAIL result with sound, passing its exit code through (`python3 examples/run.py -- make test`)
 - [`examples/uptime.py`](examples/uptime.py) — Parallel HTTP and TCP uptime checks with an up/down strip and notifications on changes (`python3 examples/uptime.py https://example.com db.internal:5432`)
 - [`examples/log_watch.py`](examples/log_watch.py) — Follow a log file like `tail -F` and flash matching lines (`python3 examples/log_watch.py app.log --match "deploy failed"`)
@@ -489,6 +491,7 @@ markee/
 │   ├── display.h        # Thread-safe framebuffer, PNG/GIF I/O, widgets, transitions, events, recording
 │   ├── draw.h           # Color parsing, bitmap/proportional fonts, icons, gradients, /draw executor
 │   ├── gif.h            # Strict GIF87a/89a decoder & animated GIF89a encoder
+│   ├── hooks.h          # Built-in Claude Code & Antigravity lifecycle hooks
 │   ├── ini.h            # ~/.config/markee/config.ini parser and window position persistence
 │   ├── ipc.h            # Per-user local control socket (single instance, token-free local CLI)
 │   ├── json.h           # Minimal recursive-descent JSON parser

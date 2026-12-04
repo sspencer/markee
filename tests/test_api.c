@@ -26,6 +26,7 @@
 #include "display.h"
 #include "draw.h"
 #include "gif.h"
+#include "hooks.h"
 #include "ini.h"
 #include "ipc.h"
 #include "json.h"
@@ -3976,6 +3977,335 @@ static void test_window_state_file(void) {
     printf("[PASS] window state file (XDG_STATE_HOME, per-port, absolute positions only)\n");
 }
 
+static void test_builtin_hooks(void) {
+    /* 1. JSON \uXXXX UTF-8 & surrogate pair decoding */
+    {
+        const char *j = "{\"s\":\"Fix\\u2014\\u201cquoted\\u201d\\u2026\\u00a0\\u0041\\uD83D\\uDE00\"}";
+        JsonValue *v = json_parse(j, strlen(j), NULL, 0);
+        assert(v != NULL);
+        const char *s = json_as_string(json_obj_get(v, "s"));
+        assert(s != NULL);
+        char asc[128];
+        hook_sanitize_ascii(s, asc, sizeof(asc));
+        assert(strcmp(asc, "Fix-\"quoted\"... A?") == 0);
+        json_free(v);
+    }
+
+    /* 2. Subcommand recognition (singular + plural aliases) */
+    assert(cli_is_subcommand("claude-hook"));
+    assert(cli_is_subcommand("claude-hooks"));
+    assert(cli_is_subcommand("antigravity-hook"));
+    assert(cli_is_subcommand("antigravity-hooks"));
+
+    /* 3. Pure formatting helpers */
+    {
+        char buf[256];
+        hook_elapsed_text(0.0, false, buf, sizeof(buf));
+        assert(strcmp(buf, "0s") == 0);
+        hook_elapsed_text(42.9, true, buf, sizeof(buf));
+        assert(strcmp(buf, "42S") == 0);
+        hook_elapsed_text(185.0, false, buf, sizeof(buf));
+        assert(strcmp(buf, "3m05s") == 0);
+        hook_elapsed_text(3900.0, true, buf, sizeof(buf));
+        assert(strcmp(buf, "1H05M") == 0);
+
+        hook_sanitize_3x5("  my_app\xe2\x80\x94test  ", buf, sizeof(buf));
+        assert(strcmp(buf, "MY-APP-TEST") == 0);
+
+        hook_sanitize_ascii("  hello\t\n\xe2\x80\x9cworld\xe2\x80\x9d\xe2\x80\xa6 \xf0\x9f\x9a\x80  ", buf, sizeof(buf));
+        assert(strcmp(buf, "hello \"world\"... ?") == 0);
+
+        hook_truncate_text("alpha beta gamma delta epsilon zeta", 20, buf, sizeof(buf));
+        assert(strlen(buf) <= 20);
+        assert(strstr(buf, "...") != NULL);
+
+        const char *md =
+            "```c\nint ignored = 1;\n```\n\n"
+            "## First [link](https://example.com) **bold** `code`\n"
+            "---\n\n"
+            "- Second paragraph item\n";
+        hook_clean_prose(md, 140, false, false, buf, sizeof(buf));
+        assert(strcmp(buf, "First link bold code") == 0);
+        hook_clean_prose(md, 140, true, false, buf, sizeof(buf));
+        assert(strcmp(buf, "Second paragraph item") == 0);
+
+        const char *xml = "<PREAMBLE>skip</PREAMBLE><USER_REQUEST>\n  Fix the parser bug\n</USER_REQUEST>";
+        hook_clean_prose(xml, 140, false, true, buf, sizeof(buf));
+        assert(strcmp(buf, "Fix the parser bug") == 0);
+
+        char l1[128], l2[128];
+        hook_wrap_two_lines("Edit 2: main.c, hooks.c", 59, l1, sizeof(l1), l2, sizeof(l2));
+        assert(l1[0] != '\0' && l2[0] != '\0');
+        assert(draw_measure_text(l1, "prop") <= 59);
+
+        hook_build_header("myapp", "laptop", "3R 2E", 100, buf, sizeof(buf));
+        assert(strcmp(buf, "LAPTOP:MYAPP 3R 2E") == 0);
+        hook_build_header("very_long_project_name", "box", "1R", 59, buf, sizeof(buf));
+        assert(strlen(buf) <= 14);
+        assert(strncmp(buf, "BOX:", 4) == 0);
+    }
+
+    /* 4. Screen JSON builder: 2-line (72x16) and 3-line (128x32) validated via draw_exec_json */
+    {
+        char *ops = NULL;
+        size_t ops_len = 0;
+        assert(hook_build_screen_json("myapp", "desk", "2R 1E", "bolt", "#ffb000",
+                                      "Edit 1: a very long filename that overflows 72px",
+                                      "Ignored on 2-line", 72, 16, 5, 9, 26, 140,
+                                      &ops, &ops_len));
+        assert(ops != NULL && ops_len > 0);
+        assert(strstr(ops, "\"scroll\":1") != NULL);
+        assert(strstr(ops, "Ignored on 2-line") == NULL);
+
+        MarkeeDisplay d2;
+        assert(display_init(&d2, 72, 16, false));
+        char err[256] = {0};
+        int executed = 0;
+        assert(draw_exec_json(&d2, ops, ops_len, &executed, err, sizeof(err)));
+        assert(executed == 4);
+        display_destroy(&d2);
+        free(ops);
+
+        assert(hook_build_screen_json("myapp", "", "2R 1E", "bolt", "#ffb000",
+                                      "Edit 1: hooks.c",
+                                      "This detail line is deliberately much longer than 115 pixels wide to scroll once",
+                                      128, 32, 5, 9, 26, 140, &ops, &ops_len));
+        assert(ops != NULL);
+        assert(strstr(ops, "#d8e2ec") != NULL);
+        assert(strstr(ops, "\"scroll\":1") != NULL);
+        MarkeeDisplay d3;
+        assert(display_init(&d3, 128, 32, false));
+        executed = 0;
+        assert(draw_exec_json(&d3, ops, ops_len, &executed, err, sizeof(err)));
+        assert(executed == 5);
+        display_destroy(&d3);
+        free(ops);
+    }
+
+    /* 5. Live server integration: Claude Code hook & Antigravity hook */
+    char tmpdir[] = "/tmp/markee-hooks-test-XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+
+    MarkeeDisplay disp3;
+    assert(display_init(&disp3, 128, 32, false));
+    MarkeeAudio *audio = audio_create(false);
+    assert(audio != NULL);
+    const char *tok = "hook-secret-tok";
+    MarkeeServer *srv = server_start_ex(&disp3, audio, "127.0.0.1", 0, tok);
+    assert(srv != NULL);
+    uint16_t port = server_get_port(srv);
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
+
+    /* Create Claude transcript JSONL */
+    char claude_tr[512];
+    snprintf(claude_tr, sizeof(claude_tr), "%s/claude_transcript.jsonl", tmpdir);
+    {
+        FILE *fp = fopen(claude_tr, "wb");
+        assert(fp != NULL);
+        fputs("{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"First line\\n\\nChecking hooks.c now\"}]}}\n", fp);
+        fclose(fp);
+    }
+
+    HookRunOpts copts = {
+        .kind = MARKEE_HOOK_CLAUDE,
+        .host = "127.0.0.1",
+        .port = port_str,
+        .token = tok,
+        .label = "devbox",
+        .state_dir = tmpdir,
+        .mute = false,
+        .allow_ipc = false,
+        .mdns_retry = false,
+        .discover_filter = NULL,
+        .discover_timeout_ms = 200,
+        .scroll_speed = 26,
+        .max_chars = 140,
+        .clear_after = 30.0,
+        .now_override = 1000.0,
+    };
+
+    char resp[128] = "dirty";
+    uint64_t f0 = display_get_frames_received(&disp3);
+
+    const char *c_start = "{\"hook_event_name\":\"SessionStart\",\"cwd\":\"/src/markee\",\"session_id\":\"s1\"}";
+    assert(hook_handle_event_json(c_start, strlen(c_start), &copts, resp, sizeof(resp)));
+    assert(resp[0] == '\0');
+    assert(display_get_frames_received(&disp3) > f0);
+
+    uint64_t f1 = display_get_frames_received(&disp3);
+    char c_prompt[1024];
+    snprintf(c_prompt, sizeof(c_prompt),
+             "{\"hook_event_name\":\"UserPromptSubmit\",\"cwd\":\"/src/markee\",\"session_id\":\"s1\","
+             "\"prompt\":\"Build **native** hooks\",\"transcript_path\":\"%s\"}", claude_tr);
+    assert(hook_handle_event_json(c_prompt, strlen(c_prompt), &copts, resp, sizeof(resp)));
+    assert(display_get_frames_received(&disp3) > f1);
+
+    /* PostToolUse: Read + Edit + Bash + TodoWrite + Agent + self-markee skip */
+    uint64_t f2 = display_get_frames_received(&disp3);
+    char c_read[1024];
+    snprintf(c_read, sizeof(c_read),
+             "{\"hook_event_name\":\"PostToolUse\",\"cwd\":\"/src/markee\",\"session_id\":\"s1\","
+             "\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"/src/markee/src/cli.c\"},"
+             "\"transcript_path\":\"%s\"}", claude_tr);
+    copts.now_override = 1003.0;
+    assert(hook_handle_event_json(c_read, strlen(c_read), &copts, resp, sizeof(resp)));
+    assert(display_get_frames_received(&disp3) > f2);
+
+    /* Self-markee Bash command must be skipped without touching the display */
+    uint64_t f_before_skip = display_get_frames_received(&disp3);
+    const char *c_self =
+        "{\"hook_event_name\":\"PostToolUse\",\"cwd\":\"/src/markee\",\"session_id\":\"s1\","
+        "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"markee say \\\"custom\\\"\"}}";
+    assert(hook_handle_event_json(c_self, strlen(c_self), &copts, resp, sizeof(resp)));
+    assert(display_get_frames_received(&disp3) == f_before_skip);
+
+    const char *c_edit =
+        "{\"hook_event_name\":\"PostToolUse\",\"cwd\":\"/src/markee\",\"session_id\":\"s1\","
+        "\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"/src/markee/src/hooks.c\"}}";
+    assert(hook_handle_event_json(c_edit, strlen(c_edit), &copts, resp, sizeof(resp)));
+    assert(display_get_frames_received(&disp3) > f_before_skip);
+
+    const char *c_ask =
+        "{\"hook_event_name\":\"PreToolUse\",\"cwd\":\"/src/markee\",\"session_id\":\"s1\","
+        "\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":\"Proceed?\"}]}}";
+    uint64_t f_ask = display_get_frames_received(&disp3);
+    assert(hook_handle_event_json(c_ask, strlen(c_ask), &copts, resp, sizeof(resp)));
+    assert(display_get_frames_received(&disp3) > f_ask);
+
+    const char *c_fail =
+        "{\"hook_event_name\":\"PostToolUseFailure\",\"cwd\":\"/src/markee\",\"session_id\":\"s1\","
+        "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"make\"},\"error\":\"build failed\"}";
+    uint64_t f_fail = display_get_frames_received(&disp3);
+    assert(hook_handle_event_json(c_fail, strlen(c_fail), &copts, resp, sizeof(resp)));
+    assert(display_get_frames_received(&disp3) > f_fail);
+
+    copts.now_override = 1012.0;
+    const char *c_stop =
+        "{\"hook_event_name\":\"Stop\",\"cwd\":\"/src/markee\",\"session_id\":\"s1\","
+        "\"last_assistant_message\":\"All done.\"}";
+    uint64_t f_stop = display_get_frames_received(&disp3);
+    assert(hook_handle_event_json(c_stop, strlen(c_stop), &copts, resp, sizeof(resp)));
+    assert(display_get_frames_received(&disp3) > f_stop);
+
+    /* Antigravity hook lifecycle on 3-line display */
+    char ag_tr[512];
+    snprintf(ag_tr, sizeof(ag_tr), "%s/ag_transcript.jsonl", tmpdir);
+    {
+        FILE *fp = fopen(ag_tr, "wb");
+        assert(fp != NULL);
+        fputs("{\"step_index\":1,\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST>Add built-in hooks</USER_REQUEST>\"}\n", fp);
+        fputs("{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"thinking\":\"Drafting hooks.c\",\"content\":\"Implementing shared module\"}\n", fp);
+        fclose(fp);
+    }
+
+    HookRunOpts aopts = copts;
+    aopts.kind = MARKEE_HOOK_ANTIGRAVITY;
+    aopts.now_override = 2000.0;
+
+    const char *a_start = "{\"hookEventName\":\"SessionStart\",\"cwd\":\"/src/markee\",\"conversationId\":\"c1\"}";
+    assert(hook_handle_event_json(a_start, strlen(a_start), &aopts, resp, sizeof(resp)));
+    assert(strcmp(resp, "{}") == 0);
+
+    char a_pre[1024];
+    snprintf(a_pre, sizeof(a_pre),
+             "{\"hookEventName\":\"PreInvocation\",\"cwd\":\"/src/markee\",\"conversationId\":\"c1\","
+             "\"transcriptPath\":\"%s\"}", ag_tr);
+    uint64_t af1 = display_get_frames_received(&disp3);
+    assert(hook_handle_event_json(a_pre, strlen(a_pre), &aopts, resp, sizeof(resp)));
+    assert(strcmp(resp, "{}") == 0);
+    assert(display_get_frames_received(&disp3) > af1);
+
+    /* PostInvocation immediately after 3-line PreInvocation must NOT re-draw same note */
+    uint64_t af_dedup = display_get_frames_received(&disp3);
+    char a_postinv[1024];
+    snprintf(a_postinv, sizeof(a_postinv),
+             "{\"hookEventName\":\"PostInvocation\",\"cwd\":\"/src/markee\",\"conversationId\":\"c1\","
+             "\"transcriptPath\":\"%s\"}", ag_tr);
+    aopts.now_override = 2004.0;
+    assert(hook_handle_event_json(a_postinv, strlen(a_postinv), &aopts, resp, sizeof(resp)));
+    assert(strcmp(resp, "{}") == 0);
+    assert(display_get_frames_received(&disp3) == af_dedup);
+
+    /* Append a new PLANNER_RESPONSE -> PostInvocation SHOULD draw */
+    {
+        FILE *fp = fopen(ag_tr, "ab");
+        assert(fp != NULL);
+        fputs("{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\",\"content\":\"Running tests next\"}\n", fp);
+        fclose(fp);
+    }
+    assert(hook_handle_event_json(a_postinv, strlen(a_postinv), &aopts, resp, sizeof(resp)));
+    assert(display_get_frames_received(&disp3) > af_dedup);
+
+    /* PreToolUse: ask_question -> allow + draw; run_command -> ask + no draw */
+    uint64_t af_pre_ask = display_get_frames_received(&disp3);
+    const char *a_ask =
+        "{\"hookEventName\":\"PreToolUse\",\"cwd\":\"/src/markee\",\"conversationId\":\"c1\","
+        "\"toolCall\":{\"name\":\"ask_question\",\"args\":{\"questions\":[{\"question\":\"Which option?\"}]}}}";
+    assert(hook_handle_event_json(a_ask, strlen(a_ask), &aopts, resp, sizeof(resp)));
+    assert(strcmp(resp, "{\"decision\": \"allow\"}") == 0);
+    assert(display_get_frames_received(&disp3) > af_pre_ask);
+
+    uint64_t af_pre_other = display_get_frames_received(&disp3);
+    const char *a_other =
+        "{\"hookEventName\":\"PreToolUse\",\"cwd\":\"/src/markee\",\"conversationId\":\"c1\","
+        "\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"ls\"}}}";
+    assert(hook_handle_event_json(a_other, strlen(a_other), &aopts, resp, sizeof(resp)));
+    assert(strcmp(resp, "{\"decision\": \"ask\"}") == 0);
+    assert(display_get_frames_received(&disp3) == af_pre_other);
+
+    /* PostToolUse with JSON-stringified CommandLine and self-markee skip */
+    uint64_t af_cmd = display_get_frames_received(&disp3);
+    const char *a_cmd =
+        "{\"hookEventName\":\"PostToolUse\",\"cwd\":\"/src/markee\",\"conversationId\":\"c1\","
+        "\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"\\\"make test\\\"\",\"toolSummary\":\"Run tests\"}}}";
+    assert(hook_handle_event_json(a_cmd, strlen(a_cmd), &aopts, resp, sizeof(resp)));
+    assert(display_get_frames_received(&disp3) > af_cmd);
+
+    uint64_t af_self = display_get_frames_received(&disp3);
+    const char *a_self =
+        "{\"hookEventName\":\"PostToolUse\",\"cwd\":\"/src/markee\",\"conversationId\":\"c1\","
+        "\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"\\\"markee clear\\\"\"}}}";
+    assert(hook_handle_event_json(a_self, strlen(a_self), &aopts, resp, sizeof(resp)));
+    assert(display_get_frames_received(&disp3) == af_self);
+
+    /* Stop -> {"decision": "allow"} */
+    aopts.now_override = 2015.0;
+    const char *a_stop =
+        "{\"hookEventName\":\"Stop\",\"cwd\":\"/src/markee\",\"conversationId\":\"c1\","
+        "\"terminationReason\":\"COMPLETE\"}";
+    uint64_t af_stop = display_get_frames_received(&disp3);
+    assert(hook_handle_event_json(a_stop, strlen(a_stop), &aopts, resp, sizeof(resp)));
+    assert(strcmp(resp, "{\"decision\": \"allow\"}") == 0);
+    assert(display_get_frames_received(&disp3) > af_stop);
+
+    /* Offline resilience: unreachable port still returns Antigravity decision JSON */
+    HookRunOpts offline = aopts;
+    offline.port = "1";
+    assert(!hook_handle_event_json(a_stop, strlen(a_stop), &offline, resp, sizeof(resp)));
+    assert(strcmp(resp, "{\"decision\": \"allow\"}") == 0);
+
+    /* Invalid JSON never crashes and returns {} for Antigravity */
+    assert(hook_handle_event_json("{bad json", 9, &aopts, resp, sizeof(resp)));
+    assert(strcmp(resp, "{}") == 0);
+
+    server_stop(srv);
+    audio_destroy(audio);
+    display_destroy(&disp3);
+
+    /* Cleanup temp files */
+    char clean_path[512];
+    snprintf(clean_path, sizeof(clean_path), "%s/markee-claude-s1.json", tmpdir);
+    unlink(clean_path);
+    snprintf(clean_path, sizeof(clean_path), "%s/markee-antigravity-c1.json", tmpdir);
+    unlink(clean_path);
+    unlink(claude_tr);
+    unlink(ag_tr);
+    rmdir(tmpdir);
+
+    printf("[PASS] built-in Claude Code & Antigravity hooks (helpers, 2/3-line layout, transcripts, live API, offline safety)\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     SetTraceLogLevel(LOG_ERROR);
@@ -4006,6 +4336,7 @@ int main(void) {
     test_url_scheme();
     test_appq_and_control_socket();
     test_window_state_file();
+    test_builtin_hooks();
 
     printf("\nAll markee tests passed!\n");
     return 0;

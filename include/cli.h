@@ -4,7 +4,8 @@
 #include <stdbool.h>
 
 /* Return true if arg is a client CLI subcommand ("say", "notify", "gif", "timer",
- * "clock", "alert", "clear", "info", "draw", "discover"). */
+ * "clock", "alert", "clear", "demo", "info", "draw", "discover", "claude-hook",
+ * "antigravity-hook", plus plural hook aliases). */
 bool cli_is_subcommand(const char *arg);
 
 /* Parse a human duration string such as "90", "90s", "25m", "1h30m" into seconds (> 0). */
