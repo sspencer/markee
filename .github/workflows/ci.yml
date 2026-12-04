@@ -48,7 +48,9 @@ jobs:
         run: make CC="$CC" WARN_FLAGS="$WARN_FLAGS" all test_api
 
       - name: Unit + integration tests
-        run: ./test_api
+        run: |
+          ./test_api
+          python3 -m unittest discover -s tests -p "test_*.py" -v
 
       - name: ASan + UBSan
         run: make CC="$CC" WARN_FLAGS="$WARN_FLAGS" sanitize

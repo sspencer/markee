@@ -136,6 +136,7 @@ run: $(TARGET)
 
 test: $(TEST_TARGET)
 	./$(TEST_TARGET)
+	python3 -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
 
 $(SAN_TARGET): $(CORE_SRCS) $(TEST_DIR)/test_api.c
 	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -I$(INC_DIR) $(RAYLIB_CFLAGS) -o $@ $(CORE_SRCS) $(TEST_DIR)/test_api.c $(LDLIBS)

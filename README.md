@@ -453,7 +453,6 @@ markee/
 │   ├── pixel-styles.md  # Screenshot of each pixel style
 │   ├── pixel-styles/    # Pixel style screenshots for pixel-styles.md
 │   ├── markee.1         # Manual page (`man markee`)
-│   ├── ideas.md         # Product & engineering roadmap (all items done)
 │   └── demo.png         # Screenshot of markee running in --demo mode
 ├── include/
 │   ├── audio.h          # Procedural alert sound & custom melody synthesizer

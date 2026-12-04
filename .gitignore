@@ -8,4 +8,6 @@ snapshot.png
 recording.gif
 *.o
 *.d
+__pycache__/
+*.pyc
 .DS_Store

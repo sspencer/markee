@@ -272,9 +272,32 @@ def sanitize_3x5(text: str) -> str:
     return "".join(ch if ch in allowed else "-" for ch in cleaned).strip()
 
 
+# Common Unicode punctuation mapped to clean ASCII so bitmap fonts don't emit '?'.
+ASCII_TRANSLIT = str.maketrans({
+    "\u2014": "-",
+    "\u2013": "-",
+    "\u2012": "-",
+    "\u2212": "-",
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2026": "...",
+    "\u2192": "->",
+    "\u2190": "<-",
+    "\u00d7": "x",
+    "\u2022": "*",
+    "\u2713": "ok",
+    "\u2714": "ok",
+    "\u2717": "x",
+    "\u2718": "x",
+    "\u00a0": " ",
+})
+
+
 def sanitize_ascii(text: str) -> str:
-    """Collapse whitespace and replace non-ASCII characters with printable ASCII."""
-    collapsed = " ".join(text.split())
+    """Collapse whitespace and transliterate/replace non-ASCII with printable ASCII."""
+    collapsed = " ".join(text.translate(ASCII_TRANSLIT).split())
     return "".join(ch if 0x20 <= ord(ch) <= 0x7E else "?" for ch in collapsed)
 
 
@@ -507,9 +530,19 @@ def build_ops(
     return center_band(ops, h, band_h)
 
 
+def _states_help_epilog() -> str:
+    lines = ["states:"]
+    for name, (icon, color, sound) in STATES.items():
+        snd = sound or "none"
+        lines.append(f"  {name:<8} icon={icon:<5} color={color} sound={snd}")
+    return "\n".join(lines)
+
+
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(
-        description="Update a running markee display with short AI progress text."
+        description="Update a running markee display with short AI progress text.",
+        epilog=_states_help_epilog(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument(
         "message",
