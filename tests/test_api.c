@@ -3876,6 +3876,15 @@ static void test_appq_and_control_socket(void) {
     assert(ipc_request(path, "POST", "/window/raise", NULL, NULL, 0, body, sizeof(body)) == 200);
     assert(atomic_load(&dc2.count) == 1);
     assert(ipc_request(path, "GET", "/window/raise", NULL, NULL, 0, body, sizeof(body)) == 405);
+    /* POST /url hands a markee:// link to the main thread; other schemes are refused. */
+    const char *link = "markee://clear\n";
+    assert(ipc_request(path, "POST", "/url", "text/plain", link, strlen(link), body, sizeof(body)) == 200);
+    assert(atomic_load(&dc2.count) == 2);
+    assert(ipc_request(path, "POST", "/url?url=markee%3A%2F%2Fclear", NULL, NULL, 0, body, sizeof(body)) == 200);
+    assert(ipc_request(path, "POST", "/url", "text/plain", "http://x", 8, body, sizeof(body)) == 400);
+    assert(ipc_request(path, "POST", "/url", NULL, NULL, 0, body, sizeof(body)) == 400);
+    assert(ipc_request(path, "GET", "/url", NULL, NULL, 0, body, sizeof(body)) == 405);
+    assert(atomic_load(&dc2.count) == 3);
     r = do_request(server_get_port(srv), "POST", "/window/raise", NULL, NULL, 0);
     assert(r.status == 401);  /* TCP without the token */
     free(r.body);

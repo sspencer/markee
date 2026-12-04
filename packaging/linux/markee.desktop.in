@@ -11,3 +11,16 @@ Keywords=LED;matrix;display;marquee;sign;ticker;notification;
 MimeType=x-scheme-handler/markee;
 StartupNotify=false
 StartupWMClass=markee
+Actions=toggle-demo;clock;clear;
+
+[Desktop Action toggle-demo]
+Name=Toggle Demo
+Exec=@BINDIR@/markee markee://demo/toggle
+
+[Desktop Action clock]
+Name=Show Clock
+Exec=@BINDIR@/markee markee://clock
+
+[Desktop Action clear]
+Name=Clear Display
+Exec=@BINDIR@/markee markee://clear

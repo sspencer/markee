@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -66,9 +67,11 @@ static bool parse_dpi(const char *s, float *out_dpi) {
 }
 
 static void print_usage(const char *prog) {
-    printf("Usage: %s [options]\n\n"
+    printf("Usage: %s [options] [markee://URL]\n\n"
            "Simulated 24-bit RGB LED matrix display (default %dx%d, 6.35\" wide, 60 Hz)\n"
-           "with an HTTP/TCP socket API for PNG and raw RGB frame I/O.\n\n"
+           "with an HTTP/TCP socket API for PNG and raw RGB frame I/O.\n"
+           "A markee://URL argument runs that link (see docs/URL-SCHEME.md): it is handed to\n"
+           "the markee already running on the port, or runs once this one's window is up.\n\n"
            "Options:\n"
            "  -r, --resolution <WxH>  LED matrix resolution in pixels (default: %dx%d,\n"
            "                          range: %d..%d per axis, e.g. 128x32, 64x64)\n"
@@ -369,9 +372,22 @@ static bool handle_app_action(const AppqAction *a, char *err, size_t err_size, v
     return false;
 }
 
-/* Another markee already owns this port's control socket: hand the launch over to it. */
-static int hand_off_to_running_instance(const char *ipc_path, uint16_t port) {
+/* Another markee already owns this port's control socket: hand the launch over to it, either
+ * the markee:// link it was opened with or a request to raise its window. */
+static int hand_off_to_running_instance(const char *ipc_path, uint16_t port, const char *open_url) {
     char body[512] = {0};
+    if (open_url) {
+        int st = ipc_request(ipc_path, "POST", "/url", "text/plain", open_url, strlen(open_url),
+                             body, sizeof(body));
+        if (st == 200) return 0;
+        if (st == 0) {
+            fprintf(stderr, "markee: the running instance on port %u does not answer on %s\n",
+                    (unsigned)port, ipc_path);
+        } else {
+            fprintf(stderr, "URL error (%s): HTTP %d %s\n", open_url, st, body);
+        }
+        return 1;
+    }
     int status = ipc_request(ipc_path, "POST", "/window/raise", NULL, NULL, 0, body, sizeof(body));
     if (status == 0) {
         fprintf(stderr, "markee is already running on port %u, but its control socket %s does not answer\n",
@@ -509,6 +525,7 @@ int main(int argc, char **argv) {
     bool mute = cfg.mute;
     bool headless = cfg.headless;
     bool save_position = cfg.save_position;
+    const char *open_url = NULL;
 
     const char *env_token = getenv("MARKEE_TOKEN");
     if (env_token && *env_token) auth_token = env_token;
@@ -672,6 +689,8 @@ int main(int argc, char **argv) {
             always_on_top = false;
         } else if (strcmp(argv[i], "--no-borderless") == 0) {
             borderless = false;
+        } else if (strncasecmp(argv[i], "markee:", 7) == 0 && !open_url) {
+            open_url = argv[i];  /* markee://... link (the desktop entry's %u) */
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);
             return 0;
@@ -724,7 +743,7 @@ int main(int argc, char **argv) {
         if (lr == IPC_LISTEN_IN_USE) {
             audio_destroy(audio);
             display_destroy(&display);
-            return hand_off_to_running_instance(ipc_path, port);
+            return hand_off_to_running_instance(ipc_path, port, open_url);
         }
         if (lr != IPC_LISTEN_OK) ipc_path[0] = '\0';
     }
@@ -747,6 +766,11 @@ int main(int argc, char **argv) {
     }
     MarkeeAppQueue *appq = appq_create();
     server_set_app_queue(srv, appq);
+    if (open_url) {
+        /* Runs on the first frame, once the window is up. */
+        AppqAction a = {.kind = APPQ_URL, .str = open_url};
+        appq_post(appq, &a);
+    }
 
     uint16_t actual_port = server_get_port(srv);
     MarkeeMdnsAdvertiser *mdns = NULL;

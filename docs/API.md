@@ -117,6 +117,7 @@ curl -o capture.png http://127.0.0.1:7433/frame
 | | `POST` | [`/events`](#get-events) (`/api/events`) | Inject a click or button event (useful for automation & headless testing) |
 | **Record** | `GET` `POST` `DELETE` | [`/record`](#gif-recording) (`/api/record`) | Start, inspect, or stop recording displayed frames to an animated `image/gif` |
 | **Window** | `POST` | [`/window/raise`](#post-windowraise) | Bring the markee window to the front |
+| | `POST` | [`/url`](URL-SCHEME.md#post-url) | Run a `markee://` link (body or `?url=`) |
 | **CORS** | `OPTIONS` | `*` | CORS preflight (`204 No Content`) |
 
 ---

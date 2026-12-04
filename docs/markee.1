@@ -3,7 +3,7 @@
 markee \- simulated 72x16 24-bit RGB LED matrix display and HTTP/1.1 API server
 .SH SYNOPSIS
 .B markee
-[\fIOPTIONS\fR]
+[\fIOPTIONS\fR] [\fImarkee://URL\fR]
 .br
 .B markee
 \fICOMMAND\fR [\fIARGS\fR...]
@@ -18,6 +18,11 @@ When invoked with a client subcommand (\fBsay\fR, \fBnotify\fR, \fBgif\fR,
 \fBtimer\fR, \fBclock\fR, \fBalert\fR, \fBclear\fR, \fBdemo\fR, or \fBinfo\fR),
 .B markee
 acts as a CLI client talking to an already running instance.
+.PP
+A \fBmarkee://\fR URL argument (as passed by \fBxdg-open\fR through the installed
+\fBmarkee.desktop\fR) runs that link: it is handed to the markee already running on
+the configured port through its local control socket, or, if none runs, markee
+starts and runs it once the window is up. See \fIURL-SCHEME.md\fR.
 .SH OPTIONS
 .TP
 .BR \-r ", " \-\-resolution " " \fIWxH\fR

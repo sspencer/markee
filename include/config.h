@@ -41,5 +41,6 @@
 #define MARKEE_MAX_BODY_BYTES        (1 * 1024 * 1024) /* 1 MiB max upload; a 72x16 frame is ~3.5 KB */
 #define MARKEE_MAX_HEADER_BYTES      16384
 #define MARKEE_MAX_CLIENTS           32
+#define MARKEE_MAX_URL_LEN           65536             /* longest markee:// link accepted by POST /url */
 
 #endif /* MARKEE_CONFIG_H */

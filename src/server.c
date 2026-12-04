@@ -547,6 +547,7 @@ static const RouteMethods KNOWN_ROUTES[] = {
     {"/idle",       "GET, POST, PUT, DELETE, OPTIONS"},
     {"/demo",       "POST, OPTIONS"},
     {"/window/raise", "POST, OPTIONS"},
+    {"/url",        "POST, OPTIONS"},
     {"/alert",      "GET, POST, OPTIONS"},
     {"/api/alert",  "GET, POST, OPTIONS"},
     {"/alerts",     "GET, OPTIONS"},
@@ -2123,22 +2124,66 @@ static bool handle_record(MarkeeServer *srv, int fd, const HttpRequest *req) {
     return false;
 }
 
-/* POST /window/raise: actions that need the main (window) thread. */
+static void send_error_json(int fd, int code, const char *reason, const char *msg, bool ka) {
+    char esc[600], json[700];
+    json_escape(msg, esc, sizeof(esc));
+    snprintf(json, sizeof(json), "{\"error\":\"%s\"}", esc);
+    send_json(fd, code, reason, json, ka);
+}
+
+/* POST /window/raise and POST /url: actions that run on the main (window) thread. */
 static bool handle_app_actions(MarkeeServer *srv, int fd, const HttpRequest *req) {
     bool ka = req->keep_alive;
-    if (strcmp(req->path, "/window/raise") != 0) return false;
+    bool is_raise = strcmp(req->path, "/window/raise") == 0;
+    bool is_url = strcmp(req->path, "/url") == 0;
+    if (!is_raise && !is_url) return false;
     if (strcmp(req->method, "POST") != 0) return false;  /* 405 via route_allow */
     if (!srv->appq) {
-        send_json(fd, 503, "Service Unavailable", "{\"error\":\"no window to raise\"}", ka);
+        send_error_json(fd, 503, "Service Unavailable", "no window to run this action", ka);
         return true;
     }
+
     AppqAction a = {.kind = APPQ_RAISE};
+    char *url = NULL;
+    if (is_url) {
+        /* The URL comes as the request body (text/plain), or as ?url= for short links. */
+        size_t n = 0;
+        if (req->body && req->body_len > 0) {
+            n = req->body_len;
+            if (n > MARKEE_MAX_URL_LEN) {
+                send_error_json(fd, 413, "Payload Too Large", "URL too long", ka);
+                return true;
+            }
+            url = malloc(n + 1);
+            if (url) {
+                memcpy(url, req->body, n);
+                url[n] = '\0';
+                while (n > 0 && (url[n - 1] == '\n' || url[n - 1] == '\r' || url[n - 1] == ' ')) url[--n] = '\0';
+            }
+        } else {
+            url = malloc(512);
+            if (url && query_get(req->query, "url", url, 512)) n = strlen(url);
+        }
+        if (!url) {
+            send_error_json(fd, 500, "Internal Server Error", "out of memory", ka);
+            return true;
+        }
+        if (n == 0 || strncasecmp(url, "markee:", 7) != 0) {
+            free(url);
+            send_error_json(fd, 400, "Bad Request", "expected a markee:// URL as the body or ?url=", ka);
+            return true;
+        }
+        a.kind = APPQ_URL;
+        a.str = url;
+    }
+
     char err[256] = {0};
-    if (!appq_call(srv->appq, &a, 2000, err, sizeof(err))) {
-        char esc[300], json[400];
-        json_escape(err, esc, sizeof(esc));
-        snprintf(json, sizeof(json), "{\"error\":\"%s\"}", esc);
-        send_json(fd, 503, "Service Unavailable", json, ka);
+    bool ok = appq_call(srv->appq, &a, 2000, err, sizeof(err));
+    free(url);
+    if (!ok) {
+        bool busy = strstr(err, "timed out") || strstr(err, "shutting down") || strstr(err, "pending");
+        if (busy) send_error_json(fd, 503, "Service Unavailable", err, ka);
+        else send_error_json(fd, 400, "Bad Request", err[0] ? err : "invalid URL", ka);
         return true;
     }
     send_json(fd, 200, "OK", "{\"ok\":true}", ka);

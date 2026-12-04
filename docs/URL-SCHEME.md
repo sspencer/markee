@@ -1,19 +1,20 @@
-# `markee://` URL scheme (macOS)
+# `markee://` URL scheme (macOS and Linux)
 
-`Markee.app` registers the `markee://` URL scheme with macOS. Opening a `markee://` link drives the display directly, in-process: no HTTP request, port, or `--token` needed. Use it from Terminal (`open`), Shortcuts, Raycast, Alfred, AppleScript, Automator, or a link in any app.
+Markee registers the `markee://` URL scheme with the desktop. Opening a `markee://` link drives the display directly: no port or `--token` needed. On macOS, use it from Terminal (`open`), Shortcuts, Raycast, Alfred, AppleScript, Automator, or a link in any app. On Linux, use `xdg-open`, a launcher, a browser link, or run `markee 'markee://...'` directly.
 
 ```sh
-open 'markee://say?text=Build+passed&color=green'
-open 'markee://notify?text=Done&sound=chime'
-open 'markee://timer/5m'
-open 'markee://clear'
+open 'markee://say?text=Build+passed&color=green'      # macOS
+xdg-open 'markee://notify?text=Done&sound=chime'       # Linux
+markee 'markee://timer/5m'                              # either: pass the link to the binary
 ```
 
 ## Requirements
 
-- macOS, using the app bundle built by `packaging/build-macos-app.sh`. The scheme is declared in the bundle's `Info.plist`; the bare `markee` binary and Linux builds do not receive `markee://` links (use the [HTTP API](API.md) or the CLI subcommands there).
-- Launch `Markee.app` once (or move it to `/Applications`) so Launch Services learns about the scheme.
-- If Markee isn't running, opening a link launches it; the link is queued and runs once the window is up.
+**macOS:** use the app bundle built by `packaging/build-macos-app.sh`. The scheme is declared in the bundle's `Info.plist`. Launch `Markee.app` once (or move it to `/Applications`) so Launch Services learns about the scheme. The link runs in-process.
+
+**Linux:** install with `make install`, the `.deb`, or the Arch package. They install `markee.desktop`, whose `MimeType=x-scheme-handler/markee` and `Exec=markee %u` make `xdg-open` hand links to `markee`. That process passes the link to the markee already running on the configured port, through its [local control socket](API.md#local-control-socket), and exits. If another app has claimed the scheme, run `xdg-mime default markee.desktop x-scheme-handler/markee`. The desktop entry also offers **Toggle Demo**, **Show Clock** and **Clear Display** actions, which use these links.
+
+**Both:** if Markee isn't running, opening a link launches it; the link is queued and runs once the window is up. A running markee also accepts links over HTTP with [`POST /url`](#post-url).
 
 ## URL format
 
@@ -88,12 +89,20 @@ open 'markee://clear'
 open 'markee://draw?ops=%5B%7B%22op%22%3A%22fill%22%2C%22color%22%3A%22navy%22%7D%5D'
 ```
 
-From AppleScript: `open location "markee://alert/ding"`. In Shortcuts, use the **Open URLs** action.
+From AppleScript: `open location "markee://alert/ding"`. In Shortcuts, use the **Open URLs** action. On Linux, any of the `open '...'` lines above work as `xdg-open '...'` or `markee '...'`.
+
+## POST /url
+
+A running markee runs a `markee://` link sent as the body of `POST /url` (`text/plain`), or as `?url=` for short links, and answers `{"ok":true}`, `400` with the reason for a bad link, or `503` if the window is busy. Over TCP this endpoint needs the `--token` like any other; over the local control socket it does not:
+
+```sh
+curl --unix-socket "$XDG_RUNTIME_DIR/markee-7433.sock" --data 'markee://say/Hi' http://localhost/url
+```
 
 ## Errors
 
-A bad URL (unknown action, missing `text`, out-of-range value, …) changes nothing. The reason is printed to stderr as `URL error (<url>): <reason>`, which you'll only see when Markee was started from a terminal.
+A bad URL (unknown action, missing `text`, out-of-range value, …) changes nothing. The reason is printed to stderr as `URL error (<url>): <reason>`, which you'll only see when Markee was started from a terminal. On Linux, a link handed to a running instance also prints the reason from the `markee 'markee://...'` process that passed it on, and that process exits with status 1.
 
 ## Security
 
-Unlike the HTTP API, `markee://` links ignore `--token`: any local app, or a web page the user clicks through, can drive the display. Actions are limited to what's listed above — they can't read pixels, files, or settings.
+Unlike the HTTP API, `markee://` links ignore `--token`: any local app, or a web page the user clicks through, can drive the display (on Linux the link travels over the user-only local control socket). Actions are limited to what's listed above — they can't read pixels, files, or settings.
