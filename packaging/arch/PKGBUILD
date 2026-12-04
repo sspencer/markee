@@ -19,7 +19,7 @@ optdepends=('python: example applets, the MCP server and the notification bridge
             'wayland: --layer-shell desktop widget mode'
             'systemd: user service and socket activation units')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('dd8f1c9207625d5bac9c45517e85e2172f9a5a2ff239a52339568e32746c6f2e')
 
 build() {
   cd "$pkgname-$pkgver"
