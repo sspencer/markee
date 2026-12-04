@@ -716,6 +716,7 @@ static bool layer_init(int width, int height, float zoom, MarkeePixelShape shape
 bool renderer_frame_begin(MarkeeLayout *L) {
     if (!g_layer) return !WindowShouldClose();
     if (!wlayer_dispatch(g_layer)) return false;
+    if (wlayer_key_pressed(g_layer, KEY_ESCAPE)) return false;  /* raylib's exit key, as in a window */
     int s = wlayer_scale(g_layer);
     if (s != g_layer_scale && L) {
         float logical_zoom = L->zoom / (float)g_layer_scale;
@@ -773,6 +774,8 @@ static Vector2 in_mouse(void) {
 }
 static bool in_pressed(int b) { return g_layer ? wlayer_button_pressed(g_layer, b) : IsMouseButtonPressed(b); }
 static bool in_released(int b) { return g_layer ? wlayer_button_released(g_layer, b) : IsMouseButtonReleased(b); }
+bool renderer_key_pressed(int key) { return g_layer ? wlayer_key_pressed(g_layer, key) : IsKeyPressed(key); }
+bool renderer_key_down(int key) { return g_layer ? wlayer_key_down(g_layer, key) : IsKeyDown(key); }
 static Vector2 in_window_pos(void) { return g_layer ? (Vector2){0.0f, 0.0f} : GetWindowPosition(); }
 
 MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,

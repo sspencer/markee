@@ -34,6 +34,8 @@ bool wlayer_pointer(const MarkeeWLayer *wl, float *x, float *y) { (void)wl; (voi
 bool wlayer_button_down(const MarkeeWLayer *wl, int b) { (void)wl; (void)b; return false; }
 bool wlayer_button_pressed(const MarkeeWLayer *wl, int b) { (void)wl; (void)b; return false; }
 bool wlayer_button_released(const MarkeeWLayer *wl, int b) { (void)wl; (void)b; return false; }
+bool wlayer_key_down(const MarkeeWLayer *wl, int k) { (void)wl; (void)k; return false; }
+bool wlayer_key_pressed(const MarkeeWLayer *wl, int k) { (void)wl; (void)k; return false; }
 void wlayer_destroy(MarkeeWLayer *wl) { (void)wl; }
 
 #else
@@ -85,7 +87,7 @@ static struct {
     void (*proxy_destroy)(wl_proxy *);
     uint32_t (*proxy_get_version)(wl_proxy *);
     const MkWlInterface *registry_if, *compositor_if, *surface_if, *region_if, *shm_if, *shm_pool_if,
-        *buffer_if, *seat_if, *pointer_if, *output_if;
+        *buffer_if, *seat_if, *pointer_if, *keyboard_if, *output_if;
 } W;
 
 static bool load_sym(const char *name, void *out_ptr, size_t sz) {
@@ -130,6 +132,7 @@ static bool wl_load(void) {
     ok = load_iface("wl_buffer_interface", &W.buffer_if) && ok;
     ok = load_iface("wl_seat_interface", &W.seat_if) && ok;
     ok = load_iface("wl_pointer_interface", &W.pointer_if) && ok;
+    ok = load_iface("wl_keyboard_interface", &W.keyboard_if) && ok;
     ok = load_iface("wl_output_interface", &W.output_if) && ok;
     if (!ok) {
         dlclose(W.lib);
@@ -203,7 +206,7 @@ typedef struct {
 } Buffer;
 
 struct MarkeeWLayer {
-    wl_proxy *display, *registry, *compositor, *shm, *layer_shell, *seat, *pointer;
+    wl_proxy *display, *registry, *compositor, *shm, *layer_shell, *seat, *pointer, *keyboard;
     wl_proxy *cursor_manager, *cursor_device;
     uint32_t compositor_version, layer_shell_version, seat_version;
     Output outputs[MAX_OUTPUTS];
@@ -229,6 +232,10 @@ struct MarkeeWLayer {
     bool pointer_inside;
     float px, py;
     unsigned down, pressed, released;
+
+    /* Keyboard, indexed by raylib key code */
+    uint8_t key_down[512];
+    uint8_t key_pressed[512];
 };
 
 /* ---- Listeners ---- */
@@ -453,8 +460,94 @@ static const struct {
 } pointer_listener = {pointer_enter, pointer_leave, pointer_motion, pointer_button, pointer_axis,
                       pointer_frame, pointer_axis_source, pointer_axis_stop, pointer_axis_discrete};
 
+/* evdev key code -> raylib KEY_* code, for the keys markee's shortcuts use. */
+static int raylib_key(uint32_t code) {
+    static const char row_q[] = "QWERTYUIOP", row_a[] = "ASDFGHJKL", row_z[] = "ZXCVBNM";
+    if (code >= 2 && code <= 10) return '1' + (int)(code - 2);
+    if (code == 11) return '0';
+    if (code >= 16 && code <= 25) return row_q[code - 16];
+    if (code >= 30 && code <= 38) return row_a[code - 30];
+    if (code >= 44 && code <= 50) return row_z[code - 44];
+    if (code >= 59 && code <= 68) return 290 + (int)(code - 59);  /* F1..F10 */
+    switch (code) {
+        case 1: return 256;    /* Escape */
+        case 12: return '-';
+        case 13: return '=';
+        case 28: return 257;   /* Enter */
+        case 57: return ' ';
+        case 87: return 300;   /* F11 */
+        case 88: return 301;   /* F12 */
+        case 29: return 341;   /* Left Control */
+        case 97: return 345;   /* Right Control */
+        case 42: return 340;   /* Left Shift */
+        case 54: return 344;   /* Right Shift */
+        case 56: return 342;   /* Left Alt */
+        case 100: return 346;  /* Right Alt */
+        case 125: return 343;  /* Left Super */
+        case 126: return 347;  /* Right Super */
+        case 79: return 321;   /* KP 1 */
+        case 80: return 322;
+        case 81: return 323;
+        case 74: return 333;   /* KP - */
+        case 78: return 334;   /* KP + */
+        case 96: return 335;   /* KP Enter */
+        default: return -1;
+    }
+}
+
+static void keyboard_keymap(void *data, wl_proxy *kb, uint32_t format, int32_t fd, uint32_t size) {
+    (void)data; (void)kb; (void)format; (void)size;
+    close(fd);  /* raw evdev codes are enough for shortcuts; no xkb */
+}
+static void keyboard_enter(void *data, wl_proxy *kb, uint32_t serial, wl_proxy *surface, void *keys) {
+    (void)data; (void)kb; (void)serial; (void)surface; (void)keys;
+}
+static void keyboard_leave(void *data, wl_proxy *kb, uint32_t serial, wl_proxy *surface) {
+    (void)kb; (void)serial; (void)surface;
+    MarkeeWLayer *wl = data;
+    memset(wl->key_down, 0, sizeof(wl->key_down));
+}
+static void keyboard_key(void *data, wl_proxy *kb, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
+    (void)kb; (void)serial; (void)time;
+    MarkeeWLayer *wl = data;
+    int k = raylib_key(key);
+    if (k < 0 || k >= (int)sizeof(wl->key_down)) return;
+    if (state == 1) {
+        wl->key_down[k] = 1;
+        wl->key_pressed[k] = 1;
+    } else {
+        wl->key_down[k] = 0;
+    }
+}
+static void keyboard_modifiers(void *data, wl_proxy *kb, uint32_t serial, uint32_t dep, uint32_t lat, uint32_t lock,
+                               uint32_t group) {
+    (void)data; (void)kb; (void)serial; (void)dep; (void)lat; (void)lock; (void)group;
+}
+static void keyboard_repeat_info(void *data, wl_proxy *kb, int32_t rate, int32_t delay) {
+    (void)data; (void)kb; (void)rate; (void)delay;
+}
+
+static const struct {
+    void (*keymap)(void *, wl_proxy *, uint32_t, int32_t, uint32_t);
+    void (*enter)(void *, wl_proxy *, uint32_t, wl_proxy *, void *);
+    void (*leave)(void *, wl_proxy *, uint32_t, wl_proxy *);
+    void (*key)(void *, wl_proxy *, uint32_t, uint32_t, uint32_t, uint32_t);
+    void (*modifiers)(void *, wl_proxy *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+    void (*repeat_info)(void *, wl_proxy *, int32_t, int32_t);
+} keyboard_listener = {keyboard_keymap, keyboard_enter, keyboard_leave, keyboard_key, keyboard_modifiers,
+                       keyboard_repeat_info};
+
 static void seat_capabilities(void *data, wl_proxy *seat, uint32_t caps) {
     MarkeeWLayer *wl = data;
+    bool has_keyboard = (caps & 2u) != 0;
+    if (has_keyboard && !wl->keyboard) {
+        wl->keyboard = W.proxy_marshal_flags(seat, 1, W.keyboard_if, W.proxy_get_version(seat), 0, NULL);
+        if (wl->keyboard) W.proxy_add_listener(wl->keyboard, (void (**)(void))&keyboard_listener, wl);
+    } else if (!has_keyboard && wl->keyboard) {
+        W.proxy_destroy(wl->keyboard);
+        wl->keyboard = NULL;
+        memset(wl->key_down, 0, sizeof(wl->key_down));
+    }
     bool has_pointer = (caps & 1u) != 0;
     if (has_pointer && !wl->pointer) {
         wl->pointer = W.proxy_marshal_flags(seat, 0, W.pointer_if, W.proxy_get_version(seat), 0, NULL);
@@ -573,7 +666,8 @@ bool wlayer_create_surface(MarkeeWLayer *wl, int layer, int w, int h, uint32_t a
     W.proxy_marshal_flags(wl->layer_surface, 1, NULL, v, 0, anchor);                      /* set_anchor */
     W.proxy_marshal_flags(wl->layer_surface, 2, NULL, v, 0, 0);                           /* exclusive_zone */
     W.proxy_marshal_flags(wl->layer_surface, 3, NULL, v, 0, margin[0], margin[1], margin[2], margin[3]);
-    W.proxy_marshal_flags(wl->layer_surface, 4, NULL, v, 0, 0u);                          /* no keyboard */
+    /* Keyboard focus when clicked ("on demand", v4); older compositors get none. */
+    W.proxy_marshal_flags(wl->layer_surface, 4, NULL, v, 0, v >= 4 ? 2u : 0u);
     W.proxy_marshal_flags(wl->surface, 6, NULL, wl->compositor_version, 0);              /* commit */
     W.display_roundtrip(wl->display);
     if (wl->closed || !wl->configured) {
@@ -587,6 +681,7 @@ bool wlayer_dispatch(MarkeeWLayer *wl) {
     if (!wl) return false;
     wl->pressed = 0;
     wl->released = 0;
+    memset(wl->key_pressed, 0, sizeof(wl->key_pressed));
     while (W.display_prepare_read(wl->display) != 0) {
         if (W.display_dispatch_pending(wl->display) < 0) break;
     }
@@ -732,6 +827,13 @@ bool wlayer_button_released(const MarkeeWLayer *wl, int button) {
     return wl && button >= 0 && button < 3 && (wl->released & (1u << button));
 }
 
+bool wlayer_key_down(const MarkeeWLayer *wl, int key) {
+    return wl && key >= 0 && key < (int)sizeof(wl->key_down) && wl->key_down[key];
+}
+bool wlayer_key_pressed(const MarkeeWLayer *wl, int key) {
+    return wl && key >= 0 && key < (int)sizeof(wl->key_pressed) && wl->key_pressed[key];
+}
+
 void wlayer_destroy(MarkeeWLayer *wl) {
     if (!wl) return;
     free_buffers(wl);
@@ -739,6 +841,7 @@ void wlayer_destroy(MarkeeWLayer *wl) {
     if (wl->cursor_device) W.proxy_marshal_flags(wl->cursor_device, 0, NULL, 1, MARSHAL_DESTROY);
     if (wl->cursor_manager) W.proxy_marshal_flags(wl->cursor_manager, 0, NULL, 1, MARSHAL_DESTROY);
     if (wl->pointer) W.proxy_destroy(wl->pointer);
+    if (wl->keyboard) W.proxy_destroy(wl->keyboard);
     if (wl->layer_surface) W.proxy_marshal_flags(wl->layer_surface, 7, NULL, 1, MARSHAL_DESTROY);
     if (wl->surface) W.proxy_marshal_flags(wl->surface, 0, NULL, 1, MARSHAL_DESTROY);
     for (int i = 0; i < wl->output_count; i++) {

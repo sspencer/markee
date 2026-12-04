@@ -171,10 +171,10 @@ static void print_usage(const char *prog) {
 
 /* A shortcut press with no Ctrl/Cmd/Alt held, so Ctrl-S, Cmd-C and the like never trigger markee actions. */
 static bool hotkey(int key) {
-    return IsKeyPressed(key) &&
-           !IsKeyDown(KEY_LEFT_CONTROL) && !IsKeyDown(KEY_RIGHT_CONTROL) &&
-           !IsKeyDown(KEY_LEFT_SUPER) && !IsKeyDown(KEY_RIGHT_SUPER) &&
-           !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT);
+    return renderer_key_pressed(key) &&
+           !renderer_key_down(KEY_LEFT_CONTROL) && !renderer_key_down(KEY_RIGHT_CONTROL) &&
+           !renderer_key_down(KEY_LEFT_SUPER) && !renderer_key_down(KEY_RIGHT_SUPER) &&
+           !renderer_key_down(KEY_LEFT_ALT) && !renderer_key_down(KEY_RIGHT_ALT);
 }
 
 static void save_snapshot_png(MarkeeDisplay *disp, const char *filename) {

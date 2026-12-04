@@ -284,9 +284,7 @@ markee --layer-shell --corner top-right            # on the desktop, below windo
 markee --layer-shell=top --position -20,-20        # floating above windows
 ```
 
-The layers are `background`, `bottom` (the default: above the wallpaper, below windows), `top` and `overlay`. Placement comes from `--corner`/`--position`, measured from the output edge, and the bar's exclusive zone is respected. The surface's namespace is `markee`, for compositor layer rules. Keep Above Other Windows (`T`, or the tray menu) switches between the bottom and top layers. Clicks on the case reach the `/events` API, while clicks on the transparent shadow pass through to the desktop.
-
-A layer surface takes no keyboard focus, so use the tray menu, the CLI or the API instead of the keyboard shortcuts. It cannot be dragged or resized, and `--save-position` does not apply. If the session isn't Wayland or the compositor lacks `zwlr_layer_shell_v1`, markee prints a warning and opens a normal window. Set `layer_shell = bottom` in `config.ini` to make it the default.
+The layers are `background`, `bottom` (the default: above the wallpaper, below windows), `top` and `overlay`. Placement comes from `--corner`/`--position`, measured from the output edge, and the bar's exclusive zone is respected. The surface's namespace is `markee`, for compositor layer rules. Keep Above Other Windows (`T`, or the tray menu) switches between the bottom and top layers. Clicks on the case reach the `/events` API, while clicks on the transparent shadow pass through to the desktop. Clicking the display also gives it keyboard focus, so the keyboard shortcuts work, including `Esc`/`Q` to quit. Letter keys follow US key positions. It cannot be dragged or resized, and `--save-position` does not apply. If the session isn't Wayland or the compositor lacks `zwlr_layer_shell_v1`, markee prints a warning and opens a normal window. Set `layer_shell = bottom` in `config.ini` to make it the default.
 
 ### Keyboard shortcuts
 

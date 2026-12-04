@@ -63,6 +63,11 @@ bool wlayer_button_down(const MarkeeWLayer *wl, int button);
 bool wlayer_button_pressed(const MarkeeWLayer *wl, int button);
 bool wlayer_button_released(const MarkeeWLayer *wl, int button);
 
+/* Keyboard state, in raylib KEY_* codes (from evdev key positions, so letters follow a US
+ * layout). The surface gets keyboard focus when clicked (layer-shell v4 "on demand"). */
+bool wlayer_key_down(const MarkeeWLayer *wl, int key);
+bool wlayer_key_pressed(const MarkeeWLayer *wl, int key);
+
 void wlayer_destroy(MarkeeWLayer *wl);
 
 #endif

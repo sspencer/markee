@@ -160,6 +160,10 @@ bool renderer_frame_begin(MarkeeLayout *layout);
 void renderer_frame_draw(const MarkeeLayout *layout, const uint8_t *pixels, uint8_t brightness);
 void renderer_close_window(void);
 
+/* Keyboard input from the window, or from the layer surface once it has focus. */
+bool renderer_key_pressed(int key);
+bool renderer_key_down(int key);
+
 /* Compute the aspect-locked zoom factor from desired enclosure dimensions (want_w, want_h)
  * given unit (zoom=1.0) enclosure dimensions, clamped to MARKEE_MIN_ZOOM..MARKEE_MAX_ZOOM
  * and rounded to 0.01 so config.ini's `zoom = X.XX` reproduces the exact window size. */
