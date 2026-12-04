@@ -41,6 +41,7 @@ typedef struct {
     bool mute;
     bool headless;
     bool save_position;
+    bool tray;              /* Linux tray icon (StatusNotifierItem); default true */
 } MarkeeConfig;
 
 /* Parse a WxH matrix resolution string (each axis MARKEE_MIN_DIM..MARKEE_MAX_DIM). */

@@ -26,6 +26,7 @@
 #include "renderer.h"
 #include "server.h"
 #include "commands.h"
+#include "tray.h"
 #include "url.h"
 #ifdef __APPLE__
 #include "macos_ui.h"
@@ -115,6 +116,8 @@ static void print_usage(const char *prog) {
            "      --config <path>     Load defaults from an INI config file (default:\n"
            "                          ~/.config/markee/config.ini if present)\n"
            "      --no-config         Ignore ~/.config/markee/config.ini\n"
+           "      --no-tray           Do not show a tray icon (Linux StatusNotifierItem; --tray\n"
+           "                          re-enables it over config.ini's tray = false)\n"
            "      --save-position     Remember the window position on exit and reopen there\n"
            "                          ($XDG_STATE_HOME/markee/state.ini)\n"
            "  -h, --help              Show this help message and exit\n\n",
@@ -404,7 +407,7 @@ static int hand_off_to_running_instance(const char *ipc_path, uint16_t port, con
     return 0;
 }
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 static void get_app_state(MarkeeAppState *s, void *user) {
     AppContext *app = user;
     s->shape = app->layout->pixel_shape;
@@ -419,6 +422,9 @@ static void get_app_state(MarkeeAppState *s, void *user) {
     s->demo = display_is_demo_active(app->display);
     display_get_record_status(app->display, &s->recording, NULL, NULL, NULL);
 }
+#endif
+
+#ifdef __APPLE__
 
 /* Called by the Settings window after it saves a key: apply what can change without a restart. */
 static void apply_live_setting(const char *key, void *user) {
@@ -528,6 +534,7 @@ int main(int argc, char **argv) {
     bool save_position = cfg.save_position;
     const char *open_url = NULL;
     bool position_from_cli = false;
+    bool show_tray = cfg.tray;
 
     const char *env_token = getenv("MARKEE_TOKEN");
     if (env_token && *env_token) auth_token = env_token;
@@ -687,6 +694,10 @@ int main(int argc, char **argv) {
             i++; /* already loaded in pre-scan */
         } else if (strcmp(argv[i], "--no-config") == 0) {
             /* already handled in pre-scan */
+        } else if (strcmp(argv[i], "--tray") == 0) {
+            show_tray = true;
+        } else if (strcmp(argv[i], "--no-tray") == 0) {
+            show_tray = false;
         } else if (strcmp(argv[i], "--save-position") == 0) {
             save_position = true;
         } else if (strcmp(argv[i], "--no-always-on-top") == 0) {
@@ -913,6 +924,20 @@ int main(int argc, char **argv) {
 #endif
         if (native_app) SetExitKey(KEY_NULL);  /* Mac apps quit with Cmd-Q, not Esc */
 
+        MarkeeTray *tray = NULL;
+        if (show_tray) {
+            MarkeeTrayConfig tray_cfg = {
+                .appq = appq,
+                .host = host,
+                .port = actual_port,
+                .token = auth_token,
+                .config_path = active_config_path,
+                .width = width,
+                .height = height,
+            };
+            tray = tray_start(&tray_cfg);
+        }
+
         MarkeeActivity *activity = activity_create(wake_on_draw);
         uint64_t last_activity_frames = display_get_frames_received(&display);
 
@@ -953,6 +978,12 @@ int main(int argc, char **argv) {
 
             double now = GetTime();
             appq_drain(appq, handle_app_action, &app);
+            if (tray) {
+                MarkeeAppState tray_state;
+                memset(&tray_state, 0, sizeof(tray_state));
+                get_app_state(&tray_state, &app);
+                tray_set_state(tray, &tray_state);
+            }
             display_tick(&display, now);
             {
                 uint64_t frames = display_get_frames_received(&display);
@@ -984,6 +1015,7 @@ int main(int argc, char **argv) {
             }
         }
 
+        tray_stop(tray);
         CloseWindow();
         activity_destroy(activity);
         free(frame_buf);

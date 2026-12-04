@@ -129,6 +129,12 @@ Disable alert sound playback.
 Run only the HTTP API server and 60 Hz display/audio loop without opening a GUI
 window.
 .TP
+.BR \-\-no\-tray ", " \-\-tray
+Hide (or, over a config file's \fBtray = false\fR, show) the Linux tray icon: a
+StatusNotifierItem whose menu toggles the demo, monochrome, keep-on-top, pixel
+style and case, adjusts brightness, records GIFs, opens the Web Playground or the
+config file, and quits.
+.TP
 .BR \-\-config " " \fIpath\fR
 Load default options from an INI configuration file instead of the default path.
 .TP
@@ -293,7 +299,7 @@ flags. Supported keys: \fBresolution\fR, \fBzoom\fR, \fBshape\fR,
 \fBadvertise\fR, \fBadvertise_name\fR, \fBdpi\fR,
 \fBalways_on_top\fR, \fBborderless\fR, \fBposition\fR, \fBcorner\fR,
 \fBcase\fR, \fBidle_dim\fR, \fBidle_brightness\fR, \fBwake_on_draw\fR,
-\fBdemo\fR, \fBmute\fR, \fBheadless\fR, and \fBsave_position\fR.
+\fBdemo\fR, \fBmute\fR, \fBheadless\fR, \fBsave_position\fR, and \fBtray\fR.
 .SH ENVIRONMENT
 .TP
 .B MARKEE_HOST

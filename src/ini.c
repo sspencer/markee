@@ -51,6 +51,7 @@ void markee_config_defaults(MarkeeConfig *cfg) {
     cfg->mute = false;
     cfg->headless = false;
     cfg->save_position = false;
+    cfg->tray = true;
 }
 
 bool markee_config_default_path(char *out, size_t out_size) {
@@ -467,6 +468,14 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                 append_err(err_buf, err_size, &err_len,
                            "line %d: invalid %s '%s', using default '%s'",
                            line_no, key, val, def.headless ? "true" : "false");
+                ok = false;
+            }
+        } else if (strcasecmp(key, "tray") == 0) {
+            if (!parse_bool_val(val, &cfg->tray)) {
+                cfg->tray = def.tray;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.tray ? "true" : "false");
                 ok = false;
             }
         } else if (strcasecmp(key, "save_position") == 0) {

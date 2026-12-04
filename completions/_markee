@@ -202,6 +202,8 @@ _markee() {
         '--blank[Start with blank display]' \
         '(--mute --no-audio)'{--mute,--no-audio}'[Disable alert sound playback]' \
         '--headless[Run API server without GUI window]' \
+        '--tray[Show the Linux tray icon]' \
+        '--no-tray[Hide the Linux tray icon]' \
         '--config[Load INI configuration file]:config file:_files' \
         '--no-config[Skip default config file]' \
         '--save-position[Remember the window position on exit (XDG state dir)]' \
