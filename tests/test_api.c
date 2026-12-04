@@ -329,6 +329,14 @@ static void test_layout_sizing(void) {
     assert(renderer_parse_case_theme("beige", &th) && th == MARKEE_CASE_RETRO);
     assert(!renderer_parse_case_theme("neon", &th));
 
+    MarkeeLayerShell ls = MARKEE_LAYER_TOP;
+    assert(renderer_parse_layer_shell("off", &ls) && ls == MARKEE_LAYER_OFF);
+    assert(renderer_parse_layer_shell("true", &ls) && ls == MARKEE_LAYER_BOTTOM);
+    assert(renderer_parse_layer_shell("Background", &ls) && ls == MARKEE_LAYER_BACKGROUND);
+    assert(renderer_parse_layer_shell("overlay", &ls) && ls == MARKEE_LAYER_OVERLAY);
+    assert(!renderer_parse_layer_shell("sideways", &ls) && ls == MARKEE_LAYER_OVERLAY);
+    assert(strcmp(renderer_layer_shell_name(MARKEE_LAYER_TOP), "top") == 0);
+
     /* Corner-drag resize zoom: preserves aspect ratio & pixel count, clamps to min/max */
     MarkeeLayout base = renderer_compute_layout(72, 16, 1.0f, MARKEE_PIXEL_SQUARE, 110.0f, 0, 0);
     float z_grow = renderer_compute_resize_zoom(base.body_w, base.body_h,
@@ -2877,6 +2885,13 @@ static void test_ini_config(void) {
     assert(markee_config_parse_string("wake_on_draw = yes\n", &cfg, err, sizeof(err)));
     assert(cfg.wake_on_draw == true);
     assert(!markee_config_parse_string("wake_on_draw = maybe\n", &cfg, err, sizeof(err)));
+    assert(cfg.layer_shell == MARKEE_LAYER_OFF && cfg.tray);
+    assert(markee_config_parse_string("layer_shell = top\ntray = off\n", &cfg, err, sizeof(err)));
+    assert(cfg.layer_shell == MARKEE_LAYER_TOP && !cfg.tray);
+    assert(markee_config_parse_string("layer = background\n", &cfg, err, sizeof(err)));
+    assert(cfg.layer_shell == MARKEE_LAYER_BACKGROUND);
+    assert(!markee_config_parse_string("layer_shell = sideways\n", &cfg, err, sizeof(err)));
+    assert(cfg.layer_shell == MARKEE_LAYER_OFF);
 
     /* Compass and mixed position values in INI config */
     MarkeeConfig pcfg;

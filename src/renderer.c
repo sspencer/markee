@@ -18,6 +18,8 @@
 #endif
 
 #include "raylib.h"
+#include "rlgl.h"
+#include "wlayer.h"
 
 #if defined(__linux__)
 /* ISO C11 -Wpedantic-safe dlsym loader (avoids direct void* -> fn ptr cast). */
@@ -540,6 +542,239 @@ void renderer_apply_borderless_margins(MarkeeLayout *L) {
     L->matrix_y += dy;
 }
 
+
+/* ---- Wayland layer-shell mode (--layer-shell) ---- */
+
+static MarkeeWLayer *g_layer = NULL;
+static RenderTexture2D g_layer_rt;
+static int g_layer_scale = 1;
+static float g_layer_dpi = 0.0f;
+static MarkeeLayerShell g_layer_kind = MARKEE_LAYER_OFF;
+
+bool renderer_parse_layer_shell(const char *s, MarkeeLayerShell *out) {
+    if (!s || !out) return false;
+    static const struct { const char *name; MarkeeLayerShell v; } T[] = {
+        {"off", MARKEE_LAYER_OFF}, {"none", MARKEE_LAYER_OFF}, {"false", MARKEE_LAYER_OFF},
+        {"no", MARKEE_LAYER_OFF}, {"0", MARKEE_LAYER_OFF},
+        {"on", MARKEE_LAYER_BOTTOM}, {"true", MARKEE_LAYER_BOTTOM}, {"yes", MARKEE_LAYER_BOTTOM},
+        {"1", MARKEE_LAYER_BOTTOM}, {"background", MARKEE_LAYER_BACKGROUND}, {"bottom", MARKEE_LAYER_BOTTOM},
+        {"top", MARKEE_LAYER_TOP}, {"overlay", MARKEE_LAYER_OVERLAY}};
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+        if (strcasecmp(s, T[i].name) == 0) {
+            *out = T[i].v;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *renderer_layer_shell_name(MarkeeLayerShell layer) {
+    switch (layer) {
+        case MARKEE_LAYER_BACKGROUND: return "background";
+        case MARKEE_LAYER_BOTTOM: return "bottom";
+        case MARKEE_LAYER_TOP: return "top";
+        case MARKEE_LAYER_OVERLAY: return "overlay";
+        case MARKEE_LAYER_OFF: break;
+    }
+    return "off";
+}
+
+bool renderer_is_layer_shell(void) {
+    return g_layer != NULL;
+}
+
+/* Layer surfaces are drawn in buffer pixels (logical size x scale): scale the whole layout. */
+static MarkeeLayout layer_layout(int width, int height, float logical_zoom, MarkeePixelShape shape,
+                                 MarkeeCaseTheme case_theme, int scale, int *out_lw, int *out_lh) {
+    MarkeeLayout L = renderer_compute_layout(width, height, logical_zoom * (float)scale, shape, g_layer_dpi, 0, 0);
+    L.borderless = true;
+    L.case_theme = case_theme;
+    renderer_apply_borderless_margins(&L);
+    *out_lw = (L.window_w + scale - 1) / scale;
+    *out_lh = (L.window_h + scale - 1) / scale;
+    return L;
+}
+
+static void layer_input_rect(const MarkeeLayout *L, int scale) {
+    wlayer_set_input_rect(g_layer, (int)floorf(L->body_x / (float)scale), (int)floorf(L->body_y / (float)scale),
+                          (int)ceilf(L->body_w / (float)scale), (int)ceilf(L->body_h / (float)scale));
+}
+
+static void layer_place(const MarkeeWindowOpts *opts, const MarkeeLayout *L, int scale, int lw, int lh,
+                        uint32_t *out_anchor, int margin[4]) {
+    const int pad = 24;
+    float s = (float)scale;
+    int in_left = (int)floorf(L->body_x / s);
+    int in_top = (int)floorf(L->body_y / s);
+    int in_right = lw - (int)ceilf((L->body_x + L->body_w) / s);
+    int in_bottom = lh - (int)ceilf((L->body_y + L->body_h) / s);
+    uint32_t anchor = 0;
+    int h_off = pad, v_off = pad;  /* distance of the visible case from the anchored edge */
+    int h = 0, v = 0;              /* -1 left/top, 0 centered, +1 right/bottom */
+
+    if (opts->has_position) {
+        if (!opts->center_x) {
+            h = (opts->from_right || opts->pos_x < 0) ? 1 : -1;
+            h_off = h > 0 ? -opts->pos_x : opts->pos_x;
+        }
+        if (!opts->center_y) {
+            v = (opts->from_bottom || opts->pos_y < 0) ? 1 : -1;
+            v_off = v > 0 ? -opts->pos_y : opts->pos_y;
+        }
+    } else {
+        switch (opts->corner) {
+            case MARKEE_CORNER_TOP_LEFT: h = -1; v = -1; break;
+            case MARKEE_CORNER_TOP_RIGHT: h = 1; v = -1; break;
+            case MARKEE_CORNER_BOTTOM_LEFT: h = -1; v = 1; break;
+            case MARKEE_CORNER_BOTTOM_RIGHT: h = 1; v = 1; break;
+            case MARKEE_CORNER_TOP: v = -1; break;
+            case MARKEE_CORNER_BOTTOM: v = 1; break;
+            case MARKEE_CORNER_LEFT: h = -1; break;
+            case MARKEE_CORNER_RIGHT: h = 1; break;
+            case MARKEE_CORNER_CENTER: default: break;
+        }
+    }
+    memset(margin, 0, 4 * sizeof(int));  /* top, right, bottom, left */
+    if (h < 0) { anchor |= WLAYER_ANCHOR_LEFT; margin[3] = h_off - in_left; }
+    if (h > 0) { anchor |= WLAYER_ANCHOR_RIGHT; margin[1] = h_off - in_right; }
+    if (v < 0) { anchor |= WLAYER_ANCHOR_TOP; margin[0] = v_off - in_top; }
+    if (v > 0) { anchor |= WLAYER_ANCHOR_BOTTOM; margin[2] = v_off - in_bottom; }
+    *out_anchor = anchor;
+}
+
+static int layer_protocol_value(MarkeeLayerShell k) {
+    switch (k) {
+        case MARKEE_LAYER_BACKGROUND: return WLAYER_BACKGROUND;
+        case MARKEE_LAYER_TOP: return WLAYER_TOP;
+        case MARKEE_LAYER_OVERLAY: return WLAYER_OVERLAY;
+        default: return WLAYER_BOTTOM;
+    }
+}
+
+static void layer_load_target(int lw, int lh) {
+    if (g_layer_rt.id) UnloadRenderTexture(g_layer_rt);
+    g_layer_rt = LoadRenderTexture(lw * g_layer_scale, lh * g_layer_scale);
+}
+
+/* Try to open the GUI on a layer surface. False (after a warning) to fall back to a window. */
+static bool layer_init(int width, int height, float zoom, MarkeePixelShape shape, float override_dpi,
+                       const MarkeeWindowOpts *opts, const char *title, MarkeeLayout *out) {
+    char err[256];
+    MarkeeWLayer *wl = wlayer_connect(err, sizeof(err));
+    if (!wl) {
+        fprintf(stderr, "Warning: --layer-shell unavailable (%s); opening a normal window.\n", err);
+        return false;
+    }
+    WLayerOutputInfo oi = wlayer_output_info(wl);
+    MarkeeLayout logical = renderer_compute_layout(width, height, zoom, shape, override_dpi, oi.logical_w,
+                                                   oi.physical_w_mm);
+    g_layer_dpi = logical.dpi;
+    g_layer = wl;
+    g_layer_scale = wlayer_scale(wl);
+    int lw = 0, lh = 0;
+    MarkeeLayout L = layer_layout(width, height, logical.zoom, shape, opts->case_theme, g_layer_scale, &lw, &lh);
+
+    uint32_t anchor = 0;
+    int margin[4];
+    layer_place(opts, &L, g_layer_scale, lw, lh, &anchor, margin);
+    g_layer_kind = opts->layer_shell;
+    MarkeeLayerShell kind = g_layer_kind;
+    if (opts->always_on_top && kind < MARKEE_LAYER_TOP) kind = MARKEE_LAYER_TOP;
+    if (!wlayer_create_surface(wl, layer_protocol_value(kind), lw, lh, anchor, margin, err, sizeof(err))) {
+        fprintf(stderr, "Warning: --layer-shell failed (%s); opening a normal window.\n", err);
+        wlayer_destroy(wl);
+        g_layer = NULL;
+        return false;
+    }
+    layer_input_rect(&L, g_layer_scale);
+
+    /* raylib still needs a GL context: a hidden window, never mapped. */
+    SetConfigFlags(FLAG_WINDOW_HIDDEN);
+    InitWindow(64, 64, title);
+    SetTargetFPS(MARKEE_REFRESH_HZ);
+
+    /* The scale may have been settled by the surface's first configure/enter events. */
+    wlayer_dispatch(wl);
+    if (wlayer_scale(wl) != g_layer_scale) {
+        g_layer_scale = wlayer_scale(wl);
+        L = layer_layout(width, height, logical.zoom, shape, opts->case_theme, g_layer_scale, &lw, &lh);
+        wlayer_set_size(wl, lw, lh);
+        layer_input_rect(&L, g_layer_scale);
+    }
+    layer_load_target(lw, lh);
+
+    printf("Display calibrated: %dx%d LEDs, zoom=%.2fx, pixels=%s, case=%s, Wayland layer surface "
+           "(%s layer, %dx%d at scale %d, output %dx%d, %d mm), logical DPI=%.1f, refresh=%d Hz\n",
+           width, height, logical.zoom, renderer_pixel_shape_name(shape), renderer_case_theme_name(opts->case_theme),
+           renderer_layer_shell_name(kind), lw, lh, g_layer_scale, oi.logical_w, oi.logical_h, oi.physical_w_mm,
+           g_layer_dpi, MARKEE_REFRESH_HZ);
+    fflush(stdout);
+    *out = L;
+    return true;
+}
+
+bool renderer_frame_begin(MarkeeLayout *L) {
+    if (!g_layer) return !WindowShouldClose();
+    if (!wlayer_dispatch(g_layer)) return false;
+    int s = wlayer_scale(g_layer);
+    if (s != g_layer_scale && L) {
+        float logical_zoom = L->zoom / (float)g_layer_scale;
+        g_layer_scale = s;
+        int lw = 0, lh = 0;
+        *L = layer_layout(L->width, L->height, logical_zoom, L->pixel_shape, L->case_theme, s, &lw, &lh);
+        wlayer_set_size(g_layer, lw, lh);
+        layer_input_rect(L, s);
+        layer_load_target(lw, lh);
+    }
+    return true;
+}
+
+void renderer_frame_draw(const MarkeeLayout *L, const uint8_t *pixels, uint8_t brightness) {
+    BeginDrawing();
+    if (g_layer && g_layer_rt.id) {
+        BeginTextureMode(g_layer_rt);
+        /* Keep the target premultiplied: color = src*a + dst*(1-a), alpha = a + dst_a*(1-a). */
+        rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA, RL_ONE, RL_ONE_MINUS_SRC_ALPHA,
+                                  RL_FUNC_ADD, RL_FUNC_ADD);
+        BeginBlendMode(BLEND_CUSTOM_SEPARATE);
+        renderer_draw(L, pixels, brightness);
+        EndBlendMode();
+        EndTextureMode();
+        int w = g_layer_rt.texture.width, h = g_layer_rt.texture.height;
+        unsigned char *px = rlReadTexturePixels(g_layer_rt.texture.id, w, h, g_layer_rt.texture.format);
+        if (px) {
+            wlayer_present(g_layer, px, w, h, true);
+            MemFree(px);
+        }
+    } else {
+        renderer_draw(L, pixels, brightness);
+    }
+    EndDrawing();
+}
+
+void renderer_close_window(void) {
+    if (g_layer) {
+        if (g_layer_rt.id) UnloadRenderTexture(g_layer_rt);
+        memset(&g_layer_rt, 0, sizeof(g_layer_rt));
+        wlayer_destroy(g_layer);
+        g_layer = NULL;
+    }
+    CloseWindow();
+}
+
+/* Pointer input from raylib, or from the layer surface (scaled to buffer pixels). */
+static Vector2 in_mouse(void) {
+    if (g_layer) {
+        float x = -1.0f, y = -1.0f;
+        wlayer_pointer(g_layer, &x, &y);
+        return (Vector2){x * (float)g_layer_scale, y * (float)g_layer_scale};
+    }
+    return GetMousePosition();
+}
+static bool in_pressed(int b) { return g_layer ? wlayer_button_pressed(g_layer, b) : IsMouseButtonPressed(b); }
+static bool in_released(int b) { return g_layer ? wlayer_button_released(g_layer, b) : IsMouseButtonReleased(b); }
+static Vector2 in_window_pos(void) { return g_layer ? (Vector2){0.0f, 0.0f} : GetWindowPosition(); }
+
 MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
                                      MarkeePixelShape pixel_shape,
                                      const char *host, uint16_t port,
@@ -549,6 +784,12 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
     if (!opts) opts = &def;
 
     SetTraceLogLevel(LOG_WARNING);
+    if (opts->layer_shell != MARKEE_LAYER_OFF) {
+        char ltitle[160];
+        snprintf(ltitle, sizeof(ltitle), "markee — %dx%d LED Display", width, height);
+        MarkeeLayout layered;
+        if (layer_init(width, height, zoom, pixel_shape, override_dpi, opts, ltitle, &layered)) return layered;
+    }
     unsigned int flags = FLAG_WINDOW_HIGHDPI | FLAG_MSAA_4X_HINT;
     if (opts->always_on_top) {
         flags |= FLAG_WINDOW_TOPMOST;
@@ -646,6 +887,13 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
 }
 
 void renderer_set_always_on_top(bool enabled) {
+    if (g_layer) {
+        MarkeeLayerShell k = g_layer_kind;
+        if (enabled && k < MARKEE_LAYER_TOP) k = MARKEE_LAYER_TOP;
+        if (!enabled && k >= MARKEE_LAYER_TOP) k = MARKEE_LAYER_BOTTOM;
+        wlayer_set_layer(g_layer, layer_protocol_value(k));
+        return;
+    }
     if (enabled) {
         SetWindowState(FLAG_WINDOW_TOPMOST);
     } else {
@@ -704,7 +952,7 @@ bool renderer_handle_resize(MarkeeLayout *L, bool *out_finished) {
     static int cur_cursor = MOUSE_CURSOR_DEFAULT;
 
     if (out_finished) *out_finished = false;
-    if (!L) {
+    if (!L || g_layer) {  /* a layer surface is placed by anchors and has no resize handles */
         active = RESIZE_NONE;
         return false;
     }
@@ -807,7 +1055,7 @@ bool renderer_handle_drag(const MarkeeLayout *L) {
     static bool dragging = false;
     static Vector2 grab_offset = {0.0f, 0.0f};
 
-    if (!L || !L->borderless) {
+    if (!L || !L->borderless || g_layer) {
         dragging = false;
         g_borderless_drag_moved = false;
         return false;
@@ -852,15 +1100,15 @@ int renderer_poll_click(const MarkeeLayout *L, int *out_x, int *out_y, const cha
     if (out_btn) *out_btn = "";
     if (!L) return 0;
 
-    Vector2 wp = GetWindowPosition();
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    Vector2 wp = in_window_pos();
+    if (in_pressed(MOUSE_BUTTON_LEFT)) {
         left_down = true;
-        Vector2 p = GetMousePosition();
+        Vector2 p = in_mouse();
         left_start = (Vector2){wp.x + p.x, wp.y + p.y};
     }
-    if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+    if (in_pressed(MOUSE_BUTTON_RIGHT)) {
         right_down = true;
-        Vector2 p = GetMousePosition();
+        Vector2 p = in_mouse();
         right_start = (Vector2){wp.x + p.x, wp.y + p.y};
     }
 
@@ -868,20 +1116,20 @@ int renderer_poll_click(const MarkeeLayout *L, int *out_x, int *out_y, const cha
     Vector2 mp = {0.0f, 0.0f};
     const char *btn = "left";
 
-    if (left_down && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+    if (left_down && in_released(MOUSE_BUTTON_LEFT)) {
         left_down = false;
         bool moved = g_borderless_drag_moved;
         g_borderless_drag_moved = false;
-        mp = GetMousePosition();
+        mp = in_mouse();
         float dx = (wp.x + mp.x) - left_start.x;
         float dy = (wp.y + mp.y) - left_start.y;
         if (!moved && dx * dx + dy * dy <= 36.0f) {
             clicked = true;
             btn = "left";
         }
-    } else if (right_down && IsMouseButtonReleased(MOUSE_BUTTON_RIGHT)) {
+    } else if (right_down && in_released(MOUSE_BUTTON_RIGHT)) {
         right_down = false;
-        mp = GetMousePosition();
+        mp = in_mouse();
         float dx = (wp.x + mp.x) - right_start.x;
         float dy = (wp.y + mp.y) - right_start.y;
         if (dx * dx + dy * dy <= 36.0f) {

@@ -48,6 +48,7 @@ SRCS        := $(SRC_DIR)/main.c \
                $(SRC_DIR)/server.c \
                $(SRC_DIR)/tray.c \
                $(SRC_DIR)/url.c \
+               $(SRC_DIR)/wlayer.c \
                $(SRC_DIR)/webui.c
 
 CORE_SRCS   := $(SRC_DIR)/activity.c \
@@ -65,6 +66,7 @@ CORE_SRCS   := $(SRC_DIR)/activity.c \
                $(SRC_DIR)/server.c \
                $(SRC_DIR)/tray.c \
                $(SRC_DIR)/url.c \
+               $(SRC_DIR)/wlayer.c \
                $(SRC_DIR)/webui.c
 
 OBJS        := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))

@@ -76,6 +76,15 @@ typedef enum {
     MARKEE_CORNER_RIGHT
 } MarkeeWindowCorner;
 
+/* --layer-shell: draw on a native Wayland layer surface (wlayer.h) instead of a window. */
+typedef enum {
+    MARKEE_LAYER_OFF = 0,
+    MARKEE_LAYER_BACKGROUND,
+    MARKEE_LAYER_BOTTOM,
+    MARKEE_LAYER_TOP,
+    MARKEE_LAYER_OVERLAY
+} MarkeeLayerShell;
+
 typedef struct {
     bool always_on_top;
     bool borderless;
@@ -88,6 +97,7 @@ typedef struct {
     int pos_y;
     MarkeeWindowCorner corner;
     MarkeeCaseTheme case_theme;
+    MarkeeLayerShell layer_shell;
 } MarkeeWindowOpts;
 
 /* Parse a pixel style name (case-insensitive), and name one; P cycles through them in enum order. */
@@ -136,6 +146,19 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
 
 /* Toggle the OS always-on-top window flag at runtime. */
 void renderer_set_always_on_top(bool enabled);
+
+/* Parse off/none/false, on/true (= bottom), background, bottom, top, overlay. */
+bool renderer_parse_layer_shell(const char *s, MarkeeLayerShell *out);
+const char *renderer_layer_shell_name(MarkeeLayerShell layer);
+
+/* Whether the GUI is on a Wayland layer surface rather than a window. */
+bool renderer_is_layer_shell(void);
+
+/* Per-frame hooks for the GUI loop. frame_begin handles window-close and layer-surface
+ * events (and may update *layout when the output scale changes); false means quit. */
+bool renderer_frame_begin(MarkeeLayout *layout);
+void renderer_frame_draw(const MarkeeLayout *layout, const uint8_t *pixels, uint8_t brightness);
+void renderer_close_window(void);
 
 /* Compute the aspect-locked zoom factor from desired enclosure dimensions (want_w, want_h)
  * given unit (zoom=1.0) enclosure dimensions, clamped to MARKEE_MIN_ZOOM..MARKEE_MAX_ZOOM

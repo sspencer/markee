@@ -115,18 +115,22 @@ static void print_usage(const char *prog) {
            "      --headless          Run API server only without opening a GUI window\n"
            "      --config <path>     Load defaults from an INI config file (default:\n"
            "                          ~/.config/markee/config.ini if present)\n"
-           "      --no-config         Ignore ~/.config/markee/config.ini\n"
-           "      --no-tray           Do not show a tray icon (Linux StatusNotifierItem; --tray\n"
-           "                          re-enables it over config.ini's tray = false)\n"
-           "      --save-position     Remember the window position on exit and reopen there\n"
-           "                          ($XDG_STATE_HOME/markee/state.ini)\n"
-           "  -h, --help              Show this help message and exit\n\n",
+           "      --no-config         Ignore ~/.config/markee/config.ini\n",
            prog,
            MARKEE_DEFAULT_WIDTH, MARKEE_DEFAULT_HEIGHT,
            MARKEE_DEFAULT_WIDTH, MARKEE_DEFAULT_HEIGHT,
            MARKEE_MIN_DIM, MARKEE_MAX_DIM,
            MARKEE_DEFAULT_ZOOM, MARKEE_MIN_ZOOM, MARKEE_MAX_ZOOM,
            MARKEE_DEFAULT_HOST, MARKEE_DEFAULT_PORT);
+    printf("      --layer-shell[=LAYER]\n"
+           "                          Linux/Wayland: put the display on a desktop layer surface\n"
+           "                          (background, bottom (default), top, overlay) instead of a\n"
+           "                          window; placed with --position/--corner\n"
+           "      --no-tray           Do not show a tray icon (Linux StatusNotifierItem; --tray\n"
+           "                          re-enables it over config.ini's tray = false)\n"
+           "      --save-position     Remember the window position on exit and reopen there\n"
+           "                          ($XDG_STATE_HOME/markee/state.ini)\n"
+           "  -h, --help              Show this help message and exit\n\n");
 
     printf("Keyboard shortcuts (GUI mode):\n"
            "  1 / 2 / 3               Preview alert sounds (ding, chime, bell)\n"
@@ -363,7 +367,7 @@ static bool handle_app_action(const AppqAction *a, char *err, size_t err_size, v
             }
             return run_command((MarkeeCommand)a->cmd, a->arg, app);
         case APPQ_RAISE:
-            if (app->layout) {
+            if (app->layout && !renderer_is_layer_shell()) {
                 if (IsWindowMinimized()) RestoreWindow();
                 SetWindowFocused();
             }
@@ -535,6 +539,7 @@ int main(int argc, char **argv) {
     const char *open_url = NULL;
     bool position_from_cli = false;
     bool show_tray = cfg.tray;
+    MarkeeLayerShell layer_shell = cfg.layer_shell;
 
     const char *env_token = getenv("MARKEE_TOKEN");
     if (env_token && *env_token) auth_token = env_token;
@@ -694,6 +699,16 @@ int main(int argc, char **argv) {
             i++; /* already loaded in pre-scan */
         } else if (strcmp(argv[i], "--no-config") == 0) {
             /* already handled in pre-scan */
+        } else if (strcmp(argv[i], "--layer-shell") == 0) {
+            if (layer_shell == MARKEE_LAYER_OFF) layer_shell = MARKEE_LAYER_BOTTOM;
+        } else if (strncmp(argv[i], "--layer-shell=", 14) == 0) {
+            if (!renderer_parse_layer_shell(argv[i] + 14, &layer_shell)) {
+                fprintf(stderr, "Invalid layer '%s' (expected background, bottom, top, overlay, or off)\n",
+                        argv[i] + 14);
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--no-layer-shell") == 0) {
+            layer_shell = MARKEE_LAYER_OFF;
         } else if (strcmp(argv[i], "--tray") == 0) {
             show_tray = true;
         } else if (strcmp(argv[i], "--no-tray") == 0) {
@@ -896,7 +911,8 @@ int main(int argc, char **argv) {
             .pos_x = pos_x,
             .pos_y = pos_y,
             .corner = corner,
-            .case_theme = case_theme
+            .case_theme = case_theme,
+            .layer_shell = layer_shell
         };
 #ifdef __APPLE__
         macos_ui_register_url_handler();
@@ -941,7 +957,7 @@ int main(int argc, char **argv) {
         MarkeeActivity *activity = activity_create(wake_on_draw);
         uint64_t last_activity_frames = display_get_frames_received(&display);
 
-        while (!WindowShouldClose() && !atomic_load(&g_quit)) {
+        while (renderer_frame_begin(&layout) && !atomic_load(&g_quit)) {
             if (!native_app && hotkey(KEY_Q)) break;
             bool resize_done = false;
             if (!renderer_handle_resize(&layout, &resize_done)) {
@@ -1001,12 +1017,10 @@ int main(int argc, char **argv) {
             uint8_t brightness = 100;
             display_snapshot(&display, frame_buf, display.frame_bytes, &brightness);
 
-            BeginDrawing();
-            renderer_draw(&layout, frame_buf, brightness);
-            EndDrawing();
+            renderer_frame_draw(&layout, frame_buf, brightness);
         }
 
-        if (save_position && (state_path[0] || markee_state_default_path(port, state_path, sizeof(state_path)))) {
+        if (save_position && !renderer_is_layer_shell() && (state_path[0] || markee_state_default_path(port, state_path, sizeof(state_path)))) {
             Vector2 wp = GetWindowPosition();
             int sx = (int)wp.x + (borderless ? (int)(layout.body_x + 0.5f) : 0);
             int sy = (int)wp.y + (borderless ? (int)(layout.body_y + 0.5f) : 0);
@@ -1016,7 +1030,7 @@ int main(int argc, char **argv) {
         }
 
         tray_stop(tray);
-        CloseWindow();
+        renderer_close_window();
         activity_destroy(activity);
         free(frame_buf);
     }

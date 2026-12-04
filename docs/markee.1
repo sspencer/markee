@@ -129,6 +129,14 @@ Disable alert sound playback.
 Run only the HTTP API server and 60 Hz display/audio loop without opening a GUI
 window.
 .TP
+.BR \-\-layer\-shell [=\fIlayer\fR] ", " \-\-no\-layer\-shell
+On Wayland compositors with wlr layer-shell (Hyprland, Sway, KDE, ...), show the
+display as a desktop layer surface instead of a window: \fBbackground\fR,
+\fBbottom\fR (default), \fBtop\fR or \fBoverlay\fR. It is placed with
+\fB\-\-corner\fR/\fB\-\-position\fR from the output edges, takes no keyboard
+focus and cannot be dragged. The layer namespace is \fBmarkee\fR. Without
+layer-shell support markee warns and opens a normal window.
+.TP
 .BR \-\-no\-tray ", " \-\-tray
 Hide (or, over a config file's \fBtray = false\fR, show) the Linux tray icon: a
 StatusNotifierItem whose menu toggles the demo, monochrome, keep-on-top, pixel
@@ -299,7 +307,7 @@ flags. Supported keys: \fBresolution\fR, \fBzoom\fR, \fBshape\fR,
 \fBadvertise\fR, \fBadvertise_name\fR, \fBdpi\fR,
 \fBalways_on_top\fR, \fBborderless\fR, \fBposition\fR, \fBcorner\fR,
 \fBcase\fR, \fBidle_dim\fR, \fBidle_brightness\fR, \fBwake_on_draw\fR,
-\fBdemo\fR, \fBmute\fR, \fBheadless\fR, \fBsave_position\fR, and \fBtray\fR.
+\fBdemo\fR, \fBmute\fR, \fBheadless\fR, \fBsave_position\fR, \fBtray\fR, and \fBlayer_shell\fR.
 .SH ENVIRONMENT
 .TP
 .B MARKEE_HOST

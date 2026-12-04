@@ -34,7 +34,7 @@ It is an independent hobby project, not a BUSY Bar emulator. Its HTTP API is int
 - **Built-in gentle alert sounds (`/alert`)** — 3 procedurally synthesized, non-startling chimes (`ding`, `chime`, `bell`) plus custom note-sequence melodies, with volume control and overlapping playback; zero external audio files required
 - **Web Playground (`GET /ui`)** — a browser page with a live LED preview, a `/draw` JSON editor, GIF/PNG drag-and-drop, and alert buttons
 - **Desktop widget modes** — always-on-top, borderless floating window, compass/coordinate placement with position persistence, and 4 enclosure color themes
-- **Native desktop integration** — macOS menus, Settings window and `markee://` links; on Linux, an app-launcher entry and icon, a tray icon with a control menu, `xdg-open markee://` links, single-instance launch via a per-user control socket, and systemd user units with socket activation
+- **Native desktop integration** — macOS menus, Settings window and `markee://` links; on Linux, an app-launcher entry and icon, a tray icon with a control menu, a Wayland layer-shell desktop-widget mode, `xdg-open markee://` links, single-instance launch via a per-user control socket, and systemd user units with socket activation
 - **Client CLI subcommands** — `markee say`, `notify`, `gif`, `timer`, `clock`, `alert`, `draw`, `clear`, `demo`, and `info` drive a running instance without `curl`
 - **INI config file** — `~/.config/markee/config.ini` sets defaults for every startup option
 - **Headless mode** — run `--headless` for scripts, daemons, and CI without opening a window
@@ -139,6 +139,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `--config <path>` | Load default options from an INI file (`$XDG_CONFIG_HOME/markee/config.ini` or `~/.config/markee/config.ini` auto-loaded when present; CLI flags override) | Auto |
 | `--no-config` | Skip loading the default config file | Off |
 | `--save-position` | Remember the GUI window's final position on exit (in `$XDG_STATE_HOME/markee/state.ini`) and reopen there | Off |
+| `--layer-shell[=LAYER]` | Linux/Wayland: draw on a desktop layer surface (`background`, `bottom` (default), `top`, `overlay`) instead of a window | Off |
 | `--no-tray` | Don't show the Linux tray icon. `--tray` overrides `tray = false` in a config file | Tray on |
 | `-h, --help` | Show usage and keyboard shortcuts, then exit | — |
 
@@ -215,6 +216,7 @@ Each line is `key = value`. Lines starting with `#` or `;` are comments, `[secti
 | `headless` | `--headless` | `false` |
 | `save_position` | `--save-position` | `true` |
 | `tray` | `--tray` / `--no-tray` | `false` |
+| `layer_shell` (`layer`) | `--layer-shell[=LAYER]` / `--no-layer-shell` | `bottom` |
 
 With `save_position = true` (or `--save-position`), `markee` remembers the window's final position on exit in `$XDG_STATE_HOME/markee/state.ini` (falling back to `~/.local/state/markee/state.ini`; `state-<port>.ini` for a non-default port) and reopens there next time. The remembered spot wins over `position`/`corner` in `config.ini`, but not over a `--position` or `--corner` flag. Markee never rewrites `config.ini` for this. Delete the state file to go back to the configured position.
 
@@ -272,6 +274,19 @@ All client subcommands also accept `--discover[=NAME]` (or `MARKEE_HOST=auto` / 
 ### Linux tray icon
 
 On Linux desktops with a system tray (Waybar, KDE Plasma, Quickshell, GNOME with the AppIndicator extension, …), the GUI shows a **Markee** tray icon. Its menu has Show Window, Demo Animation, Monochrome, Keep Above Other Windows, Pixel Style and Case submenus, Brighter/Dimmer, Clear Display, Record GIF, Save Snapshot, Open Web Playground, Edit Config File, Save Display as Default and Quit. Check marks follow the live state. Left-click raises the window, middle-click toggles the demo, and scrolling over the icon changes brightness. It is a StatusNotifierItem with a `com.canonical.dbusmenu` menu, using `libdbus-1` loaded at run time, so there is no build dependency. Turn it off with `--no-tray` or `tray = false`.
+
+### Wayland desktop widget (layer-shell)
+
+On wlroots-style Wayland compositors (Hyprland, Sway, river, niri, KDE Plasma, …), `--layer-shell` puts the display on a layer surface instead of a window, so it sits on the desktop like a widget. It is kept out of tiling, window lists and Alt-Tab, and it stays on its output across workspaces:
+
+```bash
+markee --layer-shell --corner top-right            # on the desktop, below windows
+markee --layer-shell=top --position -20,-20        # floating above windows
+```
+
+The layers are `background`, `bottom` (the default: above the wallpaper, below windows), `top` and `overlay`. Placement comes from `--corner`/`--position`, measured from the output edge, and the bar's exclusive zone is respected. The surface's namespace is `markee`, for compositor layer rules. Keep Above Other Windows (`T`, or the tray menu) switches between the bottom and top layers. Clicks on the case reach the `/events` API, while clicks on the transparent shadow pass through to the desktop.
+
+A layer surface takes no keyboard focus, so use the tray menu, the CLI or the API instead of the keyboard shortcuts. It cannot be dragged or resized, and `--save-position` does not apply. If the session isn't Wayland or the compositor lacks `zwlr_layer_shell_v1`, markee prints a warning and opens a normal window. Set `layer_shell = bottom` in `config.ini` to make it the default.
 
 ### Keyboard shortcuts
 
@@ -482,6 +497,7 @@ markee/
 │   ├── mdns.h           # Zero-dependency mDNS/Bonjour (_markee._tcp.local.) broadcast & discovery
 │   ├── renderer.h       # Monitor DPI sizing, case themes, borderless drag, LED renderer
 │   ├── server.h         # Embedded POSIX TCP/HTTP server (Keep-Alive, SSE, Bearer auth)
+│   ├── wlayer.h         # Wayland layer-shell surface (dlopen'd libwayland-client, wl_shm buffers)
 │   ├── tray.h           # Linux tray icon (StatusNotifierItem + dbusmenu over dlopen'd libdbus)
 │   └── webui.h          # Built-in single-page Web Playground (GET /ui)
 ├── src/                 # Corresponding C11 implementations + main.c

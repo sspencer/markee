@@ -42,6 +42,7 @@ typedef struct {
     bool headless;
     bool save_position;
     bool tray;              /* Linux tray icon (StatusNotifierItem); default true */
+    MarkeeLayerShell layer_shell;  /* Wayland layer surface instead of a window; default off */
 } MarkeeConfig;
 
 /* Parse a WxH matrix resolution string (each axis MARKEE_MIN_DIM..MARKEE_MAX_DIM). */

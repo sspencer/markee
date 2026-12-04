@@ -52,6 +52,7 @@ void markee_config_defaults(MarkeeConfig *cfg) {
     cfg->headless = false;
     cfg->save_position = false;
     cfg->tray = true;
+    cfg->layer_shell = MARKEE_LAYER_OFF;
 }
 
 bool markee_config_default_path(char *out, size_t out_size) {
@@ -470,6 +471,15 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                            line_no, key, val, def.headless ? "true" : "false");
                 ok = false;
             }
+        } else if (strcasecmp(key, "layer_shell") == 0 || strcasecmp(key, "layer") == 0) {
+            if (!renderer_parse_layer_shell(val, &cfg->layer_shell)) {
+                cfg->layer_shell = def.layer_shell;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid layer_shell '%s' (expected off, background, bottom, top, or overlay), "
+                           "using default 'off'",
+                           line_no, val);
+                ok = false;
+            }
         } else if (strcasecmp(key, "tray") == 0) {
             if (!parse_bool_val(val, &cfg->tray)) {
                 cfg->tray = def.tray;
@@ -558,6 +568,7 @@ static const char *canonical_key(const char *k) {
         {"pixel_shape", "shape"}, {"mono", "monochrome"}, {"topmost", "always_on_top"},
         {"frameless", "borderless"}, {"pos", "position"}, {"case_theme", "case"},
         {"bonjour", "advertise"}, {"mdns", "advertise"}, {"bonjour_name", "advertise_name"},
+        {"layer", "layer_shell"},
     };
     for (size_t i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++) {
         if (strcasecmp(k, aliases[i][0]) == 0) return aliases[i][1];

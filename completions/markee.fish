@@ -58,6 +58,8 @@ complete -c markee -n "$__markee_no_sub" -l demo -d "Start with built-in demo an
 complete -c markee -n "$__markee_no_sub" -l blank -d "Start with blank display"
 complete -c markee -n "$__markee_no_sub" -l mute -l no-audio -d "Disable alert sound playback"
 complete -c markee -n "$__markee_no_sub" -l headless -d "Run API server without GUI window"
+complete -c markee -n "$__markee_no_sub" -l layer-shell -d "Show as a Wayland layer surface (=background|bottom|top|overlay)"
+complete -c markee -n "$__markee_no_sub" -l no-layer-shell -d "Use a normal window"
 complete -c markee -n "$__markee_no_sub" -l tray -d "Show the Linux tray icon"
 complete -c markee -n "$__markee_no_sub" -l no-tray -d "Hide the Linux tray icon"
 complete -c markee -n "$__markee_no_sub" -l config -r -F -d "Load INI configuration file"

@@ -13,7 +13,7 @@ _markee() {
     fi
 
     local subcommands="say notify gif timer clock alert draw clear demo info discover"
-    local server_opts="-r --resolution -z --zoom --square --circle -s --shape -m --monochrome --mono -H --host -p --port --token --label --no-label --advertise --advertise-name --bonjour --mdns --no-advertise --dpi --always-on-top --topmost --no-always-on-top --borderless --frameless --no-borderless --position --pos --corner --case --idle-dim --idle-brightness --wake-on-draw --no-wake-on-draw --demo --blank --mute --no-audio --headless --tray --no-tray --config --no-config --save-position -h --help"
+    local server_opts="-r --resolution -z --zoom --square --circle -s --shape -m --monochrome --mono -H --host -p --port --token --label --no-label --advertise --advertise-name --bonjour --mdns --no-advertise --dpi --always-on-top --topmost --no-always-on-top --borderless --frameless --no-borderless --position --pos --corner --case --idle-dim --idle-brightness --wake-on-draw --no-wake-on-draw --demo --blank --mute --no-audio --headless --layer-shell --layer-shell=background --layer-shell=bottom --layer-shell=top --layer-shell=overlay --no-layer-shell --tray --no-tray --config --no-config --save-position -h --help"
 
     local positions="nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right"
     local colors="white warmwhite red green blue cyan magenta yellow amber orange purple pink black"
