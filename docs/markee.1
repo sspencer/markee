@@ -164,7 +164,9 @@ token come from, in order of precedence: \fB\-H\fR/\fB\-\-host\fR,
 \fBMARKEE_PORT\fR, and \fBMARKEE_TOKEN\fR; then \fBhost\fR, \fBport\fR, and
 \fBtoken\fR in the configuration file (\fB\-\-config\fR \fIpath\fR selects
 another file, \fB\-\-no\-config\fR skips it). A wildcard host
-(\fB0.0.0.0\fR or \fB::\fR) connects to loopback.
+(\fB0.0.0.0\fR or \fB::\fR) connects to loopback. The agent hooks
+(\fBclaude\-hook\fR, \fBantigravity\-hook\fR) are the exception to the exit
+status rule: they always exit 0.
 .TP
 .BI "draw " "[file|-|json]"
 Send a raw \fBPOST /draw\fR JSON operation list (see \fBAPI.md\fR) read from
@@ -228,9 +230,15 @@ to adapt between 2-line and 3-line layouts, tail transcripts incrementally, and
 update the display (never blocking the agent, always exiting 0; \fBantigravity\-hook\fR
 writes the required hook JSON response to stdout). Accept \fB\-\-url\fR (or
 \fBMARKEE_URL\fR), \fB\-H\fR/\fB\-p\fR, \fB\-\-discover[=\fIname\fR]\fR,
-\fB\-\-token\fR, \fB\-\-label\fR/\fB\-\-no\-label\fR, \fB\-\-mute\fR,
-\fB\-\-speed \fIpx/s\fR (default 26), \fB\-\-max\-chars \fIn\fR (default 140),
-and \fB\-\-clear\-after \fIsec\fR (default 30, 0 disables).
+\fB\-\-timeout \fIms\fR (mDNS, default 800), \fB\-\-token\fR,
+\fB\-\-label\fR/\fB\-\-no\-label\fR, \fB\-\-config \fIpath\fR/\fB\-\-no\-config\fR,
+\fB\-\-mute\fR, \fB\-\-speed \fIpx/s\fR (default 26), \fB\-\-max\-chars \fIn\fR
+(default 140), and \fB\-\-clear\-after \fIsec\fR (default 30, 0 disables).
+Register them as \fBcommand\fR hooks in \fI~/.claude/settings.json\fR or
+\fI~/.gemini/config/hooks.json\fR (see \fBREADME.md\fR for the event list).
+\fBmarkee\fR must be on the agent's \fBPATH\fR, or give its full path.
+For Antigravity, register \fBPreToolUse\fR with matcher \fBask_question\fR only:
+the hook answers \fB{"decision": "ask"}\fR for any other tool.
 .SH KEYBOARD SHORTCUTS
 In GUI mode:
 .TP
@@ -324,11 +332,16 @@ flags. Supported keys: \fBresolution\fR, \fBzoom\fR, \fBshape\fR,
 .SH ENVIRONMENT
 .TP
 .B MARKEE_HOST
-Default host for client subcommands (default: \fB127.0.0.1\fR; set to
+Default host for client subcommands and agent hooks (default: \fB127.0.0.1\fR; set to
 \fBauto\fR to discover a LAN display via mDNS/Bonjour).
 .TP
 .B MARKEE_PORT
 Default TCP port for server and client subcommands (default: \fB7433\fR).
+.TP
+.B MARKEE_URL
+Full base URL (e.g. \fBhttp://127.0.0.1:7433\fR) for the agent hooks;
+overrides \fBMARKEE_HOST\fR, \fBMARKEE_PORT\fR, and \fBconfig.ini\fR.
+\fB\-\-url\fR, \fB\-H\fR, and \fB\-\-discover\fR override it.
 .TP
 .B MARKEE_TOKEN
 Optional Bearer authentication token shared by server and client subcommands.
@@ -375,6 +388,9 @@ markee say "BUILD OK" --color green --chime
 markee timer 25m --color amber --sound bell
 markee gif examples/cat_chase-72x16.gif --fill white
 cat examples/ops.json | markee draw
+
+# Test the Claude Code hook by hand
+echo '{"hook_event_name":"Stop","cwd":"/src/myapp","session_id":"t"}' | markee claude-hook
 .fi
 .SH SEE ALSO
 Full HTTP API documentation is installed alongside this package in

@@ -1,6 +1,6 @@
 # Examples
 
-Every script in [`examples/`](../examples) is plain Python 3 with no dependencies outside the standard library. Start markee first (`./markee`), then run any of them from the repository root.
+Every script in [`examples/`](../examples) is plain Python 3 with no dependencies outside the standard library. Start markee first (`./markee`), then run any of them from the repository root. The Claude Code and Antigravity hooks are the exception: they are built into the `markee` binary (see [Built-in agent hooks](#built-in-agent-hooks)).
 
 All scripts except `demo.py` find markee through `--url` (or the `MARKEE_URL` environment variable, or `MARKEE_HOST` + `MARKEE_PORT`; the default is `http://127.0.0.1:7433`) and take `--token` (or `MARKEE_TOKEN`) when markee runs with `--token`. They read the display size from `GET /info`, so they adapt to any `--resolution`; the layouts are designed for 72×16. Run any script with `--help` for every option.
 
@@ -8,19 +8,31 @@ The screenshots are 72×16 frames read back from markee with `GET /frame?format=
 
 | | |
 |---|---|
-| **Status and alerts** | [claude_hook](#claude_hookpy) · [antigravity_hook](#antigravity_hookpy) · [markee-status skill](#skillsmarkee-status) · [run](#runpy) · [git_watch](#git_watchpy) · [pr_watch](#pr_watchpy) · [uptime](#uptimepy) · [log_watch](#log_watchpy) · [notify_bridge](#notify_bridgepy) · [mcp_server](#mcp_serverpy) |
+| **Agent hooks (built in)** | [markee claude-hook](#markee-claude-hook) · [markee antigravity-hook](#markee-antigravity-hook) |
+| **Status and alerts** | [markee-status skill](#skillsmarkee-status) · [run](#runpy) · [git_watch](#git_watchpy) · [pr_watch](#pr_watchpy) · [uptime](#uptimepy) · [log_watch](#log_watchpy) · [notify_bridge](#notify_bridgepy) · [mcp_server](#mcp_serverpy) |
 | **Everyday info** | [led_clock](#led_clockpy) · [weather](#weatherpy) · [sky](#skypy) · [next_meeting](#next_meetingpy) · [pomodoro](#pomodoropy) · [now_playing](#now_playingpy) · [sysmon](#sysmonpy) · [carousel](#carouselpy) |
 | **Graphics and play** | [demo](#demopy) · [life](#lifepy) · [shapes](#shapespy) · [jump](#jumppy) · [ops.json](#opsjson) |
 
 ---
 
-## Status and alerts
+## Built-in agent hooks
 
-### claude_hook.py
+`markee claude-hook` and `markee antigravity-hook` are subcommands of the `markee` binary, not Python scripts, so they start instantly and need nothing else installed. Each run reads one hook event as JSON on stdin, updates the running display, and exits.
 
-![claude_hook.py: check mark, MYAPP, DONE 3S](examples/claude_hook.png)
+**Install first.** Agents run hook commands themselves, so `markee` has to be installed where they can find it:
 
-A [Claude Code hook](https://docs.claude.com/en/docs/claude-code/hooks) that streams live agent activity to your display. **Built directly into the `markee` binary** as `markee claude-hook` (alias `markee claude-hooks`) for instant startup and zero Python dependency (`examples/claude_hook.py` remains as a Python reference). Like `markee antigravity-hook`, it queries `GET /info` on each update to adapt to the panel size (2 lines at height `16`, 3 lines at height `24+`), showing:
+```bash
+make install          # installs to ~/.local/bin (or /usr/local/bin); see "make help"
+command -v markee     # check that it is on your PATH
+```
+
+Agents don't always start hooks with your interactive shell's `PATH`. If nothing shows up on the display, put the full path in the hook command (for example `/home/you/.local/bin/markee claude-hook`). The hooks are in markee releases after 1.1.1; older builds, including the packaged 1.1.1, don't have these subcommands. The hooks find the display the same way the client subcommands do (`--url` / `MARKEE_URL`, `-H`/`-p`, `MARKEE_HOST`/`MARKEE_PORT`, `config.ini`, or `--discover`). With discovery, the address found is cached in `${TMPDIR:-/tmp}/markee-mdns-cache.json` and looked up again if that display stops answering. Per-session state is kept in `${TMPDIR:-/tmp}/markee-claude-<session>.json` and `markee-antigravity-<conversation>.json`.
+
+### markee claude-hook
+
+![markee claude-hook: check mark, MYAPP, DONE 3S](examples/claude_hook.png)
+
+A [Claude Code hook](https://docs.claude.com/en/docs/claude-code/hooks) that streams live agent activity to your display (alias `markee claude-hooks`). Like `markee antigravity-hook`, it queries `GET /info` on each update to adapt to the panel size (2 lines at height `16`, 3 lines at height `24+`), showing:
 
 - **READY** (blue) on `SessionStart`
 - **Thinking...** and prompt context on `UserPromptSubmit`
@@ -29,9 +41,9 @@ A [Claude Code hook](https://docs.claude.com/en/docs/claude-code/hooks) that str
 - **NEEDS YOU** (orange, with a chime, plus the message on 3-line panels) on `Notification` or `AskUserQuestion`
 - **DONE** with turn duration and action counts (green, with a ding) on `Stop`, automatically clearing after 30s if nothing else draws
 
-The top row shows `PROJECT` (or `LABEL:PROJECT` when `--label` / `MARKEE_LABEL` / `config.ini` `label` is set) plus compact `R`/`E`/`C` counters when they fit. Long lines scroll **once** (`scroll: 1`) and rest left-aligned with the right side clipped—no line ever scrolls continuously. The hook reads `~/.config/markee/config.ini` defaults, supports `--discover` / `MARKEE_HOST=auto` for mDNS/Bonjour LAN discovery, waits at most 2 seconds, and always exits 0.
+The top row shows `PROJECT` (or `LABEL:PROJECT` when `--label` / `MARKEE_LABEL` / `config.ini` `label` is set) plus compact `R`/`E`/`C` counters when they fit. Long lines scroll **once** (`scroll: 1`) and rest left-aligned with the right side clipped—no line ever scrolls continuously. The hook reads `~/.config/markee/config.ini` defaults, supports `--discover` / `MARKEE_HOST=auto` for mDNS/Bonjour LAN discovery, gives up on each request to markee after 2 seconds, and always exits 0.
 
-Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`):
+Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`), using the full path to `markee` if it isn't on the agent's `PATH`:
 
 ```json
 {
@@ -53,13 +65,15 @@ Try it without Claude Code:
 echo '{"hook_event_name":"PostToolUse","cwd":"/src/myapp","session_id":"t","tool_name":"Edit","tool_input":{"file_path":"/src/myapp/main.c"}}' | markee claude-hook --label laptop
 ```
 
-Add `--mute` for silent updates, `--label <name>` to identify the machine, `--discover` (or `MARKEE_HOST=auto`) for LAN discovery, `--speed <px/s>`, `--max-chars <n>`, or `--clear-after <sec>` (default `30`, `0` disables auto-clear on `Stop`).
+Add `--mute` for silent updates, `--label <name>` to identify the machine, `--discover` (or `MARKEE_HOST=auto`) for LAN discovery, `--speed <px/s>`, `--max-chars <n>`, or `--clear-after <sec>` (default `30`, `0` disables auto-clear on `Stop`). Run `markee claude-hook --help` for every option.
 
-### antigravity_hook.py
+[`examples/claude_hook.py`](../examples/claude_hook.py) is the original Python version, kept as a reference. It takes the same events and options (`python3 /path/to/markee/examples/claude_hook.py`).
 
-![antigravity_hook.py: lightning bolt, MYAPP, WORKING](examples/antigravity_hook.png)
+### markee antigravity-hook
 
-A [Google Antigravity hook](https://antigravity.google/docs/hooks) that streams live agent activity to your display. **Built directly into the `markee` binary** as `markee antigravity-hook` (alias `markee antigravity-hooks`) for instant startup and zero Python dependency (`examples/antigravity_hook.py` remains as a Python reference). It queries `GET /info` on each update to adapt to the panel size (2 lines at height `16`, 3 lines at height `24+`), showing:
+![markee antigravity-hook: lightning bolt, MYAPP, WORKING](examples/antigravity_hook.png)
+
+A [Google Antigravity hook](https://antigravity.google/docs/hooks) that streams live agent activity to your display (alias `markee antigravity-hooks`). It queries `GET /info` on each update to adapt to the panel size (2 lines at height `16`, 3 lines at height `24+`), showing:
 
 - **READY** (blue) on `SessionStart`
 - **Thinking** with elapsed time and the latest thought or progress note on `PreInvocation` and `PostInvocation` (tailed incrementally from `transcriptPath`)
@@ -67,9 +81,9 @@ A [Google Antigravity hook](https://antigravity.google/docs/hooks) that streams 
 - **NEEDS YOU** (orange, with a chime, plus the question on 3-line panels) when Antigravity calls `ask_question`
 - **DONE** with turn duration and action counts (green, with a ding), **CANCELED** (slate), or **ERROR** (red, with a bell) on `Stop`, automatically clearing after 30s if nothing else draws
 
-Lines that fit stay static; any overflowing line scrolls **once** (`scroll: 1`) and then rests left-aligned with the right side clipped—no line ever scrolls continuously. The hook never blocks Antigravity or changes tool permissions: it waits at most 2 seconds for markee, always writes valid hook JSON to stdout, and always exits 0.
+Lines that fit stay static; any overflowing line scrolls **once** (`scroll: 1`) and then rests left-aligned with the right side clipped—no line ever scrolls continuously. The hook never blocks Antigravity: it gives up on each request to markee after 2 seconds, always writes valid hook JSON to stdout, and always exits 0.
 
-Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (project-specific):
+Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (project-specific), using the full path to `markee` if it isn't on the agent's `PATH`:
 
 ```json
 {
@@ -106,13 +120,19 @@ Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (proj
 }
 ```
 
+Keep the `PreToolUse` matcher set to `ask_question`. For `PreToolUse` the hook answers `{"decision": "allow"}` only for `ask_question` and `{"decision": "ask"}` for any other tool, so a `"*"` matcher would make Antigravity ask for permission before every tool call. On `Stop` it answers `{"decision": "allow"}`, and on every other event `{}`.
+
 Try it without Antigravity:
 
 ```bash
 echo '{"hookEventName":"PostToolUse","cwd":"/src/myapp","conversationId":"t","toolCall":{"name":"edit_file","args":{"Path":"/src/myapp/main.c"}}}' | markee antigravity-hook
 ```
 
-Add `--mute` for silent updates, `--label <name>` (or `MARKEE_LABEL` / `config.ini` `label`) to prefix the header with the computer name (`LABEL:PROJECT`), `--discover` (or `MARKEE_HOST=auto`) to auto-discover a LAN display broadcast with `markee --advertise`, `--speed <px/s>` to tune the single-pass scroll speed, `--max-chars <n>` to cap long lines, or `--clear-after <sec>` to change the `Stop` auto-clear delay (default `30`, `0` disables).
+Add `--mute` for silent updates, `--label <name>` (or `MARKEE_LABEL` / `config.ini` `label`) to prefix the header with the computer name (`LABEL:PROJECT`), `--discover` (or `MARKEE_HOST=auto`) to auto-discover a LAN display broadcast with `markee --advertise`, `--speed <px/s>` to tune the single-pass scroll speed, `--max-chars <n>` to cap long lines, or `--clear-after <sec>` to change the `Stop` auto-clear delay (default `30`, `0` disables). Run `markee antigravity-hook --help` for every option.
+
+[`examples/antigravity_hook.py`](../examples/antigravity_hook.py) is the original Python version, kept as a reference. It takes the same events and options (`python3 /path/to/markee/examples/antigravity_hook.py`).
+
+## Status and alerts
 
 ### skills/markee-status
 
