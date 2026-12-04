@@ -4,11 +4,11 @@ set -euo pipefail
 # Build a Debian/Ubuntu .deb package in build/markee_<version>_<arch>.deb
 #
 # Usage:
-#   ./packaging/build-deb.sh [--version 1.0.0] [--maintainer "Name <email>"]
+#   ./packaging/build-deb.sh [--version 1.1.0] [--maintainer "Name <email>"]
 #   (the maintainer may also come from MARKEE_DEB_MAINTAINER)
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="1.0.0"
+VERSION="1.1.0"
 MAINTAINER="${MARKEE_DEB_MAINTAINER:-Steven Spencer <steve@example.com>}"
 
 while [[ $# -gt 0 ]]; do
