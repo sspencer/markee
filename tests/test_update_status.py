@@ -114,6 +114,25 @@ class TestUpdateStatus(unittest.TestCase):
         self.assertEqual(text_ops[1]["text"], "Committing")
         self.assertEqual(text_ops[2]["text"], "add flipdot")
 
+    def test_combine_two_line_deduplicates_overlapping_detail(self) -> None:
+        # Non-overlapping short detail stays combined
+        self.assertEqual(
+            update_status.combine_two_line("Commit", "add flipdot", 120),
+            "Commit: add flipdot",
+        )
+        # Overlapping message + detail on narrow 72px panel avoids redundant concatenation
+        self.assertEqual(
+            update_status.combine_two_line(
+                "Commit rgb() parser", "Support CSS rgb() color strings", 59
+            ),
+            "Support CSS rgb() color strings",
+        )
+        # Non-overlapping long message + detail preserves both
+        self.assertEqual(
+            update_status.combine_two_line("Committing", "add CSS rgb() color parsing", 59),
+            "Committing: add CSS rgb() color parsing",
+        )
+
     def test_cli_help_lists_all_states(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(SCRIPT_PATH), "--help"],

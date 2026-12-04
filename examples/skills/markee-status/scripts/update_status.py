@@ -335,6 +335,25 @@ def wrap_two_lines(text: str, max_px: int) -> Tuple[str, str]:
     return text, ""
 
 
+def combine_two_line(msg: str, extra: str, max_px: int) -> str:
+    """Combine primary message and --detail for 2-line displays without redundant bloat."""
+    if not extra:
+        return msg
+    if not msg:
+        return extra
+    combined = f"{msg}: {extra}"
+    if estimate_prop_width(combined) <= max_px:
+        return combined
+    # If msg and extra overlap significantly (e.g. "Commit rgb() parser" +
+    # "Support CSS rgb() color strings"), prefer the more specific detail alone
+    # rather than scrolling a redundant 55-char concatenation on a 72px panel.
+    msg_words = {w.strip("():,.-").lower() for w in msg.split() if len(w.strip("():,.-")) >= 3}
+    extra_words = {w.strip("():,.-").lower() for w in extra.split() if len(w.strip("():,.-")) >= 3}
+    if msg_words and (msg_words & extra_words) and len(extra) >= len(msg):
+        return extra
+    return combined
+
+
 def font_heights_from_info(info: Dict[str, Any]) -> Tuple[int, int]:
     """Return (small_h, prop_h) from GET /info 'fonts', with 5/9 fallbacks."""
     fonts = info.get("fonts") if isinstance(info, dict) else None
@@ -498,7 +517,7 @@ def build_ops(
             }
             text_ops.append((line3_op, estimate_prop_width(line3) > clip_w))
     else:
-        combined = f"{msg}: {extra}" if extra else msg
+        combined = combine_two_line(msg, extra, clip_w)
         line2_op = {
             "op": "text",
             "x": clip_x,
