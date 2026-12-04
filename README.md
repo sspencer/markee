@@ -227,6 +227,7 @@ With `save_position = true` (or `--save-position`), `markee` writes the window's
 | `MARKEE_HOST` | Client subcommands | Server address to connect to (`127.0.0.1`, or `auto` for mDNS/Bonjour LAN discovery) |
 | `MARKEE_URL` | Python examples | Full base URL; overrides `MARKEE_HOST`/`MARKEE_PORT` |
 | `XDG_CONFIG_HOME` | Server | Base directory for `markee/config.ini` (defaults to `~/.config`) |
+| `XDG_RUNTIME_DIR` | Server and client subcommands | Directory for the [local control socket](docs/API.md#local-control-socket) `markee-<port>.sock` (falls back to `$TMPDIR` or `/tmp`) |
 
 ### Client CLI subcommands
 
@@ -316,6 +317,9 @@ Shortcut changes last until markee quits; they are not written to `config.ini`. 
 | `GET` `POST` | [`/alert`](docs/API.md#alert-sounds) | List or play the 3 gentle alert sounds (`POST /alert/1`..`3` or `ding`/`chime`/`bell`) or a custom `melody` |
 | `GET` `POST` | [`/events`](docs/API.md#get-events) | Poll or stream (SSE) LED clicks, bezel/key button presses, and frame updates; `POST` injects an event |
 | `GET` `POST` `DELETE` | [`/record`](docs/API.md#gif-recording) | Start, inspect, or stop recording the display to an animated GIF |
+| `POST` | [`/window/raise`](docs/API.md#post-windowraise) | Bring the markee window to the front |
+
+Markee also serves the same API on a per-user **local control socket**, `$XDG_RUNTIME_DIR/markee-<port>.sock` (mode `0600`, no token needed). The client subcommands use it automatically for loopback targets, and it makes markee single-instance per port: launching it again raises the running window. See [Local control socket](docs/API.md#local-control-socket).
 
 ### More `curl` examples
 
@@ -456,6 +460,7 @@ markee/
 │   ├── markee.1         # Manual page (`man markee`)
 │   └── demo.png         # Screenshot of markee running in --demo mode
 ├── include/
+│   ├── appq.h           # Thread-safe queue of main-thread actions (window, markee:// URLs, tray)
 │   ├── audio.h          # Procedural alert sound & custom melody synthesizer
 │   ├── cli.h            # Built-in client subcommands (say, notify, gif, timer, clock, ...)
 │   ├── config.h         # Display defaults and HTTP limits (72x16, 6.35", 60 Hz)
@@ -463,6 +468,7 @@ markee/
 │   ├── draw.h           # Color parsing, bitmap/proportional fonts, icons, gradients, /draw executor
 │   ├── gif.h            # Strict GIF87a/89a decoder & animated GIF89a encoder
 │   ├── ini.h            # ~/.config/markee/config.ini parser and window position persistence
+│   ├── ipc.h            # Per-user local control socket (single instance, token-free local CLI)
 │   ├── json.h           # Minimal recursive-descent JSON parser
 │   ├── mdns.h           # Zero-dependency mDNS/Bonjour (_markee._tcp.local.) broadcast & discovery
 │   ├── renderer.h       # Monitor DPI sizing, case themes, borderless drag, LED renderer

@@ -9,14 +9,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "activity.h"
+#include "appq.h"
 #include "audio.h"
 #include "cli.h"
 #include "config.h"
 #include "display.h"
 #include "draw.h"
 #include "ini.h"
+#include "ipc.h"
 #include "mdns.h"
 #include "raylib.h"
 #include "renderer.h"
@@ -328,6 +331,60 @@ static bool run_command(MarkeeCommand cmd, int arg, void *user) {
     }
     fflush(stdout);
     return ok;
+}
+
+/* Runs actions queued by the server, control socket and tray (appq.h) on the main thread.
+ * In --headless mode app->layout is NULL and window-only actions are refused. */
+static bool handle_app_action(const AppqAction *a, char *err, size_t err_size, void *user) {
+    AppContext *app = user;
+    switch (a->kind) {
+        case APPQ_URL: {
+            MarkeeUrlTarget target = {
+                .display = app->display,
+                .audio = app->audio,
+                .layout = app->layout,
+                .mono_color = app->mono_color,
+            };
+            bool ok = markee_url_dispatch(a->str ? a->str : "", &target, err, err_size);
+            if (!ok) fprintf(stderr, "URL error (%s): %s\n", a->str ? a->str : "", err[0] ? err : "invalid URL");
+            return ok;
+        }
+        case APPQ_COMMAND:
+            if (!app->layout) {
+                snprintf(err, err_size, "no window (--headless)");
+                return false;
+            }
+            return run_command((MarkeeCommand)a->cmd, a->arg, app);
+        case APPQ_RAISE:
+            if (app->layout) {
+                if (IsWindowMinimized()) RestoreWindow();
+                SetWindowFocused();
+            }
+            return true;
+        case APPQ_QUIT:
+            atomic_store(&g_quit, true);
+            return true;
+    }
+    snprintf(err, err_size, "unknown action");
+    return false;
+}
+
+/* Another markee already owns this port's control socket: hand the launch over to it. */
+static int hand_off_to_running_instance(const char *ipc_path, uint16_t port) {
+    char body[512] = {0};
+    int status = ipc_request(ipc_path, "POST", "/window/raise", NULL, NULL, 0, body, sizeof(body));
+    if (status == 0) {
+        fprintf(stderr, "markee is already running on port %u, but its control socket %s does not answer\n",
+                (unsigned)port, ipc_path);
+        return 1;
+    }
+    if (status != 200) {
+        fprintf(stderr, "markee is already running on port %u (raising its window failed: HTTP %d %s)\n",
+                (unsigned)port, status, body);
+        return 1;
+    }
+    printf("markee is already running on port %u; raised its window.\n", (unsigned)port);
+    return 0;
 }
 
 #ifdef __APPLE__
@@ -658,13 +715,38 @@ int main(int argc, char **argv) {
         host = "0.0.0.0";
     }
 
+    /* Single instance per port: a live control socket means markee already runs there. */
+    char ipc_path[108] = {0};
+    int ipc_fd = -1;
+    bool ipc_owned = false;
+    if (port != 0 && ipc_socket_path(port, ipc_path, sizeof(ipc_path))) {
+        IpcListenResult lr = ipc_listen(ipc_path, &ipc_fd, &ipc_owned);
+        if (lr == IPC_LISTEN_IN_USE) {
+            audio_destroy(audio);
+            display_destroy(&display);
+            return hand_off_to_running_instance(ipc_path, port);
+        }
+        if (lr != IPC_LISTEN_OK) ipc_path[0] = '\0';
+    }
+
     MarkeeServer *srv = server_start_ex(&display, audio, host, port, auth_token);
     if (!srv) {
         fprintf(stderr, "Failed to start API server on %s:%u\n", host, (unsigned)port);
+        if (ipc_fd >= 0) {
+            close(ipc_fd);
+            if (ipc_owned) unlink(ipc_path);
+        }
         audio_destroy(audio);
         display_destroy(&display);
         return 1;
     }
+    if (ipc_fd >= 0 && !server_attach_local_socket(srv, ipc_fd, ipc_path, ipc_owned)) {
+        close(ipc_fd);
+        if (ipc_owned) unlink(ipc_path);
+        ipc_path[0] = '\0';
+    }
+    MarkeeAppQueue *appq = appq_create();
+    server_set_app_queue(srv, appq);
 
     uint16_t actual_port = server_get_port(srv);
     MarkeeMdnsAdvertiser *mdns = NULL;
@@ -707,6 +789,9 @@ int main(int argc, char **argv) {
     printf("  POST /alert   Play alert sound (/alert/1..3 or ding, chime, bell; GET /alert to list)\n");
     printf("  GET  /info    Device status & capabilities\n");
     printf("  GET  /ui      Built-in Web Playground (open in a browser)\n");
+    if (ipc_path[0]) {
+        printf("  Control socket %s (local CLI and markee:// links; no token needed)\n", ipc_path);
+    }
     if (mdns) {
         printf("  mDNS/Bonjour  Advertising \"%s\" as %s (port %u)\n",
                mdns_advertiser_name(mdns), MARKEE_MDNS_SERVICE_TYPE, (unsigned)actual_port);
@@ -720,6 +805,7 @@ int main(int argc, char **argv) {
     fflush(stdout);
 
     if (headless) {
+        AppContext happ = {active_config_path, NULL, &display, audio, &always_on_top, &save_position, &mono_color};
         struct timespec ts = {.tv_sec = 0, .tv_nsec = 16666667L}; /* ~60 Hz */
         struct timespec t0 = {0, 0};
         clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -728,6 +814,7 @@ int main(int argc, char **argv) {
             clock_gettime(CLOCK_MONOTONIC, &now);
             double t = (double)(now.tv_sec - t0.tv_sec) +
                        (double)(now.tv_nsec - t0.tv_nsec) * 1e-9;
+            appq_drain(appq, handle_app_action, &happ);
             display_tick(&display, t);
             int pending_snd = display_take_pending_alert(&display);
             if (pending_snd > 0) audio_trigger(audio, pending_snd, 100);
@@ -740,6 +827,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Failed to allocate render buffer\n");
             mdns_advertiser_stop(mdns);
             server_stop(srv);
+            appq_destroy(appq);
             audio_destroy(audio);
             display_destroy(&display);
             return 1;
@@ -823,6 +911,7 @@ int main(int argc, char **argv) {
             if (hotkey(KEY_MINUS) || hotkey(KEY_KP_SUBTRACT)) run_command(MARKEE_CMD_DIMMER, 0, &app);
 
             double now = GetTime();
+            appq_drain(appq, handle_app_action, &app);
             display_tick(&display, now);
             {
                 uint64_t frames = display_get_frames_received(&display);
@@ -859,8 +948,10 @@ int main(int argc, char **argv) {
         free(frame_buf);
     }
 
+    appq_close(appq);  /* fail pending waiters before the server joins its client threads */
     mdns_advertiser_stop(mdns);
     server_stop(srv);
+    appq_destroy(appq);
     audio_destroy(audio);
     display_destroy(&display);
     return 0;

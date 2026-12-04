@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "appq.h"
 #include "audio.h"
 #include "display.h"
 
@@ -24,6 +25,14 @@ void server_set_token(MarkeeServer *srv, const char *token);
 
 /* Return the actual bound TCP port (useful when port=0 was passed). */
 uint16_t server_get_port(const MarkeeServer *srv);
+
+/* Also serve the API on a listening local control socket (see ipc.h). Its clients skip the
+ * token and Origin checks. When owned, server_stop() unlinks path. Call once, after start. */
+bool server_attach_local_socket(MarkeeServer *srv, int fd, const char *path, bool owned);
+
+/* Route window actions (POST /window/raise, POST /url) to the main thread through q. Without a
+ * queue those endpoints answer 503. Set before clients connect. */
+void server_set_app_queue(MarkeeServer *srv, MarkeeAppQueue *q);
 
 /* Gracefully stop the server and release resources. */
 void server_stop(MarkeeServer *srv);

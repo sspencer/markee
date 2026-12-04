@@ -315,6 +315,12 @@ Base directory for \fBmarkee/config.ini\fR (defaults to \fB~/.config\fR).
 .I ~/.config/markee/config.ini
 Default user configuration file.
 .TP
+.I $XDG_RUNTIME_DIR/markee-<port>.sock
+Local control socket (mode 0600) serving the HTTP API without the token check.
+Client subcommands use it for loopback targets, and a second launch on the same
+port raises the running window instead of starting another instance.
+Falls back to \fI${TMPDIR:-/tmp}/markee-<uid>-<port>.sock\fR.
+.TP
 .I snapshot.png
 Output file written when pressing \fBS\fR in GUI mode.
 .TP

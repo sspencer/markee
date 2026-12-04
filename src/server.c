@@ -20,6 +20,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include "appq.h"
 #include "audio.h"
 #include "config.h"
 #include "draw.h"
@@ -40,12 +41,18 @@ struct MarkeeServer {
     pthread_cond_t clients_cond;
     int client_fds[MARKEE_MAX_CLIENTS];
     pthread_t accept_thread;
+    /* Local control socket (see ipc.h): trusted, so it skips the token and Origin checks. */
+    atomic_int local_fd;
+    char local_path[108];
+    bool local_owned;
+    MarkeeAppQueue *appq;  /* main-thread actions (window raise, markee:// URLs); may be NULL */
 };
 
 typedef struct {
     MarkeeServer *srv;
     int client_fd;
     int slot;
+    bool trusted;  /* connected over the local control socket */
 } ClientCtx;
 
 typedef struct {
@@ -539,6 +546,7 @@ static const RouteMethods KNOWN_ROUTES[] = {
     {"/brightness", "GET, POST, PUT, OPTIONS"},
     {"/idle",       "GET, POST, PUT, DELETE, OPTIONS"},
     {"/demo",       "POST, OPTIONS"},
+    {"/window/raise", "POST, OPTIONS"},
     {"/alert",      "GET, POST, OPTIONS"},
     {"/api/alert",  "GET, POST, OPTIONS"},
     {"/alerts",     "GET, OPTIONS"},
@@ -2115,7 +2123,29 @@ static bool handle_record(MarkeeServer *srv, int fd, const HttpRequest *req) {
     return false;
 }
 
-static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
+/* POST /window/raise: actions that need the main (window) thread. */
+static bool handle_app_actions(MarkeeServer *srv, int fd, const HttpRequest *req) {
+    bool ka = req->keep_alive;
+    if (strcmp(req->path, "/window/raise") != 0) return false;
+    if (strcmp(req->method, "POST") != 0) return false;  /* 405 via route_allow */
+    if (!srv->appq) {
+        send_json(fd, 503, "Service Unavailable", "{\"error\":\"no window to raise\"}", ka);
+        return true;
+    }
+    AppqAction a = {.kind = APPQ_RAISE};
+    char err[256] = {0};
+    if (!appq_call(srv->appq, &a, 2000, err, sizeof(err))) {
+        char esc[300], json[400];
+        json_escape(err, esc, sizeof(esc));
+        snprintf(json, sizeof(json), "{\"error\":\"%s\"}", esc);
+        send_json(fd, 503, "Service Unavailable", json, ka);
+        return true;
+    }
+    send_json(fd, 200, "OK", "{\"ok\":true}", ka);
+    return true;
+}
+
+static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req, bool trusted) {
     bool ka = req->keep_alive;
 
 
@@ -2124,13 +2154,13 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
         return;
     }
 
-    if (!origin_allowed(srv, req)) {
+    if (trusted) {
+        /* Local control socket: the 0600 socket file is the access check. */
+    } else if (!origin_allowed(srv, req)) {
         const char *body = "{\"error\":\"cross-origin request refused; start markee with --token to allow other origins\"}";
         send_response(fd, 403, "Forbidden", "application/json", body, strlen(body), ka);
         return;
-    }
-
-    if (!request_authorized(srv, req)) {
+    } else if (!request_authorized(srv, req)) {
         const char *body = "{\"error\":\"unauthorized; provide Authorization: Bearer <token> or ?token=\"}";
         send_response_ex(fd, 401, "Unauthorized", "application/json",
                          body, strlen(body), ka, "WWW-Authenticate: Bearer\r\n");
@@ -2146,6 +2176,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req) {
     if (handle_alert(srv, fd, req)) return;
     if (handle_events(srv, fd, req)) return;
     if (handle_record(srv, fd, req)) return;
+    if (handle_app_actions(srv, fd, req)) return;
 
     const char *allow = route_allow(req->path);
     if (allow) {
@@ -2169,6 +2200,7 @@ static void *client_thread_main(void *arg) {
     MarkeeServer *srv = ctx->srv;
     int fd = ctx->client_fd;
     int slot = ctx->slot;
+    bool trusted = ctx->trusted;
     free(ctx);
 
     struct timeval tv = {.tv_sec = 5, .tv_usec = 0};
@@ -2210,7 +2242,7 @@ static void *client_thread_main(void *arg) {
             break;
         }
 
-        handle_request(srv, fd, &req);
+        handle_request(srv, fd, &req, trusted);
         bool sse_close = (strcmp(req.method, "GET") == 0 &&
                           (strcmp(req.path, "/events") == 0 || strcmp(req.path, "/api/events") == 0) &&
                           is_sse_request(&req));
@@ -2238,14 +2270,18 @@ static void *accept_thread_main(void *arg) {
     MarkeeServer *srv = (MarkeeServer *)arg;
 
     while (atomic_load(&srv->running)) {
-        struct pollfd pfd = {.fd = srv->listen_fd, .events = POLLIN, .revents = 0};
-        int pr = poll(&pfd, 1, 100);
+        struct pollfd pfds[2] = {
+            {.fd = srv->listen_fd, .events = POLLIN, .revents = 0},
+            {.fd = atomic_load(&srv->local_fd), .events = POLLIN, .revents = 0},
+        };
+        int pr = poll(pfds, pfds[1].fd >= 0 ? 2 : 1, 100);
         if (pr <= 0) continue;
 
-        if (pfd.revents & POLLIN) {
+        for (int which = 0; which < 2; which++) {
+            if (pfds[which].fd < 0 || !(pfds[which].revents & POLLIN)) continue;
             struct sockaddr_storage caddr;
             socklen_t clen = sizeof(caddr);
-            int cfd = accept(srv->listen_fd, (struct sockaddr *)&caddr, &clen);
+            int cfd = accept(pfds[which].fd, (struct sockaddr *)&caddr, &clen);
             if (cfd < 0) continue;
 
             int slot = -1;
@@ -2281,6 +2317,7 @@ static void *accept_thread_main(void *arg) {
             ctx->srv = srv;
             ctx->client_fd = cfd;
             ctx->slot = slot;
+            ctx->trusted = (which == 1);
 
             pthread_t tid;
             pthread_attr_t attr;
@@ -2367,6 +2404,7 @@ MarkeeServer *server_start_ex(MarkeeDisplay *disp, MarkeeAudio *audio,
     srv->disp = disp;
     srv->audio = audio;
     srv->listen_fd = fd;
+    atomic_store(&srv->local_fd, -1);
     srv->port = port;
     snprintf(srv->host, sizeof(srv->host), "%s", host);
     if (auth_token && *auth_token) {
@@ -2428,6 +2466,18 @@ uint16_t server_get_port(const MarkeeServer *srv) {
     return srv ? srv->port : 0;
 }
 
+bool server_attach_local_socket(MarkeeServer *srv, int fd, const char *path, bool owned) {
+    if (!srv || fd < 0 || atomic_load(&srv->local_fd) >= 0) return false;
+    snprintf(srv->local_path, sizeof(srv->local_path), "%s", path ? path : "");
+    srv->local_owned = owned && path && *path;
+    atomic_store(&srv->local_fd, fd);
+    return true;
+}
+
+void server_set_app_queue(MarkeeServer *srv, MarkeeAppQueue *q) {
+    if (srv) srv->appq = q;
+}
+
 void server_stop(MarkeeServer *srv) {
     if (!srv) return;
     atomic_store(&srv->running, false);
@@ -2440,6 +2490,11 @@ void server_stop(MarkeeServer *srv) {
         srv->listen_fd = -1;
     }
     pthread_join(srv->accept_thread, NULL);
+    int lfd = atomic_exchange(&srv->local_fd, -1);
+    if (lfd >= 0) {
+        close(lfd);
+        if (srv->local_owned) unlink(srv->local_path);
+    }
 
     pthread_mutex_lock(&srv->clients_lock);
     for (int i = 0; i < MARKEE_MAX_CLIENTS; i++) {

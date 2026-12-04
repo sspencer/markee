@@ -17,6 +17,7 @@
 #include "config.h"
 #include "ini.h"
 #include "json.h"
+#include "ipc.h"
 #include "mdns.h"
 
 bool cli_is_subcommand(const char *arg) {
@@ -134,9 +135,36 @@ static bool read_input(const char *path, size_t max_len, uint8_t **out, size_t *
     return true;
 }
 
+/* For a loopback target, the local control socket of the markee on that port (ipc.h): it needs
+ * no token and works even when markee was bound to another address. -1 if there is none. */
+static int connect_control_socket(const char *host, const char *port) {
+    if (strcmp(host, "127.0.0.1") != 0 && strcmp(host, "::1") != 0 &&
+        strcasecmp(host, "localhost") != 0) {
+        return -1;
+    }
+    char *end = NULL;
+    long p = strtol(port, &end, 10);
+    if (end == port || *end != '\0' || p <= 0 || p > 65535) return -1;
+    char path[108];
+    if (!ipc_socket_path((uint16_t)p, path, sizeof(path))) return -1;
+    return ipc_connect(path);
+}
+
+static int connect_tcp(const char *host, const char *port);
+static int http_exchange(int fd, const char *host, const char *port, const char *token,
+                         const char *method, const char *path,
+                         const char *content_type, const void *body, size_t body_len);
+
 static int http_call(const char *host, const char *port, const char *token,
                      const char *method, const char *path,
                      const char *content_type, const void *body, size_t body_len) {
+    int fd = connect_control_socket(host, port);
+    if (fd < 0) fd = connect_tcp(host, port);
+    if (fd < 0) return 1;
+    return http_exchange(fd, host, port, token, method, path, content_type, body, body_len);
+}
+
+static int connect_tcp(const char *host, const char *port) {
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -144,7 +172,7 @@ static int http_call(const char *host, const char *port, const char *token,
     int rc = getaddrinfo(host, port, &hints, &res);
     if (rc != 0) {
         fprintf(stderr, "markee: cannot resolve %s:%s (%s)\n", host, port, gai_strerror(rc));
-        return 1;
+        return -1;
     }
 
     int fd = -1;
@@ -162,9 +190,14 @@ static int http_call(const char *host, const char *port, const char *token,
 
     if (fd < 0) {
         fprintf(stderr, "markee: could not connect to http://%s:%s\n", host, port);
-        return 1;
+        return -1;
     }
+    return fd;
+}
 
+static int http_exchange(int fd, const char *host, const char *port, const char *token,
+                         const char *method, const char *path,
+                         const char *content_type, const void *body, size_t body_len) {
     char auth_hdr[320] = {0};
     if (token && *token) {
         int an = snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s\r\n", token);

@@ -13,10 +13,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "activity.h"
+#include "appq.h"
 #include "audio.h"
 #include "cli.h"
 #include "config.h"
@@ -24,6 +27,7 @@
 #include "draw.h"
 #include "gif.h"
 #include "ini.h"
+#include "ipc.h"
 #include "json.h"
 #include "mdns.h"
 #include "raylib.h"
@@ -3764,6 +3768,150 @@ static void test_url_scheme(void) {
     printf("[PASS] markee:// URL scheme dispatch\n");
 }
 
+typedef struct {
+    MarkeeAppQueue *q;
+    atomic_bool stop;
+    atomic_int count;
+} AppqDrainCtx;
+
+static bool appq_test_handler(const AppqAction *a, char *err, size_t err_size, void *user) {
+    AppqDrainCtx *c = user;
+    atomic_fetch_add(&c->count, 1);
+    if (a->kind == APPQ_URL && a->str && strcmp(a->str, "bad") == 0) {
+        snprintf(err, err_size, "bad url");
+        return false;
+    }
+    return true;
+}
+
+static void *appq_drain_thread(void *arg) {
+    AppqDrainCtx *c = arg;
+    while (!atomic_load(&c->stop)) {
+        appq_drain(c->q, appq_test_handler, c);
+        struct timespec ts = {.tv_sec = 0, .tv_nsec = 1000000L};
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+
+static void test_appq_and_control_socket(void) {
+    char err[256];
+
+    /* 1. Fire-and-forget post, drained on the "main" thread. */
+    MarkeeAppQueue *q = appq_create();
+    assert(q);
+    AppqDrainCtx dc = {.q = q};
+    AppqAction cmd = {.kind = APPQ_COMMAND, .cmd = 3, .arg = 1};
+    assert(appq_post(q, &cmd));
+    assert(appq_drain(q, appq_test_handler, &dc) == 1);
+    assert(atomic_load(&dc.count) == 1);
+
+    /* 2. appq_call() with nobody draining times out, and the stale item is withdrawn. */
+    assert(!appq_call(q, &cmd, 50, err, sizeof(err)));
+    assert(strstr(err, "timed out") != NULL);
+    assert(appq_drain(q, appq_test_handler, &dc) == 0);
+
+    /* 3. With a drainer thread, success and the handler's error come back to the caller. */
+    pthread_t th;
+    assert(pthread_create(&th, NULL, appq_drain_thread, &dc) == 0);
+    AppqAction good = {.kind = APPQ_URL, .str = "markee://clear"};
+    assert(appq_call(q, &good, 2000, err, sizeof(err)));
+    AppqAction bad = {.kind = APPQ_URL, .str = "bad"};
+    assert(!appq_call(q, &bad, 2000, err, sizeof(err)));
+    assert(strcmp(err, "bad url") == 0);
+    atomic_store(&dc.stop, true);
+    pthread_join(th, NULL);
+
+    /* 4. A closed queue refuses new actions. */
+    appq_close(q);
+    assert(!appq_post(q, &cmd));
+    assert(!appq_call(q, &cmd, 1000, err, sizeof(err)));
+    appq_destroy(q);
+
+    /* 5. Control socket path, listen, single-instance detection. */
+    char dir[] = "/tmp/markee-ipc-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    const char *old_xdg = getenv("XDG_RUNTIME_DIR");
+    char saved_xdg[512] = {0};
+    if (old_xdg) snprintf(saved_xdg, sizeof(saved_xdg), "%s", old_xdg);
+    setenv("XDG_RUNTIME_DIR", dir, 1);
+
+    char path[108], expect[160];
+    assert(ipc_socket_path(7433, path, sizeof(path)));
+    snprintf(expect, sizeof(expect), "%s/markee-7433.sock", dir);
+    assert(strcmp(path, expect) == 0);
+
+    int lfd = -1, lfd2 = -1;
+    bool owned = false, owned2 = false;
+    assert(ipc_listen(path, &lfd, &owned) == IPC_LISTEN_OK && owned && lfd >= 0);
+    struct stat st;
+    assert(stat(path, &st) == 0 && S_ISSOCK(st.st_mode) && (st.st_mode & 0077) == 0);
+    assert(ipc_listen(path, &lfd2, &owned2) == IPC_LISTEN_IN_USE && lfd2 == -1);
+
+    /* 6. Requests on the control socket skip the token; TCP still needs it. */
+    MarkeeDisplay disp;
+    assert(display_init(&disp, 72, 16, false));
+    MarkeeServer *srv = server_start_ex(&disp, NULL, "127.0.0.1", 0, "tok");
+    assert(srv);
+    assert(server_attach_local_socket(srv, lfd, path, true));
+    assert(!server_attach_local_socket(srv, lfd, path, true));  /* only once */
+    HttpResp r = do_request(server_get_port(srv), "GET", "/info", NULL, NULL, 0);
+    assert(r.status == 401);
+    free(r.body);
+    int cfd = ipc_connect(path);
+    assert(cfd >= 0);
+    r = do_request_on_fd(cfd, "GET", "/info", NULL, NULL, 0, false);
+    assert(r.status == 200);
+    free(r.body);
+    close(cfd);
+    char body[512];
+    assert(ipc_request(path, "POST", "/clear", NULL, NULL, 0, body, sizeof(body)) == 200);
+
+    /* 7. POST /window/raise: 503 without an action queue, 200 once the main thread drains it. */
+    assert(ipc_request(path, "POST", "/window/raise", NULL, NULL, 0, body, sizeof(body)) == 503);
+    q = appq_create();
+    AppqDrainCtx dc2 = {.q = q};
+    server_set_app_queue(srv, q);
+    assert(pthread_create(&th, NULL, appq_drain_thread, &dc2) == 0);
+    assert(ipc_request(path, "POST", "/window/raise", NULL, NULL, 0, body, sizeof(body)) == 200);
+    assert(atomic_load(&dc2.count) == 1);
+    assert(ipc_request(path, "GET", "/window/raise", NULL, NULL, 0, body, sizeof(body)) == 405);
+    r = do_request(server_get_port(srv), "POST", "/window/raise", NULL, NULL, 0);
+    assert(r.status == 401);  /* TCP without the token */
+    free(r.body);
+    atomic_store(&dc2.stop, true);
+    pthread_join(th, NULL);
+    appq_close(q);
+    server_stop(srv);
+    appq_destroy(q);
+    display_destroy(&disp);
+    assert(access(path, F_OK) != 0);  /* server_stop() removed the socket it owned */
+
+    /* 8. A stale socket left by a crashed instance is replaced; a regular file is not. */
+    {
+        int sfd = socket(AF_UNIX, SOCK_STREAM, 0);
+        struct sockaddr_un sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sun_family = AF_UNIX;
+        snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
+        assert(bind(sfd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+        close(sfd);  /* file stays, nobody listens */
+        assert(ipc_listen(path, &lfd, &owned) == IPC_LISTEN_OK && owned);
+        close(lfd);
+        unlink(path);
+        FILE *fp = fopen(path, "w");
+        assert(fp);
+        fclose(fp);
+        assert(ipc_listen(path, &lfd, &owned) == IPC_LISTEN_ERROR);
+        unlink(path);
+    }
+
+    if (old_xdg) setenv("XDG_RUNTIME_DIR", saved_xdg, 1);
+    else unsetenv("XDG_RUNTIME_DIR");
+    rmdir(dir);
+    printf("[PASS] main-thread action queue and local control socket (trusted, single instance, stale cleanup)\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     SetTraceLogLevel(LOG_ERROR);
@@ -3792,6 +3940,7 @@ int main(void) {
     test_mdns_discovery();
     test_activity_notifier();
     test_url_scheme();
+    test_appq_and_control_socket();
 
     printf("\nAll markee tests passed!\n");
     return 0;

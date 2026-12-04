@@ -51,6 +51,9 @@
 - [Events](#events)
   - [GET /events](#get-events)
 - [GIF Recording](#gif-recording)
+- [Local control](#local-control)
+  - [Local control socket](#local-control-socket)
+  - [POST /window/raise](#post-windowraise)
 - [Recipes](#recipes)
 - [Protocol details and limits](#protocol-details-and-limits)
   - [Responses, errors, and CORS](#responses-errors-and-cors)
@@ -113,6 +116,7 @@ curl -o capture.png http://127.0.0.1:7433/frame
 | **Events** | `GET` | [`/events`](#get-events) (`/api/events`) | Poll or stream (SSE) display click, bezel button, and frame update events |
 | | `POST` | [`/events`](#get-events) (`/api/events`) | Inject a click or button event (useful for automation & headless testing) |
 | **Record** | `GET` `POST` `DELETE` | [`/record`](#gif-recording) (`/api/record`) | Start, inspect, or stop recording displayed frames to an animated `image/gif` |
+| **Window** | `POST` | [`/window/raise`](#post-windowraise) | Bring the markee window to the front |
 | **CORS** | `OPTIONS` | `*` | CORS preflight (`204 No Content`) |
 
 ---
@@ -1018,6 +1022,28 @@ In GUI mode, press `R` to start/stop recording to `recording.gif` in the working
 
 ---
 
+## Local control
+
+### Local control socket
+
+Besides TCP, every running markee serves this same API on a per-user Unix domain socket named after its port:
+
+- `$XDG_RUNTIME_DIR/markee-<port>.sock` (for example `/run/user/1000/markee-7433.sock`), or
+- `${TMPDIR:-/tmp}/markee-<uid>-<port>.sock` when `XDG_RUNTIME_DIR` is unset (macOS).
+
+The socket is created mode `0600`, so only the user who started markee can connect, and requests on it **skip the `--token` check** (and the browser Origin check). The startup banner prints its path. Markee removes it on exit and replaces a stale one left by a crash.
+
+- The [client subcommands](../README.md#client-cli-subcommands) use it automatically for loopback targets (`127.0.0.1`, `::1`, `localhost`), so `markee say hi` works without the token. Remote targets and `--discover` use TCP.
+- It makes markee **single-instance per port**: launching `markee` again while one is running raises the running window and exits instead of failing to bind the port. Use a different `--port` to run several displays.
+- Under systemd, markee accepts the socket from socket activation (`LISTEN_FDS`); see [`packaging/README.md`](../packaging/README.md).
+- With `curl`: `curl --unix-socket "$XDG_RUNTIME_DIR/markee-7433.sock" http://localhost/info`.
+
+### POST /window/raise
+
+Brings the markee window to the front (restoring it if minimized). A second `markee` launch calls this on the running instance. Returns `{"ok":true}`. In `--headless` mode it does nothing and still returns `200`. Whether the window actually takes focus is up to the window manager (on Hyprland, enable `misc:focus_on_activate`).
+
+---
+
 ## Recipes
 
 ### Show a build notification with a chime (shell)
@@ -1156,3 +1182,5 @@ Access-Control-Allow-Headers: Content-Type, Accept, Authorization
 ### Security note
 
 By default the HTTP API has no authentication; browser requests are accepted only from loopback pages and markee's own origin (other origins get `403`). When exposing `markee` on a LAN (`--host 0.0.0.0` or `::`), pass `--token <secret>` (or set `MARKEE_TOKEN=<secret>`). When enabled, all endpoints except `OPTIONS` CORS preflight require `Authorization: Bearer <secret>` or `?token=<secret>` and return `401 Unauthorized` otherwise. Tokens are compared in constant time. The client subcommands and the Python examples send the token for you when given `--token` or `MARKEE_TOKEN`; the [Web Playground](#web-playground) reuses the `?token=` it was opened with. Prefer the header to `?token=`, since query strings tend to end up in shell history and logs.
+
+The [local control socket](#local-control-socket) is not covered by the token: access to it is limited by its `0600` file mode to the user running markee.
