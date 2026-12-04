@@ -1,0 +1,12 @@
+[Unit]
+Description=Markee control socket (starts the display on first use)
+Documentation=man:markee(1)
+PartOf=graphical-session.target
+
+[Socket]
+# Must match the port markee listens on (7433 unless config.ini or MARKEE_PORT changes it).
+ListenStream=%t/markee-7433.sock
+SocketMode=0600
+
+[Install]
+WantedBy=graphical-session.target

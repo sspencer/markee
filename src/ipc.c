@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,8 +62,9 @@ int ipc_connect(const char *path) {
     return fd;
 }
 
-/* sd_listen_fds(3) without libsystemd: the first passed fd, if it is a Unix stream socket. */
-static int take_activated_fd(void) {
+/* sd_listen_fds(3) without libsystemd: the first passed fd, if it is a Unix stream socket.
+ * Its bound path goes to path_out. */
+static int take_activated_fd(char *path_out, size_t path_out_size) {
     const char *pid_s = getenv("LISTEN_PID");
     const char *fds_s = getenv("LISTEN_FDS");
     if (!pid_s || !fds_s) return -1;
@@ -85,16 +87,31 @@ static int take_activated_fd(void) {
     }
     int flags = fcntl(fd, F_GETFD);
     if (flags >= 0) fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    if (path_out && path_out_size > 0) {
+        size_t max = alen > offsetof(struct sockaddr_un, sun_path)
+                         ? (size_t)alen - offsetof(struct sockaddr_un, sun_path)
+                         : 0;
+        size_t n = strnlen(addr.sun_path, max);
+        if (n >= path_out_size) n = path_out_size - 1;
+        memcpy(path_out, addr.sun_path, n);
+        path_out[n] = '\0';
+    }
     return fd;
 }
 
-IpcListenResult ipc_listen(const char *path, int *out_fd, bool *out_owned) {
-    if (!out_fd || !out_owned) return IPC_LISTEN_ERROR;
+IpcListenResult ipc_listen(char *path, size_t path_size, int *out_fd, bool *out_owned) {
+    if (!path || !out_fd || !out_owned) return IPC_LISTEN_ERROR;
     *out_fd = -1;
     *out_owned = false;
 
-    int act = take_activated_fd();
+    char act_path[sizeof(((struct sockaddr_un *)0)->sun_path)] = {0};
+    int act = take_activated_fd(act_path, sizeof(act_path));
     if (act >= 0) {
+        if (act_path[0] && strcmp(act_path, path) != 0) {
+            fprintf(stderr, "Warning: systemd passed socket %s, but clients look for %s "
+                            "(check the port in markee.socket)\n", act_path, path);
+        }
+        if (act_path[0]) snprintf(path, path_size, "%s", act_path);
         *out_fd = act;
         return IPC_LISTEN_OK;
     }

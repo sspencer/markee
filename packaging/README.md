@@ -1,6 +1,6 @@
 # Packaging & Native Bundles
 
-`markee` includes ready-to-use packaging scripts for macOS, Homebrew, Debian/Ubuntu, and portable release tarballs.
+`markee` includes ready-to-use packaging for macOS, Homebrew, Arch Linux, Debian/Ubuntu, and portable release tarballs.
 
 ## macOS `.app` Bundle & Login Item
 
@@ -33,15 +33,42 @@ brew services start markee
 
 For tagged releases, update `url` and `sha256` in `packaging/markee.rb`.
 
+## Arch Linux
+
+[`packaging/arch/PKGBUILD`](arch/PKGBUILD) builds a tagged release and [`packaging/arch/markee-git/PKGBUILD`](arch/markee-git/PKGBUILD) builds the latest `master`. Both run the C test suite in `check()` and install everything `make install` does (binary, man page, completions, desktop entry, icons, systemd user units), plus the license and examples:
+
+```bash
+cd packaging/arch/markee-git && makepkg -si     # latest master
+cd packaging/arch && makepkg -si                # tagged release (bump pkgver, then updpkgsums)
+```
+
+They link against the system `raylib` package.
+
 ## Debian / Ubuntu `.deb`
 
 On Debian or Ubuntu (with `dpkg-deb` and `libraylib-dev` installed):
 
 ```bash
-./packaging/build-deb.sh --version 1.0.0
+./packaging/build-deb.sh --version 1.0.0 --maintainer "Your Name <you@example.com>"
 sudo apt install ./build/markee_1.0.0_*.deb
 systemctl --user enable --now markee
 ```
+
+The maintainer can also come from `MARKEE_DEB_MAINTAINER`. `Depends` is worked out from the binary: a release build links raylib statically and needs only libc, libX11 and OpenGL, while a dynamically linked build also depends on the raylib package.
+
+## systemd User Units (Linux)
+
+`make install`, the `.deb` and the Arch packages install two systemd user units:
+
+- **`markee.service`** runs the display for the graphical session. It starts `markee` with no flags, so window placement and looks come from `~/.config/markee/config.ini`, for example `[window] borderless = true`, `always_on_top = true`, `position = ne`, `save_position = true`. To pass flags instead, run `systemctl --user edit markee`.
+- **`markee.socket`** starts the display on first use. systemd listens on the [local control socket](../docs/API.md#local-control-socket) (`$XDG_RUNTIME_DIR/markee-7433.sock`), and the first `markee say …`, `xdg-open markee://…` or `curl --unix-socket` request launches `markee.service` and is then served. If you change markee's port, edit the socket path in the unit to match (`systemctl --user edit markee.socket`).
+
+```bash
+systemctl --user enable --now markee           # start at login
+systemctl --user enable --now markee.socket    # or: start on first use
+```
+
+Both units are bound to `graphical-session.target`, so they need a session manager that starts it (GNOME, KDE, or uwsm on Hyprland). With socket activation enabled, quitting the window (`Q`) leaves the socket listening, so the next client request starts markee again. Run `systemctl --user stop markee.socket` to stop that.
 
 ## Linux Desktop Integration
 

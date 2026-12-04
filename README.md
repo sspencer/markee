@@ -37,7 +37,7 @@ It is an independent hobby project, not a BUSY Bar emulator. Its HTTP API is int
 - **Client CLI subcommands** — `markee say`, `notify`, `gif`, `timer`, `clock`, `alert`, `draw`, `clear`, `demo`, and `info` drive a running instance without `curl`
 - **INI config file** — `~/.config/markee/config.ini` sets defaults for every startup option
 - **Headless mode** — run `--headless` for scripts, daemons, and CI without opening a window
-- **Integrations & packaging** — zero-dependency Python applets, an MCP server for AI coding agents, a man page, Bash/Zsh/Fish completions, and macOS `.app`/Homebrew/`.deb`/tarball packaging
+- **Integrations & packaging** — zero-dependency Python applets, an MCP server for AI coding agents, a man page, Bash/Zsh/Fish completions, and macOS `.app`/Homebrew/Arch/`.deb`/tarball packaging
 
 ## Quick start
 
@@ -505,7 +505,8 @@ markee/
 │   ├── com.markee.display.plist # macOS LaunchAgent login item
 │   ├── markee.rb        # Homebrew formula with brew services support
 │   ├── build-deb.sh     # Debian/Ubuntu .deb package builder
-│   ├── linux/           # Linux desktop entry template and app icon (SVG + PNGs)
+│   ├── linux/           # Linux desktop entry, app icon (SVG + PNGs), systemd user service and socket units
+│   ├── arch/            # Arch Linux PKGBUILDs (tagged release and markee-git)
 │   └── build-tarball.sh # Portable release tarball builder
 └── tests/
     ├── test_api.c       # Unit and live socket API integration tests (`make test`)

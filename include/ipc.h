@@ -26,10 +26,11 @@ typedef enum {
     IPC_LISTEN_ERROR        /* could not create the socket (the reason is printed) */
 } IpcListenResult;
 
-/* Listen on path: take a systemd-activated socket (LISTEN_FDS) if one was passed, else
- * remove a stale socket file left by a crashed instance and bind a fresh one.
- * *out_owned says whether markee created the file (and should unlink it on exit). */
-IpcListenResult ipc_listen(const char *path, int *out_fd, bool *out_owned);
+/* Listen on path: take a systemd-activated socket (LISTEN_FDS) if one was passed (path is then
+ * rewritten to that socket's own path), else remove a stale socket file left by a crashed
+ * instance and bind a fresh one. *out_owned says whether markee created the file (and should
+ * unlink it on exit). */
+IpcListenResult ipc_listen(char *path, size_t path_size, int *out_fd, bool *out_owned);
 
 /* Send one HTTP request over the control socket and read the reply. Returns the HTTP status
  * (0 on a connection or protocol failure); the response body goes to body_out (may be NULL). */

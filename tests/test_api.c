@@ -3843,10 +3843,10 @@ static void test_appq_and_control_socket(void) {
 
     int lfd = -1, lfd2 = -1;
     bool owned = false, owned2 = false;
-    assert(ipc_listen(path, &lfd, &owned) == IPC_LISTEN_OK && owned && lfd >= 0);
+    assert(ipc_listen(path, sizeof(path), &lfd, &owned) == IPC_LISTEN_OK && owned && lfd >= 0);
     struct stat st;
     assert(stat(path, &st) == 0 && S_ISSOCK(st.st_mode) && (st.st_mode & 0077) == 0);
-    assert(ipc_listen(path, &lfd2, &owned2) == IPC_LISTEN_IN_USE && lfd2 == -1);
+    assert(ipc_listen(path, sizeof(path), &lfd2, &owned2) == IPC_LISTEN_IN_USE && lfd2 == -1);
 
     /* 6. Requests on the control socket skip the token; TCP still needs it. */
     MarkeeDisplay disp;
@@ -3905,13 +3905,13 @@ static void test_appq_and_control_socket(void) {
         snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
         assert(bind(sfd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
         close(sfd);  /* file stays, nobody listens */
-        assert(ipc_listen(path, &lfd, &owned) == IPC_LISTEN_OK && owned);
+        assert(ipc_listen(path, sizeof(path), &lfd, &owned) == IPC_LISTEN_OK && owned);
         close(lfd);
         unlink(path);
         FILE *fp = fopen(path, "w");
         assert(fp);
         fclose(fp);
-        assert(ipc_listen(path, &lfd, &owned) == IPC_LISTEN_ERROR);
+        assert(ipc_listen(path, sizeof(path), &lfd, &owned) == IPC_LISTEN_ERROR);
         unlink(path);
     }
 

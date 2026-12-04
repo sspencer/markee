@@ -739,7 +739,7 @@ int main(int argc, char **argv) {
     int ipc_fd = -1;
     bool ipc_owned = false;
     if (port != 0 && ipc_socket_path(port, ipc_path, sizeof(ipc_path))) {
-        IpcListenResult lr = ipc_listen(ipc_path, &ipc_fd, &ipc_owned);
+        IpcListenResult lr = ipc_listen(ipc_path, sizeof(ipc_path), &ipc_fd, &ipc_owned);
         if (lr == IPC_LISTEN_IN_USE) {
             audio_destroy(audio);
             display_destroy(&display);

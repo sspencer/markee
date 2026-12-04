@@ -1,0 +1,15 @@
+[Unit]
+Description=Markee LED matrix display
+Documentation=man:markee(1) https://github.com/sspencer/markee
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+# Window placement, look and port come from ~/.config/markee/config.ini
+# (e.g. [window] borderless, always_on_top, position, save_position).
+# To add flags instead: systemctl --user edit markee
+ExecStart=@BINDIR@/markee
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

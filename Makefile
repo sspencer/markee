@@ -20,6 +20,12 @@ BASHCOMPDIR ?= $(DATADIR)/bash-completion/completions
 ZSHCOMPDIR  ?= $(DATADIR)/zsh/site-functions
 FISHCOMPDIR ?= $(DATADIR)/fish/vendor_completions.d
 ICONDIR     ?= $(DATADIR)/icons/hicolor
+# systemd looks for user units in ~/.local/share/systemd/user for a per-user install.
+ifeq ($(PREFIX),$(HOME)/.local)
+SYSTEMDUSERDIR ?= $(DATADIR)/systemd/user
+else
+SYSTEMDUSERDIR ?= $(PREFIX)/lib/systemd/user
+endif
 
 SRC_DIR     := src
 INC_DIR     := include
@@ -210,6 +216,10 @@ else ifeq ($(UNAME_S),Linux)
 	chmod 0644 "$(DESTDIR)$(APPDIR)/markee.desktop"
 	install -d "$(DESTDIR)$(ICONDIR)/scalable/apps"
 	install -m 0644 packaging/linux/markee.svg "$(DESTDIR)$(ICONDIR)/scalable/apps/markee.svg"
+	install -d "$(DESTDIR)$(SYSTEMDUSERDIR)"
+	sed 's|@BINDIR@|$(BINDIR)|g' packaging/linux/markee.service.in > "$(DESTDIR)$(SYSTEMDUSERDIR)/markee.service"
+	chmod 0644 "$(DESTDIR)$(SYSTEMDUSERDIR)/markee.service"
+	install -m 0644 packaging/linux/markee.socket "$(DESTDIR)$(SYSTEMDUSERDIR)/markee.socket"
 	for s in 48 128 256; do \
 		install -d "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps"; \
 		install -m 0644 packaging/linux/markee-$$s.png "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps/markee.png"; \
@@ -239,6 +249,7 @@ ifeq ($(UNAME_S),Darwin)
 else ifeq ($(UNAME_S),Linux)
 	rm -f "$(DESTDIR)$(APPDIR)/markee.desktop"
 	rm -f "$(DESTDIR)$(ICONDIR)/scalable/apps/markee.svg"
+	rm -f "$(DESTDIR)$(SYSTEMDUSERDIR)/markee.service" "$(DESTDIR)$(SYSTEMDUSERDIR)/markee.socket"
 	for s in 48 128 256; do rm -f "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps/markee.png"; done
 	@if [ -z "$(DESTDIR)" ] && command -v update-desktop-database >/dev/null 2>&1; then \
 		update-desktop-database "$(APPDIR)" 2>/dev/null || true; \

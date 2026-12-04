@@ -4,16 +4,19 @@ set -euo pipefail
 # Build a Debian/Ubuntu .deb package in build/markee_<version>_<arch>.deb
 #
 # Usage:
-#   ./packaging/build-deb.sh [--version 1.0.0]
+#   ./packaging/build-deb.sh [--version 1.0.0] [--maintainer "Name <email>"]
+#   (the maintainer may also come from MARKEE_DEB_MAINTAINER)
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="1.0.0"
+MAINTAINER="${MARKEE_DEB_MAINTAINER:-Steven Spencer <steve@example.com>}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version) VERSION="$2"; shift 2 ;;
+    --maintainer) MAINTAINER="$2"; shift 2 ;;
     -h|--help)
-      sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '3,7p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -61,18 +64,16 @@ for s in 48 128 256; do
   install -m 0644 "${ROOT_DIR}/packaging/linux/markee-${s}.png" "${PKG_DIR}/usr/share/icons/hicolor/${s}x${s}/apps/markee.png"
 done
 
-cat > "${PKG_DIR}/usr/lib/systemd/user/markee.service" <<'EOF'
-[Unit]
-Description=markee LED matrix display simulator
-After=graphical-session.target
+sed 's|@BINDIR@|/usr/bin|g' "${ROOT_DIR}/packaging/linux/markee.service.in" > "${PKG_DIR}/usr/lib/systemd/user/markee.service"
+chmod 0644 "${PKG_DIR}/usr/lib/systemd/user/markee.service"
+install -m 0644 "${ROOT_DIR}/packaging/linux/markee.socket" "${PKG_DIR}/usr/lib/systemd/user/markee.socket"
 
-[Service]
-ExecStart=/usr/bin/markee --always-on-top --borderless --corner top-right --save-position
-Restart=on-failure
-
-[Install]
-WantedBy=default.target
-EOF
+# Release builds link raylib statically; only a dynamically linked binary needs the raylib package.
+if command -v readelf >/dev/null 2>&1 && readelf -d "${ROOT_DIR}/markee" | grep -q 'libraylib'; then
+  DEPENDS="libc6, libx11-6, libgl1, libraylib4 | libraylib5 | libraylib-dev"
+else
+  DEPENDS="libc6, libx11-6, libgl1"
+fi
 
 cat > "${PKG_DIR}/DEBIAN/control" <<EOF
 Package: markee
@@ -80,8 +81,10 @@ Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: ${ARCH}
-Depends: libc6, libraylib4 | libraylib5 | libraylib-dev
-Maintainer: Steven Spencer <steve@example.com>
+Depends: ${DEPENDS}
+Recommends: xdg-utils
+Maintainer: ${MAINTAINER}
+Homepage: https://github.com/sspencer/markee
 Description: Simulated 72x16 24-bit RGB LED matrix display with HTTP API
  A C11 + raylib desktop LED matrix widget and HTTP/1.1 API server supporting
  atomic shape/text/widget drawing, animated GIFs, gentle alert chimes,

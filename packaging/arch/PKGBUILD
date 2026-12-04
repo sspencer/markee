@@ -1,0 +1,38 @@
+# Maintainer: Steven Spencer
+# Arch Linux package for a tagged markee release. Build and install with:
+#   cd packaging/arch && makepkg -si
+# For the latest master instead, use packaging/arch/markee-git/PKGBUILD.
+# After bumping pkgver, refresh the checksum with: updpkgsums
+
+pkgname=markee
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Simulated RGB LED matrix desktop display with an HTTP API, CLI, and markee:// links"
+arch=('x86_64' 'aarch64')
+url="https://github.com/sspencer/markee"
+license=('MIT')
+depends=('raylib' 'glibc' 'libx11' 'libglvnd' 'hicolor-icon-theme')
+makedepends=('pkgconf')
+optdepends=('python: example applets and the MCP server'
+            'xdg-utils: open markee:// links with xdg-open')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$pkgname-$pkgver"
+  make release
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  make test_api
+  ./test_api
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  make install PREFIX=/usr DESTDIR="$pkgdir"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -d "$pkgdir/usr/share/doc/$pkgname/examples"
+  cp -R examples/. "$pkgdir/usr/share/doc/$pkgname/examples/"
+}
