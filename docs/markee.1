@@ -320,6 +320,10 @@ Base directory for \fBmarkee/config.ini\fR (defaults to \fB~/.config\fR).
 .I ~/.config/markee/config.ini
 Default user configuration file.
 .TP
+.I $XDG_STATE_HOME/markee/state.ini
+Window position remembered by \fBsave_position\fR (falls back to
+\fI~/.local/state/markee/state.ini\fR; \fIstate-<port>.ini\fR for a non-default port).
+.TP
 .I $XDG_RUNTIME_DIR/markee-<port>.sock
 Local control socket (mode 0600) serving the HTTP API without the token check.
 Client subcommands use it for loopback targets, and a second launch on the same

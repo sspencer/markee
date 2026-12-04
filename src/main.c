@@ -526,6 +526,7 @@ int main(int argc, char **argv) {
     bool headless = cfg.headless;
     bool save_position = cfg.save_position;
     const char *open_url = NULL;
+    bool position_from_cli = false;
 
     const char *env_token = getenv("MARKEE_TOKEN");
     if (env_token && *env_token) auth_token = env_token;
@@ -626,6 +627,7 @@ int main(int argc, char **argv) {
                         pval);
                 return 1;
             }
+            position_from_cli = true;
             has_position = parsed_pos.has_position;
             center_x = parsed_pos.center_x;
             center_y = parsed_pos.center_y;
@@ -640,6 +642,7 @@ int main(int argc, char **argv) {
                         argv[i]);
                 return 1;
             }
+            position_from_cli = true;
             has_position = false;
             center_x = false;
             center_y = false;
@@ -698,6 +701,19 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Unknown or incomplete argument: %s\n\n", argv[i]);
             print_usage(argv[0]);
             return 1;
+        }
+    }
+
+    /* save_position: the remembered spot (state.ini) wins over config.ini, but not over a flag. */
+    char state_path[1024] = {0};
+    if (save_position && markee_state_default_path(port, state_path, sizeof(state_path)) &&
+        !position_from_cli) {
+        int sx = 0, sy = 0;
+        if (markee_state_load_position(state_path, &sx, &sy)) {
+            has_position = true;
+            center_x = center_y = from_right = from_bottom = false;
+            pos_x = sx;
+            pos_y = sy;
         }
     }
 
@@ -958,12 +974,12 @@ int main(int argc, char **argv) {
             EndDrawing();
         }
 
-        if (save_position && active_config_path[0]) {
+        if (save_position && (state_path[0] || markee_state_default_path(port, state_path, sizeof(state_path)))) {
             Vector2 wp = GetWindowPosition();
             int sx = (int)wp.x + (borderless ? (int)(layout.body_x + 0.5f) : 0);
             int sy = (int)wp.y + (borderless ? (int)(layout.body_y + 0.5f) : 0);
-            if (!markee_config_save_position(active_config_path, sx, sy)) {
-                fprintf(stderr, "Warning: failed to save window position to %s\n", active_config_path);
+            if (!markee_config_save_position(state_path, sx, sy)) {
+                fprintf(stderr, "Warning: failed to save window position to %s\n", state_path);
             }
         }
 

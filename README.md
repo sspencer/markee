@@ -137,7 +137,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `--headless` | Run the API server without a GUI window (60 Hz demo, scrolling text, `GET /frame`, and alert audio still run) | Off |
 | `--config <path>` | Load default options from an INI file (`$XDG_CONFIG_HOME/markee/config.ini` or `~/.config/markee/config.ini` auto-loaded when present; CLI flags override) | Auto |
 | `--no-config` | Skip loading the default config file | Off |
-| `--save-position` | Persist the final GUI window `position = X,Y` to the active config file on exit | Off |
+| `--save-position` | Remember the GUI window's final position on exit (in `$XDG_STATE_HOME/markee/state.ini`) and reopen there | Off |
 | `-h, --help` | Show usage and keyboard shortcuts, then exit | — |
 
 **Examples:**
@@ -213,7 +213,7 @@ Each line is `key = value`. Lines starting with `#` or `;` are comments, `[secti
 | `headless` | `--headless` | `false` |
 | `save_position` | `--save-position` | `true` |
 
-With `save_position = true` (or `--save-position`), `markee` writes the window's final `position = X,Y` back into the active config file on exit.
+With `save_position = true` (or `--save-position`), `markee` remembers the window's final position on exit in `$XDG_STATE_HOME/markee/state.ini` (falling back to `~/.local/state/markee/state.ini`; `state-<port>.ini` for a non-default port) and reopens there next time. The remembered spot wins over `position`/`corner` in `config.ini`, but not over a `--position` or `--corner` flag. Markee never rewrites `config.ini` for this. Delete the state file to go back to the configured position.
 
 **Precedence (highest first):** CLI flags → environment variables (`MARKEE_PORT`, `MARKEE_TOKEN`) → config file → built-in defaults.
 

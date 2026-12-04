@@ -68,6 +68,38 @@ bool markee_config_default_path(char *out, size_t out_size) {
     return false;
 }
 
+bool markee_state_default_path(uint16_t port, char *out, size_t out_size) {
+    if (!out || out_size == 0) return false;
+    char name[32];
+    if (port == MARKEE_DEFAULT_PORT || port == 0) {
+        snprintf(name, sizeof(name), "state.ini");
+    } else {
+        snprintf(name, sizeof(name), "state-%u.ini", (unsigned)port);
+    }
+    const char *xdg = getenv("XDG_STATE_HOME");
+    int n;
+    if (xdg && *xdg == '/') {
+        n = snprintf(out, out_size, "%s/markee/%s", xdg, name);
+    } else {
+        const char *home = getenv("HOME");
+        if (!home || !*home) return false;
+        n = snprintf(out, out_size, "%s/.local/state/markee/%s", home, name);
+    }
+    return n > 0 && (size_t)n < out_size;
+}
+
+bool markee_state_load_position(const char *path, int *pos_x, int *pos_y) {
+    if (!path || !*path || !pos_x || !pos_y) return false;
+    MarkeeConfig st;
+    markee_config_defaults(&st);
+    bool not_found = false;
+    if (!markee_config_load_file(path, &st, &not_found, NULL, 0)) return false;
+    if (!st.has_position || st.center_x || st.center_y || st.from_right || st.from_bottom) return false;
+    *pos_x = st.pos_x;
+    *pos_y = st.pos_y;
+    return true;
+}
+
 static char *trim_ws(char *s) {
     while (*s && isspace((unsigned char)*s)) s++;
     size_t len = strlen(s);

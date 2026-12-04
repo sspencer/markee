@@ -3921,6 +3921,46 @@ static void test_appq_and_control_socket(void) {
     printf("[PASS] main-thread action queue and local control socket (trusted, single instance, stale cleanup)\n");
 }
 
+static void test_window_state_file(void) {
+    char dir[] = "/tmp/markee-state-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    const char *old = getenv("XDG_STATE_HOME");
+    char saved[512] = {0};
+    if (old) snprintf(saved, sizeof(saved), "%s", old);
+    setenv("XDG_STATE_HOME", dir, 1);
+
+    char path[1024], expect[1100];
+    assert(markee_state_default_path(MARKEE_DEFAULT_PORT, path, sizeof(path)));
+    snprintf(expect, sizeof(expect), "%s/markee/state.ini", dir);
+    assert(strcmp(path, expect) == 0);
+    char path2[1024];
+    assert(markee_state_default_path(7500, path2, sizeof(path2)));
+    snprintf(expect, sizeof(expect), "%s/markee/state-7500.ini", dir);
+    assert(strcmp(path2, expect) == 0);
+
+    int x = 0, y = 0;
+    assert(!markee_state_load_position(path, &x, &y));  /* nothing saved yet */
+    assert(markee_config_save_position(path, 120, 45));  /* creates markee/ and the file */
+    assert(markee_state_load_position(path, &x, &y) && x == 120 && y == 45);
+    assert(!markee_state_load_position(path2, &x, &y));  /* other ports keep their own */
+
+    /* A hand-edited relative position is not a remembered absolute spot. */
+    FILE *fp = fopen(path2, "w");
+    assert(fp);
+    fputs("[window]\nposition = -10,10\n", fp);
+    fclose(fp);
+    assert(!markee_state_load_position(path2, &x, &y));
+
+    unlink(path);
+    unlink(path2);
+    snprintf(expect, sizeof(expect), "%s/markee", dir);
+    rmdir(expect);
+    rmdir(dir);
+    if (old) setenv("XDG_STATE_HOME", saved, 1);
+    else unsetenv("XDG_STATE_HOME");
+    printf("[PASS] window state file (XDG_STATE_HOME, per-port, absolute positions only)\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     SetTraceLogLevel(LOG_ERROR);
@@ -3950,6 +3990,7 @@ int main(void) {
     test_activity_notifier();
     test_url_scheme();
     test_appq_and_control_socket();
+    test_window_state_file();
 
     printf("\nAll markee tests passed!\n");
     return 0;

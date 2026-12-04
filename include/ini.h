@@ -67,6 +67,14 @@ bool markee_config_load_file(const char *path, MarkeeConfig *cfg,
  * and preserving all other keys and comments. */
 bool markee_config_save_position(const char *path, int pos_x, int pos_y);
 
+/* Window state file for save_position: $XDG_STATE_HOME/markee/state.ini (falling back to
+ * ~/.local/state/markee/state.ini), or state-<port>.ini for a non-default port so several
+ * displays each remember their own place. Kept out of config.ini so markee never rewrites it. */
+bool markee_state_default_path(uint16_t port, char *out, size_t out_size);
+
+/* Read the absolute window position saved in a state file. False if none is saved. */
+bool markee_state_load_position(const char *path, int *pos_x, int *pos_y);
+
 /* Set `key = value` in the INI file, preserving comments and other keys. The first existing line
  * for key (or an alias) is replaced in place; otherwise it is added at the end of [section],
  * which is created if missing. value NULL removes the key. Keys in the NULL-terminated
