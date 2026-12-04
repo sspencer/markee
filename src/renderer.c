@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "renderer.h"
 
 #include <math.h>
@@ -6,7 +8,219 @@
 #include <string.h>
 #include <strings.h>
 
+#if defined(__linux__)
+#include <dlfcn.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+
 #include "raylib.h"
+
+#if defined(__linux__)
+/* ISO C11 -Wpedantic-safe dlsym loader (avoids direct void* -> fn ptr cast). */
+static bool linux_load_sym(void *lib, const char *name, void *out_ptr, size_t sz) {
+    void *sym = dlsym(lib, name);
+    if (!sym) return false;
+    memcpy(out_ptr, &sym, sz);
+    return true;
+}
+
+typedef struct {
+    char *res_name;
+    char *res_class;
+} MkXClassHint;
+
+typedef int (*fn_x11_error_handler)(void *dpy, void *ev);
+typedef void *(*fn_XOpenDisplay)(const char *name);
+typedef int (*fn_XCloseDisplay)(void *dpy);
+typedef int (*fn_XSetClassHint)(void *dpy, unsigned long win, MkXClassHint *hints);
+typedef int (*fn_XSync)(void *dpy, int discard);
+typedef fn_x11_error_handler (*fn_XSetErrorHandler)(fn_x11_error_handler handler);
+
+static int linux_x11_ignore_error(void *dpy, void *ev) {
+    (void)dpy;
+    (void)ev;
+    return 0;
+}
+
+/* Give X11/XWayland windows a stable WM_CLASS ("markee" / "markee-borderless")
+ * instead of GLFW's default of copying the dynamic window title. */
+static void linux_set_x11_wm_class(bool borderless) {
+    const char *disp = getenv("DISPLAY");
+    if (!disp || !*disp) return;
+
+    void *raw = GetWindowHandle();
+    if (!raw) return;
+
+    unsigned long xid = 0;
+    uintptr_t ptr_val = (uintptr_t)raw;
+    if (ptr_val <= 0x1fffffffUL) {
+        /* Older raylib builds returned the X11 Window XID directly as void*. */
+        xid = (unsigned long)ptr_val;
+    } else {
+        /* raylib 5.5+/6.x returns &static_x11_window on X11. */
+        memcpy(&xid, raw, sizeof(xid));
+    }
+    /* X11 Resource IDs are 29-bit non-zero integers; reject non-X11 handles (e.g. wl_surface*). */
+    if (xid == 0 || xid > 0x1fffffffUL) return;
+
+    void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    if (!lib) return;
+
+    fn_XOpenDisplay p_open = NULL;
+    fn_XCloseDisplay p_close = NULL;
+    fn_XSetClassHint p_set_class = NULL;
+    fn_XSync p_sync = NULL;
+    fn_XSetErrorHandler p_set_err = NULL;
+
+    if (linux_load_sym(lib, "XOpenDisplay", &p_open, sizeof(p_open)) &&
+        linux_load_sym(lib, "XCloseDisplay", &p_close, sizeof(p_close)) &&
+        linux_load_sym(lib, "XSetClassHint", &p_set_class, sizeof(p_set_class)) &&
+        linux_load_sym(lib, "XSync", &p_sync, sizeof(p_sync)) &&
+        linux_load_sym(lib, "XSetErrorHandler", &p_set_err, sizeof(p_set_err))) {
+        void *dpy = p_open(NULL);
+        if (dpy) {
+            char res_name[] = "markee";
+            char res_class_normal[] = "markee";
+            char res_class_borderless[] = "markee-borderless";
+            MkXClassHint hint = {
+                .res_name = res_name,
+                .res_class = borderless ? res_class_borderless : res_class_normal,
+            };
+            fn_x11_error_handler prev_err = p_set_err(linux_x11_ignore_error);
+            (void)p_set_class(dpy, xid, &hint);
+            (void)p_sync(dpy, 0);
+            (void)p_set_err(prev_err);
+            (void)p_close(dpy);
+        }
+    }
+
+    (void)dlclose(lib);
+}
+
+static bool linux_hyprland_ipc_once(const char *sock_path, const char *cmd,
+                                    char *resp, size_t resp_cap) {
+    if (!sock_path || !*sock_path || !cmd || !*cmd) return false;
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    if (strlen(sock_path) >= sizeof(addr.sun_path)) return false;
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+
+    struct timeval tv = {.tv_sec = 0, .tv_usec = 200000};
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return false;
+    }
+
+    size_t len = strlen(cmd);
+    size_t off = 0;
+    while (off < len) {
+        ssize_t nw = write(fd, cmd + off, len - off);
+        if (nw < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return false;
+        }
+        off += (size_t)nw;
+    }
+
+    size_t total = 0;
+    if (resp && resp_cap > 0) {
+        while (total + 1 < resp_cap) {
+            ssize_t nr = read(fd, resp + total, resp_cap - 1 - total);
+            if (nr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (nr == 0) break;
+            total += (size_t)nr;
+        }
+        resp[total] = '\0';
+    }
+    close(fd);
+    return total > 0;
+}
+
+static bool linux_hyprland_ipc(const char *cmd, char *resp, size_t resp_cap) {
+    const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    if (!sig || !*sig) return false;
+
+    char path[256];
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    if (xdg && *xdg) {
+        int n = snprintf(path, sizeof(path), "%s/hypr/%s/.socket.sock", xdg, sig);
+        if (n > 0 && (size_t)n < sizeof(path) &&
+            linux_hyprland_ipc_once(path, cmd, resp, resp_cap)) {
+            return true;
+        }
+    }
+
+    int n = snprintf(path, sizeof(path), "/tmp/hypr/%s/.socket.sock", sig);
+    if (n > 0 && (size_t)n < sizeof(path)) {
+        return linux_hyprland_ipc_once(path, cmd, resp, resp_cap);
+    }
+    return false;
+}
+
+static int g_hypr_borderless_retries = 0;
+
+/* Hyprland/Omarchy titlebar plugins (e.g. hyprbars) ignore X11 _MOTIF_WM_HINTS on
+ * floating XWayland windows. Ask Hyprland directly via IPC to disable decorations,
+ * borders, shadows, blur, and inactive dimming for our borderless window.
+ * Supports both Hyprland >= 0.57 (Lua dispatchers) and older Hyprland (/setprop). */
+static bool linux_hyprland_apply_borderless(void) {
+    const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    if (!sig || !*sig) return true; /* not running under Hyprland */
+
+    long pid = (long)getpid();
+    char cmd[1024];
+    char resp[256];
+
+    /* Hyprland >= 0.57 Lua dispatcher API */
+    int n = snprintf(
+        cmd, sizeof(cmd),
+        "[[BATCH]]"
+        "/dispatch hl.dsp.window.set_prop({ prop = \"decorate\", value = \"0\", window = \"pid:%ld\" });"
+        "/dispatch hl.dsp.window.set_prop({ prop = \"border_size\", value = \"0\", window = \"pid:%ld\" });"
+        "/dispatch hl.dsp.window.set_prop({ prop = \"no_shadow\", value = \"1\", window = \"pid:%ld\" });"
+        "/dispatch hl.dsp.window.set_prop({ prop = \"no_blur\", value = \"1\", window = \"pid:%ld\" });"
+        "/dispatch hl.dsp.window.set_prop({ prop = \"no_dim\", value = \"1\", window = \"pid:%ld\" })",
+        pid, pid, pid, pid, pid);
+    if (n > 0 && (size_t)n < sizeof(cmd) &&
+        linux_hyprland_ipc(cmd, resp, sizeof(resp)) &&
+        strncmp(resp, "ok", 2) == 0) {
+        return true;
+    }
+
+    /* Hyprland < 0.57 legacy IPC */
+    n = snprintf(cmd, sizeof(cmd),
+                 "[[BATCH]]"
+                 "/setprop pid:%ld decorate 0 lock;"
+                 "/setprop pid:%ld border_size 0 lock;"
+                 "/setprop pid:%ld no_shadow 1 lock;"
+                 "/setprop pid:%ld no_blur 1 lock;"
+                 "/setprop pid:%ld no_dim 1 lock",
+                 pid, pid, pid, pid, pid);
+    if (n > 0 && (size_t)n < sizeof(cmd) &&
+        linux_hyprland_ipc(cmd, resp, sizeof(resp)) &&
+        strncmp(resp, "ok", 2) == 0) {
+        return true;
+    }
+
+    return false;
+}
+#endif
 
 bool renderer_parse_case_theme(const char *s, MarkeeCaseTheme *out_theme) {
     if (!s || !*s || !out_theme) return false;
@@ -354,6 +568,9 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
              width, height, host ? host : MARKEE_DEFAULT_HOST, (unsigned)port);
 
     InitWindow(initial.window_w, initial.window_h, title);
+#if defined(__linux__)
+    linux_set_x11_wm_class(opts->borderless);
+#endif
     SetTargetFPS(MARKEE_REFRESH_HZ);
 
     int monitor = GetCurrentMonitor();
@@ -389,6 +606,19 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
         }
         SetWindowPosition(px, py);
     }
+
+#if defined(__linux__)
+    if (opts->borderless) {
+        if (!linux_hyprland_apply_borderless()) {
+            /* XWayland may finish mapping the window a few frames after InitWindow(). */
+            g_hypr_borderless_retries = 60;
+        } else {
+            g_hypr_borderless_retries = 0;
+        }
+    } else {
+        g_hypr_borderless_retries = 0;
+    }
+#endif
 
     printf("Display calibrated: %dx%d LEDs, zoom=%.2fx, pixels=%s, case=%s, monitor=%dx%d (%d mm physical), "
            "logical DPI=%.1f, LED matrix=%.1fx%.1f pts (%.2f\" wide), refresh=%d Hz%s%s\n",
@@ -1205,6 +1435,16 @@ void renderer_draw(const MarkeeLayout *L,
                    const uint8_t *pixels,
                    uint8_t brightness) {
     if (!L || !pixels) return;
+
+#if defined(__linux__)
+    if (g_hypr_borderless_retries > 0) {
+        if (linux_hyprland_apply_borderless()) {
+            g_hypr_borderless_retries = 0;
+        } else {
+            g_hypr_borderless_retries--;
+        }
+    }
+#endif
 
     const float bright = (float)brightness / 100.0f;
     const float z = L->zoom;
