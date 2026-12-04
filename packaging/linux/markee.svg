@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Markee app icon: a dark LED panel with a lit "M" (same design as packaging/make-icon.swift). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="15.55" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#292a2e" filter="url(#shadow)"/>
+  <rect x="170" y="170" width="684" height="684" rx="60" fill="#000"/>
+  <g fill="#212121">
+    <circle cx="201.09" cy="263.27" r="22.39"/>
+    <circle cx="263.27" cy="263.27" r="22.39"/>
+    <circle cx="325.45" cy="263.27" r="22.39"/>
+    <circle cx="387.64" cy="263.27" r="22.39"/>
+    <circle cx="449.82" cy="263.27" r="22.39"/>
+    <circle cx="512.00" cy="263.27" r="22.39"/>
+    <circle cx="574.18" cy="263.27" r="22.39"/>
+    <circle cx="636.36" cy="263.27" r="22.39"/>
+    <circle cx="698.55" cy="263.27" r="22.39"/>
+    <circle cx="760.73" cy="263.27" r="22.39"/>
+    <circle cx="822.91" cy="263.27" r="22.39"/>
+    <circle cx="201.09" cy="325.45" r="22.39"/>
+    <circle cx="325.45" cy="325.45" r="22.39"/>
+    <circle cx="387.64" cy="325.45" r="22.39"/>
+    <circle cx="449.82" cy="325.45" r="22.39"/>
+    <circle cx="512.00" cy="325.45" r="22.39"/>
+    <circle cx="574.18" cy="325.45" r="22.39"/>
+    <circle cx="636.36" cy="325.45" r="22.39"/>
+    <circle cx="698.55" cy="325.45" r="22.39"/>
+    <circle cx="822.91" cy="325.45" r="22.39"/>
+    <circle cx="201.09" cy="387.64" r="22.39"/>
+    <circle cx="387.64" cy="387.64" r="22.39"/>
+    <circle cx="449.82" cy="387.64" r="22.39"/>
+    <circle cx="512.00" cy="387.64" r="22.39"/>
+    <circle cx="574.18" cy="387.64" r="22.39"/>
+    <circle cx="636.36" cy="387.64" r="22.39"/>
+    <circle cx="822.91" cy="387.64" r="22.39"/>
+    <circle cx="201.09" cy="449.82" r="22.39"/>
+    <circle cx="325.45" cy="449.82" r="22.39"/>
+    <circle cx="449.82" cy="449.82" r="22.39"/>
+    <circle cx="512.00" cy="449.82" r="22.39"/>
+    <circle cx="574.18" cy="449.82" r="22.39"/>
+    <circle cx="698.55" cy="449.82" r="22.39"/>
+    <circle cx="822.91" cy="449.82" r="22.39"/>
+    <circle cx="201.09" cy="512.00" r="22.39"/>
+    <circle cx="325.45" cy="512.00" r="22.39"/>
+    <circle cx="387.64" cy="512.00" r="22.39"/>
+    <circle cx="512.00" cy="512.00" r="22.39"/>
+    <circle cx="636.36" cy="512.00" r="22.39"/>
+    <circle cx="698.55" cy="512.00" r="22.39"/>
+    <circle cx="822.91" cy="512.00" r="22.39"/>
+    <circle cx="201.09" cy="574.18" r="22.39"/>
+    <circle cx="325.45" cy="574.18" r="22.39"/>
+    <circle cx="387.64" cy="574.18" r="22.39"/>
+    <circle cx="449.82" cy="574.18" r="22.39"/>
+    <circle cx="574.18" cy="574.18" r="22.39"/>
+    <circle cx="636.36" cy="574.18" r="22.39"/>
+    <circle cx="698.55" cy="574.18" r="22.39"/>
+    <circle cx="822.91" cy="574.18" r="22.39"/>
+    <circle cx="201.09" cy="636.36" r="22.39"/>
+    <circle cx="325.45" cy="636.36" r="22.39"/>
+    <circle cx="387.64" cy="636.36" r="22.39"/>
+    <circle cx="449.82" cy="636.36" r="22.39"/>
+    <circle cx="512.00" cy="636.36" r="22.39"/>
+    <circle cx="574.18" cy="636.36" r="22.39"/>
+    <circle cx="636.36" cy="636.36" r="22.39"/>
+    <circle cx="698.55" cy="636.36" r="22.39"/>
+    <circle cx="822.91" cy="636.36" r="22.39"/>
+    <circle cx="201.09" cy="698.55" r="22.39"/>
+    <circle cx="325.45" cy="698.55" r="22.39"/>
+    <circle cx="387.64" cy="698.55" r="22.39"/>
+    <circle cx="449.82" cy="698.55" r="22.39"/>
+    <circle cx="512.00" cy="698.55" r="22.39"/>
+    <circle cx="574.18" cy="698.55" r="22.39"/>
+    <circle cx="636.36" cy="698.55" r="22.39"/>
+    <circle cx="698.55" cy="698.55" r="22.39"/>
+    <circle cx="822.91" cy="698.55" r="22.39"/>
+    <circle cx="201.09" cy="760.73" r="22.39"/>
+    <circle cx="263.27" cy="760.73" r="22.39"/>
+    <circle cx="325.45" cy="760.73" r="22.39"/>
+    <circle cx="387.64" cy="760.73" r="22.39"/>
+    <circle cx="449.82" cy="760.73" r="22.39"/>
+    <circle cx="512.00" cy="760.73" r="22.39"/>
+    <circle cx="574.18" cy="760.73" r="22.39"/>
+    <circle cx="636.36" cy="760.73" r="22.39"/>
+    <circle cx="698.55" cy="760.73" r="22.39"/>
+    <circle cx="760.73" cy="760.73" r="22.39"/>
+    <circle cx="822.91" cy="760.73" r="22.39"/>
+  </g>
+  <g filter="url(#glow)">
+    <circle cx="263.27" cy="325.45" r="22.39" fill="#ff8826"/>
+    <circle cx="760.73" cy="325.45" r="22.39" fill="#26ebff"/>
+    <circle cx="263.27" cy="387.64" r="22.39" fill="#ff8826"/>
+    <circle cx="325.45" cy="387.64" r="22.39" fill="#ffcf26"/>
+    <circle cx="698.55" cy="387.64" r="22.39" fill="#26ffcb"/>
+    <circle cx="760.73" cy="387.64" r="22.39" fill="#26ebff"/>
+    <circle cx="263.27" cy="449.82" r="22.39" fill="#ff8826"/>
+    <circle cx="387.64" cy="449.82" r="22.39" fill="#e7ff26"/>
+    <circle cx="636.36" cy="449.82" r="22.39" fill="#26ff83"/>
+    <circle cx="760.73" cy="449.82" r="22.39" fill="#26ebff"/>
+    <circle cx="263.27" cy="512.00" r="22.39" fill="#ff8826"/>
+    <circle cx="449.82" cy="512.00" r="22.39" fill="#a0ff26"/>
+    <circle cx="574.18" cy="512.00" r="22.39" fill="#26ff3c"/>
+    <circle cx="760.73" cy="512.00" r="22.39" fill="#26ebff"/>
+    <circle cx="263.27" cy="574.18" r="22.39" fill="#ff8826"/>
+    <circle cx="512.00" cy="574.18" r="22.39" fill="#58ff26"/>
+    <circle cx="760.73" cy="574.18" r="22.39" fill="#26ebff"/>
+    <circle cx="263.27" cy="636.36" r="22.39" fill="#ff8826"/>
+    <circle cx="760.73" cy="636.36" r="22.39" fill="#26ebff"/>
+    <circle cx="263.27" cy="698.55" r="22.39" fill="#ff8826"/>
+    <circle cx="760.73" cy="698.55" r="22.39" fill="#26ebff"/>
+  </g>
+</svg>

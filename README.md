@@ -89,7 +89,7 @@ curl -o capture.png http://127.0.0.1:7433/frame
 | `make app` | Build a native macOS `build/Markee.app` bundle (see [`packaging/README.md`](packaging/README.md)) |
 | `make tarball` | Build a versioned release tarball in `build/` |
 | `make debug` / `make release` | Clean rebuild with `-O0 -g` or `-O3` |
-| `make install` / `make uninstall` | Install or remove the binary, man page (`man markee`), docs (`README.md`, `API.md`, `LICENSE`), Bash/Zsh/Fish completions under `~/.local` (or `/usr/local`), and native app integration (`Markee.app` under `/Applications` or `~/Applications` on macOS; `markee.desktop` under `share/applications` on Linux). Prompts before overwriting an existing app when run interactively (override with `PREFIX=` / `APPDIR=` / `DESTDIR=` / `FORCE=1`) |
+| `make install` / `make uninstall` | Install or remove the binary, man page (`man markee`), docs (`README.md`, `API.md`, `LICENSE`), Bash/Zsh/Fish completions under `~/.local` (or `/usr/local`), and native app integration (`Markee.app` under `/Applications` or `~/Applications` on macOS; on Linux, `markee.desktop` under `share/applications` and the app icon under `share/icons/hicolor`, so Markee appears in app launchers). On macOS, prompts before overwriting an existing app when run interactively (override with `PREFIX=` / `APPDIR=` / `DESTDIR=` / `FORCE=1`) |
 | `make clean` / `make distclean` | Remove build artifacts (`distclean` also deletes `snapshot.png`) |
 | `make help` | List all targets |
 
@@ -498,6 +498,7 @@ markee/
 │   ├── com.markee.display.plist # macOS LaunchAgent login item
 │   ├── markee.rb        # Homebrew formula with brew services support
 │   ├── build-deb.sh     # Debian/Ubuntu .deb package builder
+│   ├── linux/           # Linux desktop entry template and app icon (SVG + PNGs)
 │   └── build-tarball.sh # Portable release tarball builder
 └── tests/
     ├── test_api.c       # Unit and live socket API integration tests (`make test`)

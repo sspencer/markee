@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Markee
+GenericName=LED Matrix Display
+Comment=Desktop LED matrix display with an HTTP API
+Exec=@BINDIR@/markee %u
+Icon=markee
+Terminal=false
+Categories=Utility;
+Keywords=LED;matrix;display;marquee;sign;ticker;notification;
+MimeType=x-scheme-handler/markee;
+StartupNotify=false
+StartupWMClass=markee

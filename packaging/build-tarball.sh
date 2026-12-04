@@ -37,6 +37,16 @@ install -m 0644 "${ROOT_DIR}/README.md" "${ROOT_DIR}/LICENSE" "${STAGE_DIR}/"
 install -m 0644 "${ROOT_DIR}/docs/API.md" "${ROOT_DIR}/docs/markee.1" "${STAGE_DIR}/docs/"
 install -m 0644 "${ROOT_DIR}/completions/markee.bash" "${ROOT_DIR}/completions/_markee" "${ROOT_DIR}/completions/markee.fish" "${STAGE_DIR}/completions/"
 cp -R "${ROOT_DIR}/examples/." "${STAGE_DIR}/examples/"
+if [[ "${OS_NAME}" == "linux" ]]; then
+  # Desktop entry (Exec=markee, found on PATH) and icons, laid out to copy into ~/.local or /usr/local.
+  mkdir -p "${STAGE_DIR}/share/applications" "${STAGE_DIR}/share/icons/hicolor/scalable/apps"
+  sed 's|@BINDIR@/||g' "${ROOT_DIR}/packaging/linux/markee.desktop.in" > "${STAGE_DIR}/share/applications/markee.desktop"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/markee.svg" "${STAGE_DIR}/share/icons/hicolor/scalable/apps/markee.svg"
+  for s in 48 128 256; do
+    mkdir -p "${STAGE_DIR}/share/icons/hicolor/${s}x${s}/apps"
+    install -m 0644 "${ROOT_DIR}/packaging/linux/markee-${s}.png" "${STAGE_DIR}/share/icons/hicolor/${s}x${s}/apps/markee.png"
+  done
+fi
 
 tar -C "${ROOT_DIR}/build" -czf "${OUT_TGZ}" "${STAGE_NAME}"
 rm -rf "${STAGE_DIR}"

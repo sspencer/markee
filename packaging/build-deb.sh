@@ -41,7 +41,9 @@ mkdir -p "${PKG_DIR}/DEBIAN" \
          "${PKG_DIR}/usr/share/bash-completion/completions" \
          "${PKG_DIR}/usr/share/zsh/vendor-completions" \
          "${PKG_DIR}/usr/share/fish/vendor_completions.d" \
-         "${PKG_DIR}/usr/lib/systemd/user"
+         "${PKG_DIR}/usr/lib/systemd/user" \
+         "${PKG_DIR}/usr/share/applications" \
+         "${PKG_DIR}/usr/share/icons/hicolor/scalable/apps"
 
 install -m 0755 "${ROOT_DIR}/markee" "${PKG_DIR}/usr/bin/markee"
 install -m 0644 "${ROOT_DIR}/docs/markee.1" "${PKG_DIR}/usr/share/man/man1/markee.1"
@@ -51,6 +53,13 @@ install -m 0644 "${ROOT_DIR}/completions/markee.bash" "${PKG_DIR}/usr/share/bash
 install -m 0644 "${ROOT_DIR}/completions/_markee" "${PKG_DIR}/usr/share/zsh/vendor-completions/_markee"
 install -m 0644 "${ROOT_DIR}/completions/markee.fish" "${PKG_DIR}/usr/share/fish/vendor_completions.d/markee.fish"
 cp -R "${ROOT_DIR}/examples/." "${PKG_DIR}/usr/share/doc/markee/examples/"
+sed 's|@BINDIR@|/usr/bin|g' "${ROOT_DIR}/packaging/linux/markee.desktop.in" > "${PKG_DIR}/usr/share/applications/markee.desktop"
+chmod 0644 "${PKG_DIR}/usr/share/applications/markee.desktop"
+install -m 0644 "${ROOT_DIR}/packaging/linux/markee.svg" "${PKG_DIR}/usr/share/icons/hicolor/scalable/apps/markee.svg"
+for s in 48 128 256; do
+  install -d "${PKG_DIR}/usr/share/icons/hicolor/${s}x${s}/apps"
+  install -m 0644 "${ROOT_DIR}/packaging/linux/markee-${s}.png" "${PKG_DIR}/usr/share/icons/hicolor/${s}x${s}/apps/markee.png"
+done
 
 cat > "${PKG_DIR}/usr/lib/systemd/user/markee.service" <<'EOF'
 [Unit]

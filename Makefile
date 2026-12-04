@@ -19,6 +19,7 @@ DOCDIR      ?= $(DATADIR)/doc/$(TARGET)
 BASHCOMPDIR ?= $(DATADIR)/bash-completion/completions
 ZSHCOMPDIR  ?= $(DATADIR)/zsh/site-functions
 FISHCOMPDIR ?= $(DATADIR)/fish/vendor_completions.d
+ICONDIR     ?= $(DATADIR)/icons/hicolor
 
 SRC_DIR     := src
 INC_DIR     := include
@@ -200,24 +201,19 @@ ifeq ($(UNAME_S),Darwin)
 		echo "Installed $$DEST_APP"; \
 	fi
 else ifeq ($(UNAME_S),Linux)
-	@DEST_DESKTOP="$(DESTDIR)$(APPDIR)/markee.desktop"; \
-	DO_INSTALL=1; \
-	if [ -e "$$DEST_DESKTOP" ] && [ "$(FORCE)" != "1" ] && [ -t 0 ]; then \
-		printf "Overwrite existing %s? [y/N] " "$$DEST_DESKTOP"; \
-		read ans || ans=""; \
-		case "$$ans" in \
-			[yY]|[yY][eE][sS]) ;; \
-			*) DO_INSTALL=0; echo "Skipped installing $$DEST_DESKTOP" ;; \
-		esac; \
-	fi; \
-	if [ "$$DO_INSTALL" = "1" ]; then \
-		mkdir -p "$(DESTDIR)$(APPDIR)"; \
-		printf '[Desktop Entry]\nType=Application\nName=Markee\nComment=Simulated 72x16 24-bit RGB LED matrix display with HTTP API\nExec=%s/markee %%u\nTerminal=false\nCategories=Utility;\nMimeType=x-scheme-handler/markee;\n' "$(BINDIR)" > "$$DEST_DESKTOP"; \
-		chmod 0644 "$$DEST_DESKTOP"; \
-		if [ -z "$(DESTDIR)" ] && command -v update-desktop-database >/dev/null 2>&1; then \
-			update-desktop-database "$(APPDIR)" 2>/dev/null || true; \
-		fi; \
-		echo "Installed $$DEST_DESKTOP"; \
+	install -d "$(DESTDIR)$(APPDIR)"
+	sed 's|@BINDIR@|$(BINDIR)|g' packaging/linux/markee.desktop.in > "$(DESTDIR)$(APPDIR)/markee.desktop"
+	chmod 0644 "$(DESTDIR)$(APPDIR)/markee.desktop"
+	install -d "$(DESTDIR)$(ICONDIR)/scalable/apps"
+	install -m 0644 packaging/linux/markee.svg "$(DESTDIR)$(ICONDIR)/scalable/apps/markee.svg"
+	for s in 48 128 256; do \
+		install -d "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps"; \
+		install -m 0644 packaging/linux/markee-$$s.png "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps/markee.png"; \
+	done
+	@if [ -z "$(DESTDIR)" ]; then \
+		command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(APPDIR)" 2>/dev/null; \
+		command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$(ICONDIR)" 2>/dev/null; \
+		true; \
 	fi
 endif
 	@if [ -z "$(DESTDIR)" ]; then \
@@ -238,6 +234,8 @@ ifeq ($(UNAME_S),Darwin)
 	rm -rf "$(DESTDIR)$(APPDIR)/Markee.app"
 else ifeq ($(UNAME_S),Linux)
 	rm -f "$(DESTDIR)$(APPDIR)/markee.desktop"
+	rm -f "$(DESTDIR)$(ICONDIR)/scalable/apps/markee.svg"
+	for s in 48 128 256; do rm -f "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps/markee.png"; done
 	@if [ -z "$(DESTDIR)" ] && command -v update-desktop-database >/dev/null 2>&1; then \
 		update-desktop-database "$(APPDIR)" 2>/dev/null || true; \
 	fi

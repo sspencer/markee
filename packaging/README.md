@@ -43,6 +43,18 @@ sudo apt install ./build/markee_1.0.0_*.deb
 systemctl --user enable --now markee
 ```
 
+## Linux Desktop Integration
+
+`make install` (and the `.deb`) installs `markee.desktop` and the app icon (`packaging/linux/markee.svg`, plus 48/128/256 px PNGs) into the freedesktop locations, so Markee shows up in app launchers (GNOME, KDE, walker, rofi, …) with its own icon. The desktop entry is generated from `packaging/linux/markee.desktop.in` with the install's `BINDIR`. The Linux release tarball carries the same files under `share/`; copy that directory into `~/.local/share` (or `/usr/local/share`) to install them.
+
+To start Markee at login on a desktop without systemd user services, copy the desktop entry into `~/.config/autostart/`.
+
+The PNGs are rendered from the SVG; after editing it, regenerate them with:
+
+```bash
+for s in 48 128 256; do rsvg-convert -w $s -h $s packaging/linux/markee.svg -o packaging/linux/markee-$s.png; done
+```
+
 ## Release Tarball
 
 Build a portable `build/markee-<version>-<os>-<arch>.tar.gz`:
