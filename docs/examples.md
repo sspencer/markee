@@ -8,7 +8,7 @@ The screenshots are 72×16 frames read back from markee with `GET /frame?format=
 
 | | |
 |---|---|
-| **Status and alerts** | [claude_hook](#claude_hookpy) · [antigravity_hook](#antigravity_hookpy) · [markee-status skill](#skillsmarkee-status) · [run](#runpy) · [git_watch](#git_watchpy) · [pr_watch](#pr_watchpy) · [uptime](#uptimepy) · [log_watch](#log_watchpy) · [mcp_server](#mcp_serverpy) |
+| **Status and alerts** | [claude_hook](#claude_hookpy) · [antigravity_hook](#antigravity_hookpy) · [markee-status skill](#skillsmarkee-status) · [run](#runpy) · [git_watch](#git_watchpy) · [pr_watch](#pr_watchpy) · [uptime](#uptimepy) · [log_watch](#log_watchpy) · [notify_bridge](#notify_bridgepy) · [mcp_server](#mcp_serverpy) |
 | **Everyday info** | [led_clock](#led_clockpy) · [weather](#weatherpy) · [sky](#skypy) · [next_meeting](#next_meetingpy) · [pomodoro](#pomodoropy) · [now_playing](#now_playingpy) · [sysmon](#sysmonpy) · [carousel](#carouselpy) |
 | **Graphics and play** | [demo](#demopy) · [life](#lifepy) · [shapes](#shapespy) · [jump](#jumppy) · [ops.json](#opsjson) |
 
@@ -192,6 +192,33 @@ Follows a log file like `tail -F` (it survives rotation and truncation). When a 
 python3 examples/log_watch.py /var/log/system.log
 python3 examples/log_watch.py app.log --match "deploy (finished|failed)" --match " 5[0-9][0-9] "
 python3 examples/log_watch.py build.log --from-start --cooldown 30
+```
+
+### notify_bridge.py
+
+![notify_bridge.py: a "Build OK" banner with a cyan border](examples/notify_bridge.png)
+
+Linux only. Mirrors the desktop notifications other apps send (`notify-send`, browsers, chat and build tools) onto the display as transient banners, while your notification daemon keeps showing them as usual. It watches the session bus with `busctl --user monitor` (systemd), so it needs no D-Bus bindings. Critical notifications get a red border, twice the `--ttl` and a chime (`--critical-sound`); low-urgency ones are gray; long text scrolls. Volume/brightness OSD popups and notifications marked transient are skipped. `--ignore`/`--only` filter by app name, and `--dry-run` prints the banners instead of sending them.
+
+```bash
+python3 examples/notify_bridge.py
+python3 examples/notify_bridge.py --ignore Spotify --min-urgency normal --format "{app}: {summary}"
+```
+
+To run it at login, save this as `~/.config/systemd/user/markee-notify-bridge.service` (adjust the path) and run `systemctl --user enable --now markee-notify-bridge`:
+
+```ini
+[Unit]
+Description=Mirror desktop notifications onto markee
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/dev/markee/examples/notify_bridge.py
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target
 ```
 
 ### mcp_server.py
