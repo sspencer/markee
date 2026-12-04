@@ -115,7 +115,8 @@ static void print_usage(const char *prog) {
            "      --config <path>     Load defaults from an INI config file (default:\n"
            "                          ~/.config/markee/config.ini if present)\n"
            "      --no-config         Ignore ~/.config/markee/config.ini\n"
-           "      --save-position     Save window X,Y position to config file on exit\n"
+           "      --save-position     Remember the window position on exit and reopen there\n"
+           "                          ($XDG_STATE_HOME/markee/state.ini)\n"
            "  -h, --help              Show this help message and exit\n\n",
            prog,
            MARKEE_DEFAULT_WIDTH, MARKEE_DEFAULT_HEIGHT,

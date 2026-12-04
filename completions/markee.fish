@@ -60,7 +60,7 @@ complete -c markee -n "$__markee_no_sub" -l mute -l no-audio -d "Disable alert s
 complete -c markee -n "$__markee_no_sub" -l headless -d "Run API server without GUI window"
 complete -c markee -n "$__markee_no_sub" -l config -r -F -d "Load INI configuration file"
 complete -c markee -n "$__markee_no_sub" -l no-config -d "Skip default config file"
-complete -c markee -n "$__markee_no_sub" -l save-position -d "Save window position to config on exit"
+complete -c markee -n "$__markee_no_sub" -l save-position -d "Remember window position on exit (state.ini)"
 complete -c markee -n "$__markee_no_sub" -s h -l help -d "Show usage and exit"
 
 # Shared client subcommand connection flags

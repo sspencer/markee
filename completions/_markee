@@ -204,7 +204,7 @@ _markee() {
         '--headless[Run API server without GUI window]' \
         '--config[Load INI configuration file]:config file:_files' \
         '--no-config[Skip default config file]' \
-        '--save-position[Save final window position to config file on exit]' \
+        '--save-position[Remember the window position on exit (XDG state dir)]' \
         '(-h --help)'{-h,--help}'[Show help and exit]' \
         '1:subcommand:->subcmd'
 
