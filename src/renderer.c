@@ -567,6 +567,16 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
     snprintf(title, sizeof(title), "markee — %dx%d LED Display (http://%s:%u)",
              width, height, host ? host : MARKEE_DEFAULT_HOST, (unsigned)port);
 
+#if defined(__linux__)
+    /* GLFW's X11 backend only finds the diagonal resize cursors through an Xcursor theme, and it looks one
+     * up only when XCURSOR_THEME (or the Xcursor.theme resource) names it. Hyprland/XWayland sessions
+     * often leave it unset, so SetMouseCursor(MOUSE_CURSOR_RESIZE_NWSE/NESW) fails with GLFW error 65547
+     * "Standard cursor shape unavailable". Fall back to the system "default" theme. */
+    const char *xcursor_theme = getenv("XCURSOR_THEME");
+    if (!xcursor_theme || !*xcursor_theme) {
+        setenv("XCURSOR_THEME", "default", 1);
+    }
+#endif
     InitWindow(initial.window_w, initial.window_h, title);
 #if defined(__linux__)
     linux_set_x11_wm_class(opts->borderless);
