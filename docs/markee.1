@@ -15,7 +15,7 @@ HTTP/1.1 API (with Keep-Alive, open CORS, SSE events, and a built-in Web
 Playground at \fB/ui\fR).
 .PP
 When invoked with a client subcommand (\fBsay\fR, \fBnotify\fR, \fBgif\fR,
-\fBtimer\fR, \fBclock\fR, \fBalert\fR, \fBclear\fR, or \fBinfo\fR),
+\fBtimer\fR, \fBclock\fR, \fBalert\fR, \fBclear\fR, \fBdemo\fR, or \fBinfo\fR),
 .B markee
 acts as a CLI client talking to an already running instance.
 .SH OPTIONS
@@ -188,6 +188,9 @@ Play a synthesized alert sound. Supports \fB\-\-volume 0..100\fR.
 .TP
 .B clear
 Clear the display to black.
+.TP
+.BI "demo " "[on|off]"
+Start (default) or stop the built-in demo animation.
 .TP
 .B info
 Print JSON status and capabilities from \fBGET /info\fR.

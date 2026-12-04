@@ -12,7 +12,7 @@ _markee() {
         cword=$COMP_CWORD
     fi
 
-    local subcommands="say notify gif timer clock alert draw clear info discover"
+    local subcommands="say notify gif timer clock alert draw clear demo info discover"
     local server_opts="-r --resolution -z --zoom --square --circle -s --shape -m --monochrome --mono -H --host -p --port --token --label --no-label --advertise --advertise-name --bonjour --mdns --no-advertise --dpi --always-on-top --topmost --no-always-on-top --borderless --frameless --no-borderless --position --pos --corner --case --idle-dim --idle-brightness --wake-on-draw --no-wake-on-draw --demo --blank --mute --no-audio --headless --config --no-config --save-position -h --help"
 
     local positions="nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right"
@@ -29,7 +29,7 @@ _markee() {
     local subcmd=""
     if (( cword >= 2 )); then
         case "${words[1]}" in
-            say|notify|gif|timer|clock|alert|draw|clear|info|discover)
+            say|notify|gif|timer|clock|alert|draw|clear|demo|info|discover)
                 subcmd="${words[1]}"
                 ;;
         esac
@@ -129,6 +129,13 @@ _markee() {
                 ;;
             clear|info)
                 COMPREPLY=( $(compgen -W "$common_client" -- "$cur") )
+                ;;
+            demo)
+                if [[ "$cur" == -* ]]; then
+                    COMPREPLY=( $(compgen -W "$common_client" -- "$cur") )
+                else
+                    COMPREPLY=( $(compgen -W "on off" -- "$cur") )
+                fi
                 ;;
             discover)
                 COMPREPLY=( $(compgen -W "--timeout --json" -- "$cur") )

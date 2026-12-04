@@ -22,7 +22,7 @@
 bool cli_is_subcommand(const char *arg) {
     if (!arg || !*arg) return false;
     static const char *const CMDS[] = {
-        "say", "notify", "gif", "timer", "clock", "alert", "clear", "info", "draw", "discover"
+        "say", "notify", "gif", "timer", "clock", "alert", "clear", "demo", "info", "draw", "discover"
     };
     for (size_t i = 0; i < sizeof(CMDS) / sizeof(CMDS[0]); i++) {
         if (strcmp(arg, CMDS[i]) == 0) return true;
@@ -521,6 +521,19 @@ int cli_run(int argc, char **argv) {
     }
     if (strcmp(cmd, "clear") == 0) {
         return http_call(host, port, token, "POST", "/clear", NULL, NULL, 0);
+    }
+    if (strcmp(cmd, "demo") == 0) {
+        bool enable = true;
+        if (positional) {
+            if (strcasecmp(positional, "off") == 0 || strcasecmp(positional, "stop") == 0) {
+                enable = false;
+            } else if (strcasecmp(positional, "on") != 0 && strcasecmp(positional, "start") != 0) {
+                fprintf(stderr, "Usage: markee demo [on|off]\n");
+                return 1;
+            }
+        }
+        return http_call(host, port, token, "POST", enable ? "/demo?enabled=1" : "/demo?enabled=0",
+                         NULL, NULL, 0);
     }
     if (strcmp(cmd, "alert") == 0) {
         const char *snd = positional ? positional : (sound ? sound : "ding");

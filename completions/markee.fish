@@ -1,6 +1,6 @@
 # fish completion for markee
 
-set -l __markee_subcommands say notify gif timer clock alert draw clear info discover
+set -l __markee_subcommands say notify gif timer clock alert draw clear demo info discover
 set -l __markee_positions nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right
 set -l __markee_colors white warmwhite red green blue cyan magenta yellow amber orange purple pink black
 set -l __markee_cases white charcoal orange retro
@@ -22,6 +22,7 @@ complete -c markee -n "__fish_use_subcommand" -a clock -d "Display the built-in 
 complete -c markee -n "__fish_use_subcommand" -a alert -d "Play a synthesized alert sound"
 complete -c markee -n "__fish_use_subcommand" -a draw -d "Send a raw /draw JSON op list"
 complete -c markee -n "__fish_use_subcommand" -a clear -d "Clear the LED matrix to black"
+complete -c markee -n "__fish_use_subcommand" -a demo -d "Start or stop the built-in demo animation"
 complete -c markee -n "__fish_use_subcommand" -a info -d "Show server status and capabilities JSON"
 complete -c markee -n "__fish_use_subcommand" -a discover -d "Find mDNS/Bonjour markee displays on LAN"
 
@@ -133,6 +134,9 @@ complete -c markee -n "__fish_seen_subcommand_from alert" -l bell -d "Play bell 
 complete -c markee -n "__fish_seen_subcommand_from draw" -F
 complete -c markee -n "__fish_seen_subcommand_from draw" -l transition -x -a "$__markee_transitions" -d "Transition effect"
 complete -c markee -n "__fish_seen_subcommand_from draw" -l transition-ms -x -a "250 500 800 1000 2000" -d "Transition duration (50..5000 ms)"
+
+# demo
+complete -c markee -n "__fish_seen_subcommand_from demo" -a "on off" -d "Demo state"
 
 # discover
 complete -c markee -n "__fish_seen_subcommand_from discover" -l json -d "Output discovered displays as JSON"

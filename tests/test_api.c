@@ -2751,6 +2751,7 @@ static void test_widgets_api(void) {
         assert(cli_is_subcommand("clock"));
         assert(cli_is_subcommand("alert"));
         assert(cli_is_subcommand("clear"));
+        assert(cli_is_subcommand("demo"));
         assert(cli_is_subcommand("info"));
         assert(!cli_is_subcommand("--demo"));
 

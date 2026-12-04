@@ -142,6 +142,7 @@ static void print_usage(const char *prog) {
            "  %s alert [ding|chime|bell] [--volume 0..100]\n"
            "  %s draw [ops.json|-|'[...]'] [--transition T [--transition-ms MS]]   # raw /draw ops; stdin when piped\n"
            "  %s clear | info\n"
+           "  %s demo [on|off]   # start (default) or stop the built-in demo animation\n"
            "  %s discover [--timeout MS] [--json]   # find mDNS/Bonjour markee displays on LAN\n"
            "  (all accept -H/--host, -p/--port, --token, --label, --no-label, --discover[=NAME],\n"
            "   or MARKEE_HOST=auto, MARKEE_PORT, MARKEE_TOKEN, MARKEE_LABEL; else config.ini)\n\n"
@@ -151,7 +152,7 @@ static void print_usage(const char *prog) {
            "  %s -m \"#ffbf00\"              # Monochrome amber phosphor filter\n"
            "  %s -r 128x32 -z 0.75         # Custom 128x32 LED matrix at 0.75x zoom\n",
            prog, prog, prog, prog, prog, prog, prog, prog, prog,
-           prog, prog, prog, prog);
+           prog, prog, prog, prog, prog);
 }
 
 /* A shortcut press with no Ctrl/Cmd/Alt held, so Ctrl-S, Cmd-C and the like never trigger markee actions. */
