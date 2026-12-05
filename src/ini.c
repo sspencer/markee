@@ -55,6 +55,7 @@ void markee_config_defaults(MarkeeConfig *cfg) {
     cfg->tray = true;
     cfg->dock_icon = true;
     cfg->dock_icon_set = false;
+    cfg->live_dock_icon = true;
     cfg->all_spaces = false;
     cfg->pin_to_desktop = false;
     cfg->hide_from_capture = false;
@@ -518,6 +519,14 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
             } else {
                 cfg->dock_icon_set = true;
             }
+        } else if (strcasecmp(key, "live_dock_icon") == 0 || strcasecmp(key, "dock_preview") == 0) {
+            if (!parse_bool_val(val, &cfg->live_dock_icon)) {
+                cfg->live_dock_icon = def.live_dock_icon;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.live_dock_icon ? "true" : "false");
+                ok = false;
+            }
         } else if (strcasecmp(key, "all_spaces") == 0 || strcasecmp(key, "sticky") == 0) {
             if (!parse_bool_val(val, &cfg->all_spaces)) {
                 cfg->all_spaces = def.all_spaces;
@@ -661,7 +670,7 @@ static const char *canonical_key(const char *k) {
         {"layer", "layer_shell"}, {"dock", "dock_icon"}, {"sticky", "all_spaces"},
         {"desktop_widget", "pin_to_desktop"}, {"privacy", "hide_from_capture"},
         {"ghost", "click_through"}, {"snap", "snap_to_edges"}, {"hotkeys", "global_hotkeys"},
-        {"dark_brightness", "dark_mode_brightness"},
+        {"dark_brightness", "dark_mode_brightness"}, {"dock_preview", "live_dock_icon"},
     };
     for (size_t i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++) {
         if (strcasecmp(k, aliases[i][0]) == 0) return aliases[i][1];

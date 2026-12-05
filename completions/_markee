@@ -242,6 +242,8 @@ _markee() {
         '--no-tray[Hide tray / macOS menu bar icon]' \
         '--dock[macOS: show Dock icon]' \
         '--no-dock[macOS: hide Dock icon (menu-bar-only mode)]' \
+        '--live-dock-icon[macOS: show live LED preview in Dock icon]' \
+        '--no-live-dock-icon[macOS: use static app icon in Dock]' \
         '--config[Load INI configuration file]:config file:_files' \
         '--no-config[Skip default config file]' \
         '--save-position[Remember the window position on exit (XDG state dir)]' \

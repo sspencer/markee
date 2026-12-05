@@ -200,11 +200,38 @@ cat > "${OUT_APP}/Contents/Info.plist" <<EOF
   <array>
     <string>_markee._tcp</string>
   </array>
+  <key>NSAppleScriptEnabled</key>
+  <true/>
+  <key>OSAScriptingDefinition</key>
+  <string>Markee.sdef</string>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key>
+      <dict>
+        <key>default</key>
+        <string>Send to Markee</string>
+      </dict>
+      <key>NSMessage</key>
+      <string>sendToMarkee</string>
+      <key>NSPortName</key>
+      <string>Markee</string>
+      <key>NSSendTypes</key>
+      <array>
+        <string>public.utf8-plain-text</string>
+        <string>NSStringPboardType</string>
+        <string>public.png</string>
+        <string>com.compuserve.gif</string>
+        <string>public.file-url</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 EOF
 
 cp "${ROOT_DIR}/packaging/com.markee.display.plist" "${OUT_APP}/Contents/Resources/"
+cp "${ROOT_DIR}/packaging/Markee.sdef" "${OUT_APP}/Contents/Resources/"
 
 if [[ -n "${SIGN_ID}" ]]; then
   echo "Signing ${OUT_APP} with hardened runtime (${SIGN_ID})..."

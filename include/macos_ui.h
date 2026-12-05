@@ -40,6 +40,7 @@ typedef struct {
     bool hide_from_capture;   /* Set NSWindowSharingNone to hide from screen sharing/screenshots */
     bool click_through;       /* Set ignoresMouseEvents (temporarily lifted while holding Option) */
     bool global_hotkeys;      /* Register Carbon global hotkeys (Ctrl+Opt+M/G/Space/C) */
+    bool live_dock_icon;      /* Mirror live LED matrix onto NSApp.dockTile */
 } MarkeeMacUI;
 
 /* Register the markee:// Apple Event handler before InitWindow so cold-launch URLs are queued
@@ -114,5 +115,12 @@ void macos_ui_snap_to_edges(float body_x, float body_y, float body_w, float body
 
 /* Play a named macOS system alert sound (e.g. "Glass", "Ping") via NSSound. */
 void macos_ui_play_system_sound(const char *name, uint8_t volume, void *user);
+
+/* Enable or disable live LED matrix rendering on NSApp.dockTile. */
+void macos_ui_set_live_dock_icon(bool enabled);
+
+/* Per-frame lightweight sync for VoiceOver accessibility notifications and throttled live Dock tile updates. */
+void macos_ui_sync_frame(const uint8_t *rgb, int w, int h, uint8_t brightness,
+                         bool recording, double now_sec);
 
 #endif /* MARKEE_MACOS_UI_H */

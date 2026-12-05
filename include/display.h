@@ -153,6 +153,7 @@ typedef struct {
     MarkeeScrollState saved_scroll;
     MarkeeGifAnimState saved_gif;
     MarkeeWidgetState saved_widget;
+    char saved_accessible_text[256];
 } MarkeeNotifyState;
 
 typedef struct {
@@ -203,6 +204,7 @@ typedef struct {
     bool has_tick_time;
     double last_tick_time;
     double last_activity_time;
+    char accessible_text[256];          /* Human-readable summary for screen readers (VoiceOver) */
 } MarkeeDisplay;
 
 /* Initialize and destroy display state for the given resolution (width x height). */
@@ -286,6 +288,10 @@ void display_get_idle_dim(MarkeeDisplay *disp, double *timeout_sec,
                           uint8_t *idle_brightness, bool *is_dimmed);
 /* Reset idle-dim timer (e.g. when the OS wakes from sleep) without altering display pixels. */
 void display_touch_activity(MarkeeDisplay *disp);
+
+/* Human-readable description of what is currently shown on the matrix (for VoiceOver/accessibility). */
+void display_set_accessible_text_unlocked(MarkeeDisplay *disp, const char *text);
+bool display_get_accessible_text(MarkeeDisplay *disp, char *out, size_t out_size);
 
 /* Event ring buffer & long-poll / SSE wakeup helpers. */
 const char *display_event_type_name(MarkeeEventType type);

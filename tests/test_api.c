@@ -2945,6 +2945,13 @@ static void test_ini_config(void) {
            !cfg.global_hotkeys && cfg.dark_mode_brightness == 0);
     assert(!markee_config_parse_string("dark_mode_brightness = 150\n", &cfg, err, sizeof(err)));
     assert(cfg.dark_mode_brightness == 0);
+    assert(cfg.live_dock_icon == true);
+    assert(markee_config_parse_string("live_dock_icon = false\n", &cfg, err, sizeof(err)));
+    assert(!cfg.live_dock_icon);
+    assert(markee_config_parse_string("dock_preview = on\n", &cfg, err, sizeof(err)));
+    assert(cfg.live_dock_icon);
+    assert(!markee_config_parse_string("live_dock_icon = maybe\n", &cfg, err, sizeof(err)));
+    assert(cfg.live_dock_icon == true);
     assert(markee_config_parse_string("case = auto\nmonochrome = accent\n", &cfg, err, sizeof(err)));
     assert(cfg.case_theme == MARKEE_CASE_AUTO && cfg.mono_enabled && cfg.mono_accent);
     assert(markee_config_parse_string("monochrome = amber\n", &cfg, err, sizeof(err)));
@@ -2956,9 +2963,29 @@ static void test_ini_config(void) {
 #else
     assert(!markee_keychain_supported());
 #endif
-    /* Sleep/wake idle-dim touch helper resets dim state cleanly */
+    /* Sleep/wake idle-dim touch helper and VoiceOver accessible text tracking */
     MarkeeDisplay wake_disp;
-    assert(display_init(&wake_disp, 16, 8, false));
+    assert(display_init(&wake_disp, 72, 16, false));
+    char a11y[256] = {0};
+    assert(display_get_accessible_text(&wake_disp, a11y, sizeof(a11y)));
+    assert(strcmp(a11y, "Blank") == 0);
+    const char *a11y_ops = "[{\"op\":\"clear\"},{\"op\":\"text\",\"y\":1,\"text\":\"CI\",\"font\":\"3x5\"},"
+                           "{\"op\":\"text\",\"y\":8,\"text\":\"Build passed\",\"font\":\"6x8\"}]";
+    assert(draw_exec_json_ex(&wake_disp, a11y_ops, strlen(a11y_ops), 0.0, 0.0, NULL, NULL, 0));
+    assert(display_get_accessible_text(&wake_disp, a11y, sizeof(a11y)));
+    assert(strcmp(a11y, "CI — Build passed") == 0);
+    /* Transient notify updates accessible text and restores original on dismiss */
+    const char *notif_ops = "[{\"op\":\"clear\"},{\"op\":\"text\",\"y\":4,\"text\":\"Alert!\"}]";
+    assert(draw_exec_json_ex(&wake_disp, notif_ops, strlen(notif_ops), 5.0, 0.0, NULL, NULL, 0));
+    assert(display_get_accessible_text(&wake_disp, a11y, sizeof(a11y)));
+    assert(strcmp(a11y, "Alert!") == 0);
+    assert(display_notify_dismiss(&wake_disp));
+    assert(display_get_accessible_text(&wake_disp, a11y, sizeof(a11y)));
+    assert(strcmp(a11y, "CI — Build passed") == 0);
+    display_clear(&wake_disp, true);
+    assert(display_get_accessible_text(&wake_disp, a11y, sizeof(a11y)));
+    assert(strcmp(a11y, "Blank") == 0);
+
     display_set_idle_dim(&wake_disp, 10.0, 20);
     display_tick(&wake_disp, 1.0);
     display_tick(&wake_disp, 20.0);

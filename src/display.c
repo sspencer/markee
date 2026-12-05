@@ -367,6 +367,8 @@ void display_notify_begin_unlocked(MarkeeDisplay *disp, double ttl_sec) {
             memcpy(disp->notify.saved_pixels, disp->pixels, disp->frame_bytes);
         }
         disp->notify.saved_demo_active = disp->demo_active;
+        snprintf(disp->notify.saved_accessible_text, sizeof(disp->notify.saved_accessible_text),
+                 "%s", disp->accessible_text);
 
         disp->notify.saved_scroll = disp->scroll;
         disp->notify.saved_scroll.bg_pixels = disp->notify.saved_scroll_bg;
@@ -406,6 +408,8 @@ static void display_notify_restore_unlocked(MarkeeDisplay *disp) {
         memcpy(disp->pixels, disp->notify.saved_pixels, disp->frame_bytes);
     }
     disp->demo_active = disp->notify.saved_demo_active;
+    snprintf(disp->accessible_text, sizeof(disp->accessible_text),
+             "%s", disp->notify.saved_accessible_text);
 
     uint8_t *scroll_bg = disp->scroll.bg_pixels;
     disp->scroll = disp->notify.saved_scroll;
@@ -519,6 +523,8 @@ bool display_init(MarkeeDisplay *disp, int width, int height, bool start_demo) {
     disp->brightness = 100;
     disp->idle_brightness = 20;
     disp->demo_active = start_demo;
+    snprintf(disp->accessible_text, sizeof(disp->accessible_text), "%s",
+             start_demo ? "Demo animation" : "Blank");
     disp->next_event_id = 1;
     return true;
 
@@ -785,6 +791,7 @@ void display_clear(MarkeeDisplay *disp, bool stop_demo) {
     memset(disp->pixels, 0, disp->frame_bytes);
     if (stop_demo) {
         disp->demo_active = false;
+        display_set_accessible_text_unlocked(disp, "Blank");
         disp->frames_received++;
         display_push_event_unlocked(disp, MARKEE_EVT_FRAME, -1, -1, "clear");
     }
@@ -867,6 +874,7 @@ MarkeeResult display_set_raw_rgb(MarkeeDisplay *disp, const uint8_t *rgb, size_t
     memcpy(disp->pixels, rgb, disp->frame_bytes);
     if (stop_demo) {
         disp->demo_active = false;
+        display_set_accessible_text_unlocked(disp, "Image");
         disp->frames_received++;
         display_push_event_unlocked(disp, MARKEE_EVT_FRAME, -1, -1, "frame");
     }
@@ -968,6 +976,20 @@ void display_touch_activity(MarkeeDisplay *disp) {
     pthread_mutex_unlock(&disp->lock);
 }
 
+void display_set_accessible_text_unlocked(MarkeeDisplay *disp, const char *text) {
+    if (!disp) return;
+    snprintf(disp->accessible_text, sizeof(disp->accessible_text), "%s",
+             (text && *text) ? text : "Blank");
+}
+
+bool display_get_accessible_text(MarkeeDisplay *disp, char *out, size_t out_size) {
+    if (!disp || !out || out_size == 0) return false;
+    pthread_mutex_lock(&disp->lock);
+    snprintf(out, out_size, "%s", disp->accessible_text[0] ? disp->accessible_text : "Blank");
+    pthread_mutex_unlock(&disp->lock);
+    return true;
+}
+
 uint8_t display_get_brightness(MarkeeDisplay *disp) {
     if (!disp) return 100;
     pthread_mutex_lock(&disp->lock);
@@ -1005,6 +1027,7 @@ void display_set_demo(MarkeeDisplay *disp, bool active) {
     pthread_mutex_lock(&disp->lock);
     if (active) {
         stop_active_unlocked(disp);
+        display_set_accessible_text_unlocked(disp, "Demo animation");
     }
     disp->demo_active = active;
     pthread_mutex_unlock(&disp->lock);
@@ -1229,6 +1252,7 @@ MarkeeResult display_load_gif_ex(MarkeeDisplay *disp, const uint8_t *gif_data, s
     }
 
     disp->demo_active = false;
+    display_set_accessible_text_unlocked(disp, "Animated GIF");
     disp->frames_received++;
     display_push_event_unlocked(disp, MARKEE_EVT_FRAME, -1, -1, "animate");
     pthread_mutex_unlock(&disp->lock);
@@ -1400,6 +1424,12 @@ static void render_widget_unlocked(MarkeeDisplay *disp, double time_sec) {
         tx = W->has_x ? (W->x - tw) : (disp->width - tw);
     }
     draw_render_text_buf(disp->pixels, disp->width, disp->height, tx, W->y, text, W->font, col);
+    {
+        char a11y[64];
+        snprintf(a11y, sizeof(a11y), "%s: %s",
+                 W->type == MARKEE_WIDGET_CLOCK ? "Clock" : "Timer", text);
+        display_set_accessible_text_unlocked(disp, a11y);
+    }
 
     if (draw_bar && disp->height >= 2) {
         int bar_w = (int)lround(frac * (double)disp->width);

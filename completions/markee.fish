@@ -79,6 +79,8 @@ complete -c markee -n "$__markee_no_sub" -l tray -d "Show tray / macOS menu bar 
 complete -c markee -n "$__markee_no_sub" -l no-tray -d "Hide tray / macOS menu bar icon"
 complete -c markee -n "$__markee_no_sub" -l dock -d "macOS: show Dock icon"
 complete -c markee -n "$__markee_no_sub" -l no-dock -d "macOS: hide Dock icon (menu-bar-only mode)"
+complete -c markee -n "$__markee_no_sub" -l live-dock-icon -d "macOS: show live LED preview in Dock icon"
+complete -c markee -n "$__markee_no_sub" -l no-live-dock-icon -d "macOS: use static app icon in Dock"
 complete -c markee -n "$__markee_no_sub" -l config -r -F -d "Load INI configuration file"
 complete -c markee -n "$__markee_no_sub" -l no-config -d "Skip default config file"
 complete -c markee -n "$__markee_no_sub" -l save-position -d "Remember window position on exit (state.ini)"

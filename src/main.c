@@ -138,6 +138,7 @@ static void print_usage(const char *prog) {
            "      --no-tray           Do not show a tray / menu bar icon (Linux StatusNotifierItem,\n"
            "                          macOS menu bar; --tray re-enables it over config.ini)\n"
            "      --no-dock           macOS: hide the Dock icon (menu-bar-only mode; --dock re-enables)\n"
+           "      --no-live-dock-icon macOS: use static app icon instead of live LED preview in Dock\n"
            "      --save-position     Remember the window position on exit and reopen there\n"
            "                          ($XDG_STATE_HOME/markee/state.ini)\n"
            "  -h, --help              Show this help message and exit\n\n");
@@ -228,6 +229,7 @@ typedef struct {
     bool *save_position;
     bool *show_tray;
     bool *show_dock;
+    bool *live_dock_icon;
     bool borderless;
     bool native_app;
     bool *mono_accent;
@@ -579,6 +581,9 @@ static void apply_live_setting(const char *key, void *user) {
         *app->show_tray = c.tray;
         *app->show_dock = c.dock_icon;
         macos_ui_apply_app_mode(*app->show_dock, *app->show_tray);
+    } else if (strcmp(key, "live_dock_icon") == 0) {
+        *app->live_dock_icon = c.live_dock_icon;
+        macos_ui_set_live_dock_icon(*app->live_dock_icon);
     } else if (strcmp(key, "hide_from_capture") == 0 || strcmp(key, "click_through") == 0) {
         *app->hide_from_capture = c.hide_from_capture;
         *app->click_through = c.click_through;
@@ -718,6 +723,7 @@ int main(int argc, char **argv) {
     bool show_tray = cfg.tray;
     bool show_dock = cfg.dock_icon;
     bool dock_explicit = cfg.dock_icon_set;
+    bool live_dock_icon = cfg.live_dock_icon;
     bool all_spaces = cfg.all_spaces;
     bool pin_to_desktop = cfg.pin_to_desktop;
     bool hide_from_capture = cfg.hide_from_capture;
@@ -915,6 +921,10 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--no-dock") == 0) {
             show_dock = false;
             dock_explicit = true;
+        } else if (strcmp(argv[i], "--live-dock-icon") == 0) {
+            live_dock_icon = true;
+        } else if (strcmp(argv[i], "--no-live-dock-icon") == 0) {
+            live_dock_icon = false;
         } else if (strcmp(argv[i], "--all-spaces") == 0) {
             all_spaces = true;
         } else if (strcmp(argv[i], "--no-all-spaces") == 0) {
@@ -1130,6 +1140,7 @@ int main(int argc, char **argv) {
             .save_position = &save_position,
             .show_tray = &show_tray,
             .show_dock = &show_dock,
+            .live_dock_icon = &live_dock_icon,
             .borderless = borderless,
             .native_app = false,
             .mono_accent = &mono_accent,
@@ -1200,6 +1211,7 @@ int main(int argc, char **argv) {
             .save_position = &save_position,
             .show_tray = &show_tray,
             .show_dock = &show_dock,
+            .live_dock_icon = &live_dock_icon,
             .borderless = borderless,
             .native_app = false,
             .mono_accent = &mono_accent,
@@ -1233,12 +1245,14 @@ int main(int argc, char **argv) {
             .hide_from_capture = hide_from_capture,
             .click_through = click_through,
             .global_hotkeys = global_hotkeys,
+            .live_dock_icon = live_dock_icon,
         };
         macos_ui_install(&mac_ui);
         native_app = macos_ui_is_native_app();
         app.native_app = native_app;
 #else
         (void)dock_explicit;
+        (void)live_dock_icon;
         (void)snap_to_edges;
         (void)global_hotkeys;
         (void)dark_mode_brightness;
@@ -1398,6 +1412,11 @@ int main(int argc, char **argv) {
                 struct timespec idle_ts = {.tv_sec = 0, .tv_nsec = 50000000L}; /* 20 Hz poll while occluded/locked */
                 nanosleep(&idle_ts, NULL);
                 continue;
+            }
+            {
+                bool rec_now = false;
+                display_get_record_status(&display, &rec_now, NULL, NULL, NULL);
+                macos_ui_sync_frame(frame_buf, width, height, brightness, rec_now, now);
             }
 #endif
             renderer_frame_draw(&layout, frame_buf, brightness);

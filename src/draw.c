@@ -2039,6 +2039,43 @@ bool draw_exec_json_ex(MarkeeDisplay *disp, const char *json_body, size_t json_l
             staged_gifs.count = 0;
         }
         disp->demo_active = false;
+        {
+            char a11y[256] = {0};
+            size_t alen = 0;
+            bool only_clear = true;
+            for (size_t i = 0; i < root->u.arr.count; i++) {
+                const JsonValue *item = root->u.arr.items[i];
+                if (!item || item->type != JSON_OBJECT) continue;
+                const char *op = json_as_string(json_obj_get(item, "op"));
+                if (!op) continue;
+                if (strcmp(op, "clear") != 0) only_clear = false;
+                if (strcmp(op, "text") == 0) {
+                    const char *t = json_as_string(json_obj_get(item, "text"));
+                    if (t && *t) {
+                        int n = snprintf(a11y + alen, sizeof(a11y) - alen, "%s%s",
+                                         alen > 0 ? " — " : "", t);
+                        if (n > 0) {
+                            size_t avail = sizeof(a11y) - 1 - alen;
+                            alen += (size_t)n < avail ? (size_t)n : avail;
+                        }
+                    }
+                }
+            }
+            if (!a11y[0]) {
+                if (disp->widget.type == MARKEE_WIDGET_CLOCK) {
+                    snprintf(a11y, sizeof(a11y), "Clock");
+                } else if (disp->widget.type == MARKEE_WIDGET_COUNTDOWN) {
+                    snprintf(a11y, sizeof(a11y), "Timer");
+                } else if (disp->gif.active) {
+                    snprintf(a11y, sizeof(a11y), "Animated GIF");
+                } else if (only_clear) {
+                    snprintf(a11y, sizeof(a11y), "Blank");
+                } else {
+                    snprintf(a11y, sizeof(a11y), "Graphics");
+                }
+            }
+            display_set_accessible_text_unlocked(disp, a11y);
+        }
         disp->frames_received++;
         display_push_event_unlocked(disp, MARKEE_EVT_FRAME, -1, -1,
                                     ttl_sec > 0.0 ? "notify" : "draw");

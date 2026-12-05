@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<dictionary title="Markee Terminology">
+  <suite name="Markee Suite" code="MRKE" description="Commands for controlling the Markee virtual LED matrix display.">
+
+    <command name="say" code="MRKEsay_" description="Display text on the LED matrix.">
+      <cocoa class="MarkeeSayScriptCommand"/>
+      <direct-parameter type="text" description="The text to display."/>
+      <parameter name="color" code="colr" type="text" optional="yes" description="Text color (name or hex without #).">
+        <cocoa key="color"/>
+      </parameter>
+      <parameter name="background" code="bgcl" type="text" optional="yes" description="Background color (name or hex without #).">
+        <cocoa key="bg"/>
+      </parameter>
+      <parameter name="font" code="fntn" type="text" optional="yes" description="Bitmap font (3x5, 4x6, 5x7, 6x8, 8x8, prop).">
+        <cocoa key="font"/>
+      </parameter>
+      <parameter name="label" code="lblt" type="text" optional="yes" description="Small header label shown above the text.">
+        <cocoa key="label"/>
+      </parameter>
+      <parameter name="scrolling" code="scrl" type="boolean" optional="yes" description="Scroll text horizontally across the display.">
+        <cocoa key="scroll"/>
+      </parameter>
+      <parameter name="sound" code="sndn" type="text" optional="yes" description="Alert sound (ding, chime, bell, macOS system sound, or melody).">
+        <cocoa key="sound"/>
+      </parameter>
+    </command>
+
+    <command name="notify" code="MRKEnoti" description="Show a temporary notification banner that restores the previous display.">
+      <cocoa class="MarkeeNotifyScriptCommand"/>
+      <direct-parameter type="text" description="The notification message."/>
+      <parameter name="duration" code="ttls" type="real" optional="yes" description="Display duration in seconds (default 5).">
+        <cocoa key="ttl"/>
+      </parameter>
+      <parameter name="color" code="colr" type="text" optional="yes" description="Text color.">
+        <cocoa key="color"/>
+      </parameter>
+      <parameter name="background" code="bgcl" type="text" optional="yes" description="Background color.">
+        <cocoa key="bg"/>
+      </parameter>
+      <parameter name="border" code="brdr" type="text" optional="yes" description="Border color.">
+        <cocoa key="border"/>
+      </parameter>
+      <parameter name="sound" code="sndn" type="text" optional="yes" description="Alert sound to play.">
+        <cocoa key="sound"/>
+      </parameter>
+    </command>
+
+    <command name="clear display" code="MRKEclrd" description="Clear the LED matrix to black.">
+      <cocoa class="MarkeeClearScriptCommand"/>
+    </command>
+
+    <command name="show clock" code="MRKEclck" description="Show the live digital clock widget.">
+      <cocoa class="MarkeeClockScriptCommand"/>
+      <parameter name="format" code="cfmt" type="text" optional="yes" description="Clock format: 24h, 24hm, 12h, or 12hm.">
+        <cocoa key="format"/>
+      </parameter>
+      <parameter name="color" code="colr" type="text" optional="yes" description="Clock text color.">
+        <cocoa key="color"/>
+      </parameter>
+      <parameter name="background" code="bgcl" type="text" optional="yes" description="Background color.">
+        <cocoa key="bg"/>
+      </parameter>
+    </command>
+
+    <command name="start timer" code="MRKEtimr" description="Start a countdown timer on the display.">
+      <cocoa class="MarkeeTimerScriptCommand"/>
+      <direct-parameter type="text" description="Duration string such as 5m, 90s, or 1h30m."/>
+      <parameter name="color" code="colr" type="text" optional="yes" description="Timer text color.">
+        <cocoa key="color"/>
+      </parameter>
+      <parameter name="background" code="bgcl" type="text" optional="yes" description="Background color.">
+        <cocoa key="bg"/>
+      </parameter>
+      <parameter name="sound" code="sndn" type="text" optional="yes" description="Alert sound to play when the timer finishes.">
+        <cocoa key="sound"/>
+      </parameter>
+      <parameter name="progress bar" code="pbar" type="boolean" optional="yes" description="Show the bottom progress bar (default true).">
+        <cocoa key="bar"/>
+      </parameter>
+    </command>
+
+    <command name="play alert" code="MRKEalrt" description="Play a synthesized alert, macOS system sound, or melody.">
+      <cocoa class="MarkeeAlertScriptCommand"/>
+      <direct-parameter type="text" optional="yes" description="Sound name (ding, chime, bell, Glass, Ping, ...) or melody."/>
+      <parameter name="volume" code="volm" type="integer" optional="yes" description="Volume from 0 to 100.">
+        <cocoa key="volume"/>
+      </parameter>
+    </command>
+
+    <command name="set brightness" code="MRKEbrgt" description="Set LED display brightness (0 to 100).">
+      <cocoa class="MarkeeBrightnessScriptCommand"/>
+      <direct-parameter type="integer" description="Brightness percentage (0 to 100)."/>
+    </command>
+
+    <command name="toggle demo" code="MRKEdemo" description="Start, stop, or toggle the built-in demo animation.">
+      <cocoa class="MarkeeDemoScriptCommand"/>
+      <parameter name="active" code="actv" type="boolean" optional="yes" description="True to start demo, false to stop; omit to toggle.">
+        <cocoa key="active"/>
+      </parameter>
+    </command>
+
+  </suite>
+</dictionary>

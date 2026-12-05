@@ -45,6 +45,11 @@ static id gGlobalFlagsMonitor;
 static id gLocalFlagsMonitor;
 static EventHandlerRef gHotKeyHandler;
 static EventHotKeyRef gHotKeys[4];
+static BOOL gLiveDockIcon = YES;
+static double gLastDockUpdate = -1.0;
+static uint64_t gLastDockHash = 0;
+static BOOL gLastDockRecBadge = NO;
+static char gLastAccessibleText[256];
 static NSMutableArray<NSString *> *gPendingURLs;
 static NSMutableArray<NSString *> *gPendingFiles;
 
@@ -1040,6 +1045,7 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
         @[NSGridCell.emptyContentView, _loginItemApproveBtn],
         @[[self label:@"Presence:"], _trayCheck],
         [self checkRow:_dockCheck],
+        [self checkRow:[self check:@"Show live LED preview in Dock icon" key:@"live_dock_icon" on:_cfg.live_dock_icon]],
         @[NSGridCell.emptyContentView, [self note:@"At least one of Menu Bar or Dock stays enabled so Settings and Quit stay reachable."]],
         @[[self label:@"At startup:"], [self check:@"Play the demo animation" key:@"demo" on:_cfg.start_demo]],
         [self checkRow:[self check:@"Mute alert sounds" key:@"mute" on:_cfg.mute]],
@@ -1651,6 +1657,10 @@ static void (*gOrigCopy)(id, SEL, id);
 static void (*gOrigPaste)(id, SEL, id);
 static BOOL (*gOrigValidateMenuItem)(id, SEL, NSMenuItem *);
 static void (*gOrigMagnify)(id, SEL, NSEvent *);
+static BOOL (*gOrigIsA11yElem)(id, SEL);
+static NSAccessibilityRole (*gOrigA11yRole)(id, SEL);
+static NSString *(*gOrigA11yLabel)(id, SEL);
+static id (*gOrigA11yValue)(id, SEL);
 static NSMenu *(*gOrigDockMenu)(id, SEL, NSApplication *);
 static void (*gOrigOpenFiles)(id, SEL, NSApplication *, NSArray<NSString *> *);
 
@@ -1695,6 +1705,32 @@ static void markee_viewMagnify(id self, SEL _cmd, NSEvent *event) {
         return;
     }
     if (gOrigMagnify) gOrigMagnify(self, _cmd, event);
+}
+
+static BOOL markee_isAccessibilityElement(id self, SEL _cmd) {
+    if (self == gDisplayContentView) return YES;
+    return gOrigIsA11yElem ? gOrigIsA11yElem(self, _cmd) : NO;
+}
+
+static NSAccessibilityRole markee_accessibilityRole(id self, SEL _cmd) {
+    if (self == gDisplayContentView) return NSAccessibilityStaticTextRole;
+    return gOrigA11yRole ? gOrigA11yRole(self, _cmd) : NSAccessibilityUnknownRole;
+}
+
+static NSString *markee_accessibilityLabel(id self, SEL _cmd) {
+    if (self == gDisplayContentView) return @"Markee LED Display";
+    return gOrigA11yLabel ? gOrigA11yLabel(self, _cmd) : nil;
+}
+
+static id markee_accessibilityValue(id self, SEL _cmd) {
+    if (self == gDisplayContentView) {
+        char buf[256] = {0};
+        if (gUI.display && display_get_accessible_text(gUI.display, buf, sizeof(buf))) {
+            return @(buf);
+        }
+        return @"Blank";
+    }
+    return gOrigA11yValue ? gOrigA11yValue(self, _cmd) : nil;
 }
 
 static NSDragOperation markee_draggingEntered(id self, SEL _cmd, id<NSDraggingInfo> sender) {
@@ -1800,6 +1836,14 @@ static void installWindowAndDelegateHooks(void) {
                    (IMP *)&gOrigValidateMenuItem);
         hookMethod(viewCls, @selector(magnifyWithEvent:), (IMP)markee_viewMagnify, "v@:@",
                    (IMP *)&gOrigMagnify);
+        hookMethod(viewCls, @selector(isAccessibilityElement), (IMP)markee_isAccessibilityElement, "B@:",
+                   (IMP *)&gOrigIsA11yElem);
+        hookMethod(viewCls, @selector(accessibilityRole), (IMP)markee_accessibilityRole, "@@:",
+                   (IMP *)&gOrigA11yRole);
+        hookMethod(viewCls, @selector(accessibilityLabel), (IMP)markee_accessibilityLabel, "@@:",
+                   (IMP *)&gOrigA11yLabel);
+        hookMethod(viewCls, @selector(accessibilityValue), (IMP)markee_accessibilityValue, "@@:",
+                   (IMP *)&gOrigA11yValue);
         [gDisplayContentView registerForDraggedTypes:@[
             NSPasteboardTypeFileURL,
             @"com.compuserve.gif",
@@ -2129,6 +2173,351 @@ void macos_ui_play_system_sound(const char *name, uint8_t volume, void *user) {
     [snd play];
 }
 
+#pragma mark - macOS Services Provider ("Send to Markee")
+
+@interface MarkeeServicesProvider : NSObject
+- (void)sendToMarkee:(NSPasteboard *)pboard userData:(NSString *)userData error:(NSString **)error;
+@end
+
+@implementation MarkeeServicesProvider
+- (void)sendToMarkee:(NSPasteboard *)pboard userData:(NSString *)userData error:(NSString **)error {
+    (void)userData;
+    if (!loadPasteboardToDisplay(pboard)) {
+        if (error) *error = @"Markee could not display the selected content.";
+    }
+}
+@end
+
+static MarkeeServicesProvider *gServicesProvider;
+
+#pragma mark - AppleScript Commands (Markee.sdef)
+
+static NSString *stripLeadingHash(NSString *s) {
+    if (![s isKindOfClass:NSString.class]) return nil;
+    NSString *t = trimmed(s);
+    if ([t hasPrefix:@"#"]) t = [t substringFromIndex:1];
+    return t.length ? t : nil;
+}
+
+static id dispatchScriptURL(NSString *action, NSArray<NSURLQueryItem *> *items, NSScriptCommand *cmd) {
+    if (!gUI.open_url) {
+        cmd.scriptErrorNumber = errOSAGeneralError;
+        cmd.scriptErrorString = @"Markee display is not ready.";
+        return nil;
+    }
+    NSURLComponents *comp = [NSURLComponents new];
+    comp.scheme = @"markee";
+    comp.host = action;
+    if (items.count) comp.queryItems = items;
+    NSString *urlStr = comp.URL.absoluteString;
+    if (!urlStr.length) {
+        cmd.scriptErrorNumber = errOSAGeneralError;
+        cmd.scriptErrorString = @"Could not build markee:// command URL.";
+        return nil;
+    }
+    gUI.open_url(urlStr.UTF8String, gUI.user);
+    return nil;
+}
+
+static void addStrParam(NSMutableArray<NSURLQueryItem *> *items, NSString *name, id val, BOOL isColor) {
+    if (![val isKindOfClass:NSString.class]) return;
+    NSString *s = isColor ? stripLeadingHash((NSString *)val) : trimmed((NSString *)val);
+    if (s.length) [items addObject:[NSURLQueryItem queryItemWithName:name value:s]];
+}
+
+@interface MarkeeSayScriptCommand : NSScriptCommand
+@end
+@implementation MarkeeSayScriptCommand
+- (id)performDefaultImplementation {
+    NSString *text = [self.directParameter isKindOfClass:NSString.class] ? (NSString *)self.directParameter : nil;
+    if (!text.length) {
+        self.scriptErrorNumber = errOSAGeneralError;
+        self.scriptErrorString = @"Missing text to display.";
+        return nil;
+    }
+    NSDictionary *args = self.evaluatedArguments;
+    NSMutableArray<NSURLQueryItem *> *q = [NSMutableArray array];
+    [q addObject:[NSURLQueryItem queryItemWithName:@"text" value:text]];
+    addStrParam(q, @"color", args[@"color"], YES);
+    addStrParam(q, @"bg", args[@"bg"], YES);
+    addStrParam(q, @"font", args[@"font"], NO);
+    addStrParam(q, @"label", args[@"label"], NO);
+    addStrParam(q, @"sound", args[@"sound"], NO);
+    if ([args[@"scroll"] isKindOfClass:NSNumber.class]) {
+        [q addObject:[NSURLQueryItem queryItemWithName:@"scroll"
+                                                 value:[(NSNumber *)args[@"scroll"] boolValue] ? @"true" : @"false"]];
+    }
+    return dispatchScriptURL(@"say", q, self);
+}
+@end
+
+@interface MarkeeNotifyScriptCommand : NSScriptCommand
+@end
+@implementation MarkeeNotifyScriptCommand
+- (id)performDefaultImplementation {
+    NSString *text = [self.directParameter isKindOfClass:NSString.class] ? (NSString *)self.directParameter : nil;
+    if (!text.length) {
+        self.scriptErrorNumber = errOSAGeneralError;
+        self.scriptErrorString = @"Missing notification text.";
+        return nil;
+    }
+    NSDictionary *args = self.evaluatedArguments;
+    NSMutableArray<NSURLQueryItem *> *q = [NSMutableArray array];
+    [q addObject:[NSURLQueryItem queryItemWithName:@"text" value:text]];
+    if ([args[@"ttl"] isKindOfClass:NSNumber.class]) {
+        [q addObject:[NSURLQueryItem queryItemWithName:@"ttl"
+                                                 value:[NSString stringWithFormat:@"%.2f", [(NSNumber *)args[@"ttl"] doubleValue]]]];
+    }
+    addStrParam(q, @"color", args[@"color"], YES);
+    addStrParam(q, @"bg", args[@"bg"], YES);
+    addStrParam(q, @"border", args[@"border"], YES);
+    addStrParam(q, @"sound", args[@"sound"], NO);
+    return dispatchScriptURL(@"notify", q, self);
+}
+@end
+
+@interface MarkeeClearScriptCommand : NSScriptCommand
+@end
+@implementation MarkeeClearScriptCommand
+- (id)performDefaultImplementation {
+    return dispatchScriptURL(@"clear", @[], self);
+}
+@end
+
+@interface MarkeeClockScriptCommand : NSScriptCommand
+@end
+@implementation MarkeeClockScriptCommand
+- (id)performDefaultImplementation {
+    NSDictionary *args = self.evaluatedArguments;
+    NSMutableArray<NSURLQueryItem *> *q = [NSMutableArray array];
+    addStrParam(q, @"format", args[@"format"], NO);
+    addStrParam(q, @"color", args[@"color"], YES);
+    addStrParam(q, @"bg", args[@"bg"], YES);
+    return dispatchScriptURL(@"clock", q, self);
+}
+@end
+
+@interface MarkeeTimerScriptCommand : NSScriptCommand
+@end
+@implementation MarkeeTimerScriptCommand
+- (id)performDefaultImplementation {
+    NSString *dur = [self.directParameter isKindOfClass:NSString.class] ? (NSString *)self.directParameter : nil;
+    if (!dur.length) {
+        self.scriptErrorNumber = errOSAGeneralError;
+        self.scriptErrorString = @"Missing timer duration (e.g. \"5m\").";
+        return nil;
+    }
+    NSDictionary *args = self.evaluatedArguments;
+    NSMutableArray<NSURLQueryItem *> *q = [NSMutableArray array];
+    [q addObject:[NSURLQueryItem queryItemWithName:@"duration" value:dur]];
+    addStrParam(q, @"color", args[@"color"], YES);
+    addStrParam(q, @"bg", args[@"bg"], YES);
+    addStrParam(q, @"sound", args[@"sound"], NO);
+    if ([args[@"bar"] isKindOfClass:NSNumber.class]) {
+        [q addObject:[NSURLQueryItem queryItemWithName:@"bar"
+                                                 value:[(NSNumber *)args[@"bar"] boolValue] ? @"true" : @"false"]];
+    }
+    return dispatchScriptURL(@"timer", q, self);
+}
+@end
+
+@interface MarkeeAlertScriptCommand : NSScriptCommand
+@end
+@implementation MarkeeAlertScriptCommand
+- (id)performDefaultImplementation {
+    NSDictionary *args = self.evaluatedArguments;
+    NSMutableArray<NSURLQueryItem *> *q = [NSMutableArray array];
+    if ([self.directParameter isKindOfClass:NSString.class]) {
+        addStrParam(q, @"sound", self.directParameter, NO);
+    }
+    if ([args[@"volume"] isKindOfClass:NSNumber.class]) {
+        [q addObject:[NSURLQueryItem queryItemWithName:@"volume"
+                                                 value:[NSString stringWithFormat:@"%ld", (long)[(NSNumber *)args[@"volume"] integerValue]]]];
+    }
+    return dispatchScriptURL(@"alert", q, self);
+}
+@end
+
+@interface MarkeeBrightnessScriptCommand : NSScriptCommand
+@end
+@implementation MarkeeBrightnessScriptCommand
+- (id)performDefaultImplementation {
+    if (![self.directParameter isKindOfClass:NSNumber.class]) {
+        self.scriptErrorNumber = errOSAGeneralError;
+        self.scriptErrorString = @"Expected integer brightness 0..100.";
+        return nil;
+    }
+    long b = [(NSNumber *)self.directParameter integerValue];
+    NSURLQueryItem *v = [NSURLQueryItem queryItemWithName:@"value"
+                                                    value:[NSString stringWithFormat:@"%ld", b]];
+    return dispatchScriptURL(@"brightness", @[v], self);
+}
+@end
+
+@interface MarkeeDemoScriptCommand : NSScriptCommand
+@end
+@implementation MarkeeDemoScriptCommand
+- (id)performDefaultImplementation {
+    NSDictionary *args = self.evaluatedArguments;
+    NSMutableArray<NSURLQueryItem *> *q = [NSMutableArray array];
+    if ([args[@"active"] isKindOfClass:NSNumber.class]) {
+        [q addObject:[NSURLQueryItem queryItemWithName:@"active"
+                                                 value:[(NSNumber *)args[@"active"] boolValue] ? @"true" : @"false"]];
+    }
+    return dispatchScriptURL(@"demo", q, self);
+}
+@end
+
+#pragma mark - Live Dock Tile Preview (NSDockTile)
+
+@interface MarkeeDockTileView : NSView
+- (void)updateWithRGB:(const uint8_t *)rgb width:(int)w height:(int)h brightness:(uint8_t)brightness recording:(BOOL)rec;
+@end
+
+@implementation MarkeeDockTileView {
+    NSData *_rgbaData;
+    int _w;
+    int _h;
+    BOOL _recording;
+}
+
+- (void)updateWithRGB:(const uint8_t *)rgb width:(int)w height:(int)h brightness:(uint8_t)brightness recording:(BOOL)rec {
+    if (!rgb || w <= 0 || h <= 0) return;
+    size_t n = (size_t)w * (size_t)h;
+    NSMutableData *buf = [NSMutableData dataWithLength:n * 4];
+    uint8_t *dst = (uint8_t *)buf.mutableBytes;
+    const unsigned bscale = (unsigned)brightness;
+    for (size_t i = 0; i < n; i++) {
+        dst[i * 4 + 0] = (uint8_t)(((unsigned)rgb[i * 3 + 0] * bscale) / 100U);
+        dst[i * 4 + 1] = (uint8_t)(((unsigned)rgb[i * 3 + 1] * bscale) / 100U);
+        dst[i * 4 + 2] = (uint8_t)(((unsigned)rgb[i * 3 + 2] * bscale) / 100U);
+        dst[i * 4 + 3] = 255;
+    }
+    _rgbaData = buf;
+    _w = w;
+    _h = h;
+    _recording = rec;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect bounds = self.bounds;
+    // Match Apple's macOS icon squircle grid (100/1024 margin).
+    CGFloat pad = bounds.size.width * 0.095;
+    NSRect body = NSInsetRect(bounds, pad, pad);
+    CGFloat radius = body.size.width * 0.22;
+
+    NSBezierPath *bezel = [NSBezierPath bezierPathWithRoundedRect:body xRadius:radius yRadius:radius];
+    [[NSColor colorWithSRGBRed:0.16 green:0.16 blue:0.18 alpha:1.0] setFill];
+    [bezel fill];
+    [[NSColor colorWithSRGBRed:0.32 green:0.32 blue:0.36 alpha:0.9] setStroke];
+    bezel.lineWidth = 2.0;
+    [bezel stroke];
+
+    NSRect cavity = NSInsetRect(body, body.size.width * 0.085, body.size.height * 0.24);
+    NSBezierPath *panel = [NSBezierPath bezierPathWithRoundedRect:cavity xRadius:8.0 yRadius:8.0];
+    [NSColor.blackColor setFill];
+    [panel fill];
+
+    if (_rgbaData && _w > 0 && _h > 0) {
+        CGDataProviderRef prov = CGDataProviderCreateWithCFData((__bridge CFDataRef)_rgbaData);
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGImageRef img = CGImageCreate((size_t)_w, (size_t)_h, 8, 32, (size_t)_w * 4, cs,
+                                       (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big,
+                                       prov, NULL, false, kCGRenderingIntentDefault);
+        CGColorSpaceRelease(cs);
+        CGDataProviderRelease(prov);
+        if (img) {
+            NSRect inner = NSInsetRect(cavity, 4.0, 4.0);
+            CGFloat sx = inner.size.width / (CGFloat)_w;
+            CGFloat sy = inner.size.height / (CGFloat)_h;
+            CGFloat scale = sx < sy ? sx : sy;
+            CGFloat rw = (CGFloat)_w * scale;
+            CGFloat rh = (CGFloat)_h * scale;
+            CGRect dest = CGRectMake(NSMidX(inner) - rw * 0.5, NSMidY(inner) - rh * 0.5, rw, rh);
+
+            CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+            CGContextSaveGState(ctx);
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+            CGContextDrawImage(ctx, dest, img);
+            CGContextRestoreGState(ctx);
+            CGImageRelease(img);
+        }
+    }
+
+    if (_recording) {
+        CGFloat d = body.size.width * 0.16;
+        NSRect dot = NSMakeRect(NSMaxX(body) - d * 1.15, NSMaxY(body) - d * 1.15, d, d);
+        [NSColor.systemRedColor setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
+    }
+}
+@end
+
+static MarkeeDockTileView *gDockTileView;
+
+static uint64_t hashDockFrame(const uint8_t *rgb, int w, int h, uint8_t brightness, bool recording) {
+    uint64_t hash = 14695981039346656037ULL;
+    hash = (hash ^ (uint64_t)w) * 1099511628211ULL;
+    hash = (hash ^ (uint64_t)h) * 1099511628211ULL;
+    hash = (hash ^ (uint64_t)brightness) * 1099511628211ULL;
+    hash = (hash ^ (uint64_t)(recording ? 1 : 0)) * 1099511628211ULL;
+    size_t len = (size_t)w * (size_t)h * 3;
+    // Sample every 3rd byte when large so hashing stays sub-microsecond.
+    size_t step = len > 4096 ? 3 : 1;
+    for (size_t i = 0; i < len; i += step) {
+        hash = (hash ^ rgb[i]) * 1099511628211ULL;
+    }
+    return hash;
+}
+
+void macos_ui_set_live_dock_icon(bool enabled) {
+    gLiveDockIcon = enabled ? YES : NO;
+    gLastDockHash = 0;
+    gLastDockUpdate = -1.0;
+    if (!gLiveDockIcon) {
+        NSApp.dockTile.contentView = nil;
+        [NSApp.dockTile display];
+    }
+}
+
+void macos_ui_sync_frame(const uint8_t *rgb, int w, int h, uint8_t brightness,
+                         bool recording, double now_sec) {
+    // 1. VoiceOver accessibility change notification (only when human-readable display text changes).
+    if (gUI.display && gDisplayContentView) {
+        char cur[256] = {0};
+        if (display_get_accessible_text(gUI.display, cur, sizeof(cur)) &&
+            strcmp(cur, gLastAccessibleText) != 0) {
+            snprintf(gLastAccessibleText, sizeof(gLastAccessibleText), "%s", cur);
+            NSAccessibilityPostNotification(gDisplayContentView, NSAccessibilityValueChangedNotification);
+        }
+    }
+
+    // 2. Dock badge & throttled live Dock tile preview (~4 Hz, only on frame change).
+    if (!gCurrentShowDock) return;
+    BOOL rec = recording ? YES : NO;
+    if (rec != gLastDockRecBadge) {
+        gLastDockRecBadge = rec;
+        NSApp.dockTile.badgeLabel = rec ? @"REC" : nil;
+    }
+    if (!gLiveDockIcon || !rgb || w <= 0 || h <= 0) return;
+    if (gLastDockUpdate >= 0.0 && (now_sec - gLastDockUpdate) < 0.25) return;
+
+    uint64_t hval = hashDockFrame(rgb, w, h, brightness, recording);
+    if (hval == gLastDockHash) return;
+    gLastDockHash = hval;
+    gLastDockUpdate = now_sec;
+
+    if (!gDockTileView) {
+        gDockTileView = [[MarkeeDockTileView alloc] initWithFrame:NSMakeRect(0, 0, 128, 128)];
+    }
+    if (NSApp.dockTile.contentView != gDockTileView) {
+        NSApp.dockTile.contentView = gDockTileView;
+    }
+    [gDockTileView updateWithRGB:rgb width:w height:h brightness:brightness recording:rec];
+    [NSApp.dockTile display];
+}
+
 #pragma mark - URL Scheme Apple Event Handler
 
 @interface MarkeeURLHandler : NSObject
@@ -2369,15 +2758,26 @@ void macos_ui_install(const MarkeeMacUI *ui) {
         audio_set_system_sound_handler(gUI.audio, macos_ui_play_system_sound, NULL);
     }
 
+    if (!gServicesProvider) gServicesProvider = [MarkeeServicesProvider new];
+    NSApp.servicesProvider = gServicesProvider;
+    if (isAppBundle()) NSUpdateDynamicServices();
+
     bool effective_dock = ui->show_dock;
     if (!ui->dock_explicit && bundleHasLSUIElement()) effective_dock = false;
     macos_ui_apply_app_mode(effective_dock, ui->show_tray);
     macos_ui_apply_window_behavior(ui->always_on_top, ui->all_spaces, ui->pin_to_desktop, ui->borderless);
     macos_ui_apply_privacy_and_input(ui->hide_from_capture, ui->click_through);
     macos_ui_set_global_hotkeys(ui->global_hotkeys);
+    macos_ui_set_live_dock_icon(ui->live_dock_icon);
 }
 
 void macos_ui_shutdown(void) {
+    NSApp.dockTile.contentView = nil;
+    NSApp.dockTile.badgeLabel = nil;
+    [NSApp.dockTile display];
+    gDockTileView = nil;
+    NSApp.servicesProvider = nil;
+    gServicesProvider = nil;
     macos_ui_set_global_hotkeys(false);
     if (gHotKeyHandler) {
         RemoveEventHandler(gHotKeyHandler);

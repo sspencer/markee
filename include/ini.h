@@ -45,6 +45,7 @@ typedef struct {
     bool tray;              /* System tray / macOS menu bar icon; default true */
     bool dock_icon;         /* macOS: show Dock icon (false = menu-bar-only accessory app); default true */
     bool dock_icon_set;     /* True if dock_icon was explicitly specified in config.ini */
+    bool live_dock_icon;    /* macOS: mirror live LED matrix onto the Dock icon; default true */
     bool all_spaces;        /* macOS: show window on all Spaces & over full-screen apps; default false */
     bool pin_to_desktop;    /* macOS: pin display to desktop level behind normal windows; default false */
     bool hide_from_capture; /* macOS: hide window from screen sharing and screenshots; default false */
