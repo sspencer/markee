@@ -33,6 +33,7 @@
 #include "ini.h"
 #include "ipc.h"
 #include "json.h"
+#include "keychain.h"
 #include "mdns.h"
 #include "raylib.h"
 #include "renderer.h"
@@ -331,6 +332,9 @@ static void test_layout_sizing(void) {
     assert(renderer_parse_case_theme("orange", &th) && th == MARKEE_CASE_ORANGE);
     assert(renderer_parse_case_theme("retro", &th) && th == MARKEE_CASE_RETRO);
     assert(renderer_parse_case_theme("beige", &th) && th == MARKEE_CASE_RETRO);
+    assert(renderer_parse_case_theme("auto", &th) && th == MARKEE_CASE_AUTO);
+    assert(renderer_parse_case_theme("system", &th) && th == MARKEE_CASE_AUTO);
+    assert(strcmp(renderer_case_theme_name(MARKEE_CASE_AUTO), "auto") == 0);
     assert(!renderer_parse_case_theme("neon", &th));
 
     MarkeeLayerShell ls = MARKEE_LAYER_TOP;
@@ -2903,6 +2907,30 @@ static void test_ini_config(void) {
     assert(cfg.all_spaces == false);
     assert(!markee_config_parse_string("pin_to_desktop = sideways\n", &cfg, err, sizeof(err)));
     assert(cfg.pin_to_desktop == false);
+    assert(markee_config_parse_string("case = auto\nmonochrome = accent\n", &cfg, err, sizeof(err)));
+    assert(cfg.case_theme == MARKEE_CASE_AUTO && cfg.mono_enabled && cfg.mono_accent);
+    assert(markee_config_parse_string("monochrome = amber\n", &cfg, err, sizeof(err)));
+    assert(cfg.mono_enabled && !cfg.mono_accent);
+    assert(markee_config_parse_string("monochrome = off\n", &cfg, err, sizeof(err)));
+    assert(!cfg.mono_enabled && !cfg.mono_accent);
+#ifdef __APPLE__
+    assert(markee_keychain_supported());
+#else
+    assert(!markee_keychain_supported());
+#endif
+    /* Sleep/wake idle-dim touch helper resets dim state cleanly */
+    MarkeeDisplay wake_disp;
+    assert(display_init(&wake_disp, 16, 8, false));
+    display_set_idle_dim(&wake_disp, 10.0, 20);
+    display_tick(&wake_disp, 1.0);
+    display_tick(&wake_disp, 20.0);
+    bool dimmed = false;
+    display_get_idle_dim(&wake_disp, NULL, NULL, &dimmed);
+    assert(dimmed);
+    display_touch_activity(&wake_disp);
+    display_get_idle_dim(&wake_disp, NULL, NULL, &dimmed);
+    assert(!dimmed);
+    display_destroy(&wake_disp);
     assert(markee_config_parse_string("layer = background\n", &cfg, err, sizeof(err)));
     assert(cfg.layer_shell == MARKEE_LAYER_BACKGROUND);
     assert(!markee_config_parse_string("layer_shell = sideways\n", &cfg, err, sizeof(err)));

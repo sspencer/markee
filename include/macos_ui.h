@@ -17,6 +17,11 @@ typedef struct {
     void (*setting_changed)(const char *key, void *user);
     /* Called on the main thread when macOS opens a markee:// URL. */
     void (*open_url)(const char *url, void *user);
+    /* Called on the main thread for trackpad pinch-to-zoom gestures. */
+    float (*get_zoom)(void *user);
+    void (*set_zoom)(float zoom, void *user);
+    /* Called on the main thread when macOS system accent color changes. */
+    void (*accent_changed)(uint8_t r, uint8_t g, uint8_t b, void *user);
     MarkeeDisplay *display;   /* Thread-safe display state for clipboard, drag-and-drop, and save panels */
     void *window_handle;      /* Underlying NSWindow* from raylib GetWindowHandle() */
     const char *config_path;  /* "" or NULL: no Settings window, no Save as Default (--no-config) */
@@ -79,5 +84,12 @@ bool macos_ui_save_snapshot_panel(void);
 
 /* Present a native NSSavePanel to save an encoded animated GIF buffer. */
 bool macos_ui_save_gif_panel(const uint8_t *gif_data, size_t gif_len);
+
+/* Query current macOS Dark Mode state and system accent color (sRGB). */
+bool macos_ui_is_dark_mode(void);
+void macos_ui_get_accent_color(uint8_t *r, uint8_t *g, uint8_t *b);
+
+/* Trigger a subtle Force Touch trackpad haptic tap (e.g. bezel click). */
+void macos_ui_haptic_tap(void);
 
 #endif /* MARKEE_MACOS_UI_H */

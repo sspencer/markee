@@ -25,6 +25,7 @@
 #include "ini.h"
 #include "ipc.h"
 #include "json.h"
+#include "keychain.h"
 #include "mdns.h"
 
 #define HOOK_HTTP_TIMEOUT_MS         2000
@@ -2781,10 +2782,15 @@ int hooks_run(MarkeeHookKind kind, int argc, char **argv) {
         const char *env_token = getenv("MARKEE_TOKEN");
         const char *env_label = getenv("MARKEE_LABEL");
 
+        char keychain_token[256] = {0};
         const char *token = token_arg
                                 ? token_arg
                                 : ((env_token && *env_token) ? env_token
                                                              : (cfg.token[0] ? cfg.token : NULL));
+        if (!token && !no_config && !config_arg &&
+            markee_keychain_get_token(keychain_token, sizeof(keychain_token))) {
+            token = keychain_token;
+        }
         const char *label = "";
         if (!no_label) {
             if (label_arg) label = label_arg;

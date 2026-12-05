@@ -209,7 +209,8 @@ struct MarkeeTray {
 static const char *const SHAPE_TITLES[MARKEE_PIXEL_COUNT] = {
     "Square LEDs", "Round LEDs", "SMD chips", "Marquee bulbs", "Monochrome LCD",
     "Vacuum fluorescent", "Incandescent", "Gas plasma", "Colour CRT", "Flip-dot"};
-static const char *const CASE_TITLES[MARKEE_CASE_COUNT] = {"White", "Charcoal", "Orange", "Retro beige"};
+static const char *const CASE_TITLES[MARKEE_CASE_COUNT] = {
+    "White", "Charcoal", "Orange", "Retro beige", "Auto (System)"};
 
 static MenuItem *add_item(MarkeeTray *t, int id, int parent, const char *label) {
     if (t->item_count >= MAX_ITEMS) return NULL;

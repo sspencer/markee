@@ -284,6 +284,8 @@ void display_clear_after_cancel_unlocked(MarkeeDisplay *disp);
 void display_set_idle_dim(MarkeeDisplay *disp, double timeout_sec, uint8_t idle_brightness);
 void display_get_idle_dim(MarkeeDisplay *disp, double *timeout_sec,
                           uint8_t *idle_brightness, bool *is_dimmed);
+/* Reset idle-dim timer (e.g. when the OS wakes from sleep) without altering display pixels. */
+void display_touch_activity(MarkeeDisplay *disp);
 
 /* Event ring buffer & long-poll / SSE wakeup helpers. */
 const char *display_event_type_name(MarkeeEventType type);

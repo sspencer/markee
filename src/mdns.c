@@ -24,6 +24,9 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <dns_sd.h>
+#endif
 
 #define MDNS_GROUP_ADDR      "224.0.0.251"
 #define MDNS_PORT            5353
@@ -46,6 +49,10 @@ struct MarkeeMdnsAdvertiser {
     pthread_t thread;
     bool thread_started;
     atomic_bool stop_flag;
+#if defined(__APPLE__)
+    DNSServiceRef sd_ref;
+    bool using_dnssd;
+#endif
 
     char instance_name[64];
     char host_local[128];
@@ -803,19 +810,92 @@ static void *advertiser_thread_main(void *arg) {
     return NULL;
 }
 
+#if defined(__APPLE__)
+static void DNSSD_API dnssd_register_cb(DNSServiceRef sdRef, DNSServiceFlags flags,
+                                        DNSServiceErrorType errorCode, const char *name,
+                                        const char *regtype, const char *domain, void *context) {
+    (void)sdRef;
+    (void)flags;
+    (void)regtype;
+    (void)domain;
+    MarkeeMdnsAdvertiser *adv = (MarkeeMdnsAdvertiser *)context;
+    if (errorCode == kDNSServiceErr_NoError && adv && name && *name && !adv->thread_started) {
+        snprintf(adv->instance_name, sizeof(adv->instance_name), "%s", name);
+    }
+}
+
+static void *dnssd_advertiser_thread_main(void *arg) {
+    MarkeeMdnsAdvertiser *adv = (MarkeeMdnsAdvertiser *)arg;
+    int fd = DNSServiceRefSockFD(adv->sd_ref);
+    while (!atomic_load(&adv->stop_flag) && fd >= 0) {
+        struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
+        int rc = poll(&pfd, 1, 50);
+        if (rc <= 0) continue;
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+        if (pfd.revents & POLLIN) {
+            if (DNSServiceProcessResult(adv->sd_ref) != kDNSServiceErr_NoError) break;
+        }
+    }
+    return NULL;
+}
+
+static bool dnssd_advertiser_try_start(MarkeeMdnsAdvertiser *adv) {
+    TXTRecordRef txt;
+    TXTRecordCreate(&txt, 0, NULL);
+    char wbuf[16], hbuf[16];
+    snprintf(wbuf, sizeof(wbuf), "%d", adv->width);
+    snprintf(hbuf, sizeof(hbuf), "%d", adv->height);
+    const char *auth_val = adv->auth_required ? "1" : "0";
+    const char *path_val = "/ui";
+    TXTRecordSetValue(&txt, "w", (uint8_t)strlen(wbuf), wbuf);
+    TXTRecordSetValue(&txt, "h", (uint8_t)strlen(hbuf), hbuf);
+    TXTRecordSetValue(&txt, "auth", 1, auth_val);
+    TXTRecordSetValue(&txt, "path", (uint8_t)strlen(path_val), path_val);
+
+    uint32_t if_idx = kDNSServiceInterfaceIndexAny;
+    if (strcmp(adv->bind_host, "127.0.0.1") == 0 || strcmp(adv->bind_host, "::1") == 0) {
+        if_idx = kDNSServiceInterfaceIndexLocalOnly;
+    }
+
+    DNSServiceRef sd = NULL;
+    DNSServiceErrorType err = DNSServiceRegister(
+        &sd, 0, if_idx, adv->instance_name, "_markee._tcp", NULL, NULL,
+        htons(adv->port), TXTRecordGetLength(&txt), TXTRecordGetBytesPtr(&txt),
+        dnssd_register_cb, adv);
+    TXTRecordDeallocate(&txt);
+    if (err != kDNSServiceErr_NoError || !sd) return false;
+
+    adv->sd_ref = sd;
+    adv->using_dnssd = true;
+
+    /* Process the initial registration acknowledgement synchronously (typically <2 ms)
+     * so mdns_advertiser_name() reflects any mDNSResponder collision rename immediately. */
+    int fd = DNSServiceRefSockFD(sd);
+    if (fd >= 0) {
+        struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
+        if (poll(&pfd, 1, 50) > 0 && (pfd.revents & POLLIN)) {
+            (void)DNSServiceProcessResult(sd);
+        }
+    }
+
+    if (pthread_create(&adv->thread, NULL, dnssd_advertiser_thread_main, adv) != 0) {
+        DNSServiceRefDeallocate(adv->sd_ref);
+        adv->sd_ref = NULL;
+        adv->using_dnssd = false;
+        return false;
+    }
+    adv->thread_started = true;
+    return true;
+}
+#endif
+
 MarkeeMdnsAdvertiser *mdns_advertiser_start(const MarkeeMdnsConfig *cfg) {
     if (!cfg || cfg->port == 0) return NULL;
 
-    int fd = open_mdns_multicast_socket();
-    if (fd < 0) return NULL;
-
     MarkeeMdnsAdvertiser *adv = calloc(1, sizeof(*adv));
-    if (!adv) {
-        close(fd);
-        return NULL;
-    }
+    if (!adv) return NULL;
 
-    adv->sock_fd = fd;
+    adv->sock_fd = -1;
     atomic_init(&adv->stop_flag, false);
     adv->port = cfg->port;
     adv->width = cfg->width;
@@ -838,6 +918,19 @@ MarkeeMdnsAdvertiser *mdns_advertiser_start(const MarkeeMdnsConfig *cfg) {
         sanitize_label(def_name, adv->instance_name, sizeof(adv->instance_name), false);
     }
 
+#if defined(__APPLE__)
+    if (dnssd_advertiser_try_start(adv)) {
+        return adv;
+    }
+#endif
+
+    int fd = open_mdns_multicast_socket();
+    if (fd < 0) {
+        free(adv);
+        return NULL;
+    }
+    adv->sock_fd = fd;
+
     if (pthread_create(&adv->thread, NULL, advertiser_thread_main, adv) != 0) {
         close(adv->sock_fd);
         free(adv);
@@ -857,6 +950,12 @@ void mdns_advertiser_stop(MarkeeMdnsAdvertiser *adv) {
     if (adv->thread_started) {
         pthread_join(adv->thread, NULL);
     }
+#if defined(__APPLE__)
+    if (adv->using_dnssd && adv->sd_ref) {
+        DNSServiceRefDeallocate(adv->sd_ref);
+        adv->sd_ref = NULL;
+    }
+#endif
     if (adv->sock_fd >= 0) {
         close(adv->sock_fd);
     }
@@ -901,6 +1000,167 @@ static size_t find_match(const MarkeeMdnsService *list, size_t count,
     return SIZE_MAX;
 }
 
+#if defined(__APPLE__)
+typedef struct DnssdDiscoverCtx DnssdDiscoverCtx;
+
+typedef struct {
+    DnssdDiscoverCtx *ctx;
+    DNSServiceRef resolve_ref;
+    DNSServiceRef addr_ref;
+    uint32_t if_index;
+    MarkeeMdnsService svc;
+} DnssdSlot;
+
+struct DnssdDiscoverCtx {
+    DNSServiceRef conn;
+    DNSServiceRef browse_ref;
+    DnssdSlot slots[MARKEE_MDNS_MAX_RESULTS];
+    size_t slot_count;
+    MarkeeMdnsService *out_services;
+    size_t max_results;
+    size_t found;
+};
+
+static void DNSSD_API dnssd_addr_cb(DNSServiceRef sdRef, DNSServiceFlags flags, uint32_t interfaceIndex,
+                                    DNSServiceErrorType errorCode, const char *hostname,
+                                    const struct sockaddr *address, uint32_t ttl, void *context) {
+    (void)sdRef;
+    (void)flags;
+    (void)interfaceIndex;
+    (void)hostname;
+    (void)ttl;
+    DnssdSlot *slot = (DnssdSlot *)context;
+    if (!slot || !slot->ctx || errorCode != kDNSServiceErr_NoError || !address) return;
+    if (address->sa_family == AF_INET) {
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)address;
+        if (inet_ntop(AF_INET, &sin->sin_addr, slot->svc.ip, sizeof(slot->svc.ip))) {
+            merge_discovered(slot->ctx->out_services, &slot->ctx->found, slot->ctx->max_results,
+                             &slot->svc, sin);
+        }
+    }
+}
+
+static void DNSSD_API dnssd_resolve_cb(DNSServiceRef sdRef, DNSServiceFlags flags, uint32_t interfaceIndex,
+                                       DNSServiceErrorType errorCode, const char *fullname,
+                                       const char *hosttarget, uint16_t port, uint16_t txtLen,
+                                       const unsigned char *txtRecord, void *context) {
+    (void)sdRef;
+    (void)flags;
+    (void)fullname;
+    DnssdSlot *slot = (DnssdSlot *)context;
+    if (!slot || !slot->ctx || errorCode != kDNSServiceErr_NoError || !hosttarget) return;
+
+    snprintf(slot->svc.host, sizeof(slot->svc.host), "%s", hosttarget);
+    size_t hlen = strlen(slot->svc.host);
+    while (hlen > 0 && slot->svc.host[hlen - 1] == '.') {
+        slot->svc.host[--hlen] = '\0';
+    }
+    slot->svc.port = ntohs(port);
+    if (txtRecord && txtLen > 0) {
+        parse_txt_rdata(txtRecord, txtLen, &slot->svc);
+    }
+    merge_discovered(slot->ctx->out_services, &slot->ctx->found, slot->ctx->max_results, &slot->svc, NULL);
+
+    if (!slot->addr_ref) {
+        slot->addr_ref = slot->ctx->conn;
+        if (DNSServiceGetAddrInfo(&slot->addr_ref, kDNSServiceFlagsShareConnection, interfaceIndex,
+                                  kDNSServiceProtocol_IPv4, hosttarget, dnssd_addr_cb, slot) !=
+            kDNSServiceErr_NoError) {
+            slot->addr_ref = NULL;
+        }
+    }
+}
+
+static void DNSSD_API dnssd_browse_cb(DNSServiceRef sdRef, DNSServiceFlags flags, uint32_t interfaceIndex,
+                                      DNSServiceErrorType errorCode, const char *serviceName,
+                                      const char *regtype, const char *replyDomain, void *context) {
+    (void)sdRef;
+    DnssdDiscoverCtx *ctx = (DnssdDiscoverCtx *)context;
+    if (!ctx || errorCode != kDNSServiceErr_NoError || !(flags & kDNSServiceFlagsAdd) || !serviceName) return;
+
+    for (size_t i = 0; i < ctx->slot_count; i++) {
+        if (strcasecmp(ctx->slots[i].svc.name, serviceName) == 0 &&
+            ctx->slots[i].if_index == interfaceIndex) {
+            return;
+        }
+    }
+    if (ctx->slot_count >= MARKEE_MDNS_MAX_RESULTS) return;
+
+    DnssdSlot *slot = &ctx->slots[ctx->slot_count++];
+    memset(slot, 0, sizeof(*slot));
+    slot->ctx = ctx;
+    slot->if_index = interfaceIndex;
+    snprintf(slot->svc.name, sizeof(slot->svc.name), "%s", serviceName);
+
+    slot->resolve_ref = ctx->conn;
+    if (DNSServiceResolve(&slot->resolve_ref, kDNSServiceFlagsShareConnection, interfaceIndex,
+                          serviceName, regtype, replyDomain, dnssd_resolve_cb, slot) !=
+        kDNSServiceErr_NoError) {
+        slot->resolve_ref = NULL;
+    }
+}
+
+static bool dnssd_discover_try(MarkeeMdnsService *out_services, size_t max_results, int timeout_ms,
+                               bool early_stop, MarkeeMdnsMatchFn match, void *match_ctx,
+                               size_t *match_index, size_t *out_found) {
+    DNSServiceRef conn = NULL;
+    if (DNSServiceCreateConnection(&conn) != kDNSServiceErr_NoError || !conn) return false;
+
+    DnssdDiscoverCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.conn = conn;
+    ctx.out_services = out_services;
+    ctx.max_results = max_results;
+
+    ctx.browse_ref = conn;
+    if (DNSServiceBrowse(&ctx.browse_ref, kDNSServiceFlagsShareConnection, 0,
+                         "_markee._tcp", NULL, dnssd_browse_cb, &ctx) != kDNSServiceErr_NoError) {
+        DNSServiceRefDeallocate(conn);
+        return false;
+    }
+
+    int fd = DNSServiceRefSockFD(conn);
+    double deadline = monotonic_ms() + (double)timeout_ms;
+    while (fd >= 0) {
+        double now = monotonic_ms();
+        if (now >= deadline) break;
+
+        int wait_ms = (int)(deadline - now);
+        if (wait_ms > 50) wait_ms = 50;
+        if (wait_ms < 1) wait_ms = 1;
+
+        struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
+        int rc = poll(&pfd, 1, wait_ms);
+        if (rc > 0) {
+            if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+            if (pfd.revents & POLLIN) {
+                if (DNSServiceProcessResult(conn) != kDNSServiceErr_NoError) break;
+            }
+        }
+
+        if (early_stop) {
+            size_t m = find_match(out_services, ctx.found, match, match_ctx);
+            if (m != SIZE_MAX) {
+                if (out_services[m].ip[0]) break;
+                double settle = monotonic_ms() + (double)MARKEE_MDNS_SETTLE_MS;
+                if (settle < deadline) deadline = settle;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < ctx.slot_count; i++) {
+        if (ctx.slots[i].addr_ref) DNSServiceRefDeallocate(ctx.slots[i].addr_ref);
+        if (ctx.slots[i].resolve_ref) DNSServiceRefDeallocate(ctx.slots[i].resolve_ref);
+    }
+    DNSServiceRefDeallocate(ctx.browse_ref);
+    DNSServiceRefDeallocate(conn);
+
+    if (match_index) *match_index = find_match(out_services, ctx.found, match, match_ctx);
+    *out_found = ctx.found;
+    return true;
+}
+#endif
+
 static size_t discover_impl(MarkeeMdnsService *out_services, size_t max_results, int timeout_ms,
                             bool early_stop, MarkeeMdnsMatchFn match, void *match_ctx,
                             size_t *match_index) {
@@ -908,6 +1168,14 @@ static size_t discover_impl(MarkeeMdnsService *out_services, size_t max_results,
     if (!out_services || max_results == 0) return 0;
     if (timeout_ms < 50) timeout_ms = 50;
     if (timeout_ms > 10000) timeout_ms = 10000;
+
+#if defined(__APPLE__)
+    size_t dnssd_found = 0;
+    if (dnssd_discover_try(out_services, max_results, timeout_ms, early_stop,
+                           match, match_ctx, match_index, &dnssd_found)) {
+        return dnssd_found;
+    }
+#endif
 
     int ufd = socket(AF_INET, SOCK_DGRAM, 0);
     if (ufd < 0) return 0;

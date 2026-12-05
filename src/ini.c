@@ -22,6 +22,7 @@ void markee_config_defaults(MarkeeConfig *cfg) {
     cfg->zoom = MARKEE_DEFAULT_ZOOM;
     cfg->pixel_shape = MARKEE_PIXEL_SQUARE;
     cfg->mono_enabled = false;
+    cfg->mono_accent = false;
     cfg->mono_color.r = 255;
     cfg->mono_color.g = 191;
     cfg->mono_color.b = 0;
@@ -287,10 +288,20 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
             if (*val == '\0' || strcasecmp(val, "off") == 0 || strcasecmp(val, "false") == 0 ||
                 strcasecmp(val, "none") == 0) {
                 cfg->mono_enabled = false;
+                cfg->mono_accent = false;
+            } else if (strcasecmp(val, "accent") == 0 || strcasecmp(val, "system") == 0) {
+                cfg->mono_enabled = true;
+                cfg->mono_accent = true;
+                /* Fallback sRGB blue if the platform doesn't expose a system accent color. */
+                cfg->mono_color.r = 0;
+                cfg->mono_color.g = 122;
+                cfg->mono_color.b = 255;
             } else if (draw_parse_color_string(val, &cfg->mono_color)) {
                 cfg->mono_enabled = true;
+                cfg->mono_accent = false;
             } else {
                 cfg->mono_enabled = def.mono_enabled;
+                cfg->mono_accent = def.mono_accent;
                 cfg->mono_color = def.mono_color;
                 append_err(err_buf, err_size, &err_len,
                            "line %d: invalid monochrome '%s', using default 'off'",

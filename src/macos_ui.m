@@ -21,6 +21,7 @@
 #include "gif.h"
 #include "ini.h"
 #include "json.h"
+#include "keychain.h"
 #include "renderer.h"
 #include "macos_ui.h"
 
@@ -44,7 +45,7 @@ static NSArray<NSString *> *shapeTitles(void) {
              @"Vacuum fluorescent", @"Incandescent", @"Gas plasma", @"Colour CRT", @"Flip-dot"];
 }
 static NSArray<NSString *> *caseTitles(void) {
-    return @[@"White", @"Charcoal", @"Orange", @"Retro beige"];
+    return @[@"White", @"Charcoal", @"Orange", @"Retro beige", @"Auto (System)"];
 }
 
 static NSString *trimmed(NSString *s) {
@@ -384,6 +385,9 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
     NSButton *_loginItemCheck;
     NSTextField *_loginItemNote;
     NSButton *_loginItemApproveBtn;
+    NSButton *_monoTintCheck;
+    NSButton *_monoAccentCheck;
+    NSColorWell *_monoWell;
 }
 
 - (instancetype)init {
@@ -487,6 +491,9 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
     _loginItemCheck = nil;
     _loginItemNote = nil;
     _loginItemApproveBtn = nil;
+    _monoTintCheck = nil;
+    _monoAccentCheck = nil;
+    _monoWell = nil;
     NSString *sid = _sections[(NSUInteger)row][@"id"];
     _buildingSection = sid;
     NSView *pane = [sid isEqualToString:@"display"] ? [self displayPane]
@@ -557,6 +564,17 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
     if ([key isEqualToString:@"idle_brightness"]) {
         _brightnessLabel.stringValue = [NSString stringWithFormat:@"%ld%%", (long)sender.integerValue];
     }
+    if ([key isEqualToString:@"monochrome"] && _monoTintCheck && _monoAccentCheck && _monoWell) {
+        BOOL tintOn = (_monoTintCheck.state == NSControlStateValueOn);
+        _monoAccentCheck.enabled = tintOn;
+        BOOL useAccent = tintOn && (_monoAccentCheck.state == NSControlStateValueOn);
+        _monoWell.enabled = tintOn && !useAccent;
+        if (useAccent) {
+            uint8_t r = 0, g = 122, b = 255;
+            macos_ui_get_accent_color(&r, &g, &b);
+            _monoWell.color = [NSColor colorWithSRGBRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:1.0];
+        }
+    }
     // Keep mutually exclusive window-level options consistent.
     if ([key isEqualToString:@"always_on_top"] && _alwaysOnTopCheck.state == NSControlStateValueOn &&
         _pinToDesktopCheck && _pinToDesktopCheck.state == NSControlStateValueOn) {
@@ -594,6 +612,19 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
     NSString *value = _values[key]();
     id old = _written[key];
     if (!force && (value ? [value isEqual:old] : old == NSNull.null)) return NO;
+
+    // Store API token securely in macOS Keychain instead of plaintext config.ini.
+    if ([key isEqualToString:@"token"] && markee_keychain_supported()) {
+        BOOL kcOK = value.length ? (markee_keychain_set_token(value.UTF8String) ? YES : NO)
+                                 : (markee_keychain_delete_token() ? YES : NO);
+        if (kcOK) {
+            // Remove any legacy plaintext token entry from config.ini.
+            (void)markee_config_set_key(gConfigPath.fileSystemRepresentation, "server", "token", NULL, NULL, NULL, 0);
+            _written[key] = value ?: NSNull.null;
+            if (gUI.setting_changed) gUI.setting_changed(key.UTF8String, gUI.user);
+            return YES;
+        }
+    }
 
     const char *drop_position[] = {"position", NULL};  // a chosen corner replaces an X,Y position
     char err[512] = {0};
@@ -833,21 +864,35 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
     NSButton *tint = [NSButton checkboxWithTitle:@"Tint with one color" target:self action:@selector(changed:)];
     tint.identifier = @"monochrome";
     tint.state = _cfg.mono_enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    _monoTintCheck = tint;
+
+    NSButton *accent = [NSButton checkboxWithTitle:@"Use macOS accent color" target:self action:@selector(changed:)];
+    accent.identifier = @"monochrome";
+    accent.state = (_cfg.mono_enabled && _cfg.mono_accent) ? NSControlStateValueOn : NSControlStateValueOff;
+    accent.enabled = _cfg.mono_enabled;
+    _monoAccentCheck = accent;
+
     NSColorWell *well;
     if (@available(macOS 13.0, *)) {
         well = [NSColorWell colorWellWithStyle:NSColorWellStyleMinimal];
     } else {
         well = [NSColorWell new];
     }
-    well.color = [NSColor colorWithSRGBRed:_cfg.mono_color.r / 255.0 green:_cfg.mono_color.g / 255.0
-                                      blue:_cfg.mono_color.b / 255.0 alpha:1];
+    uint8_t wr = _cfg.mono_color.r, wg = _cfg.mono_color.g, wb = _cfg.mono_color.b;
+    if (_cfg.mono_accent) macos_ui_get_accent_color(&wr, &wg, &wb);
+    well.color = [NSColor colorWithSRGBRed:wr / 255.0 green:wg / 255.0 blue:wb / 255.0 alpha:1];
     well.target = self;
     well.action = @selector(changed:);
     well.identifier = @"monochrome";
+    well.enabled = _cfg.mono_enabled && !_cfg.mono_accent;
+    _monoWell = well;
+
     __weak NSButton *wt = tint;
+    __weak NSButton *wa = accent;
     __weak NSColorWell *wwell = well;
     [self track:@"monochrome" value:^NSString * {
         if (wt.state != NSControlStateValueOn) return @"off";
+        if (wa.state == NSControlStateValueOn) return @"accent";
         NSColor *c = [wwell.color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
         return [NSString stringWithFormat:@"#%02x%02x%02x", clampByte(c.redComponent),
                                           clampByte(c.greenComponent), clampByte(c.blueComponent)];
@@ -861,6 +906,7 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
         @[[self label:@"Pixel style:"], [self popup:shapeTitles() values:shapeValues
                                            selected:@(renderer_pixel_shape_name(_cfg.pixel_shape)) key:@"shape"]],
         @[[self label:@"Monochrome:"], [self row:@[tint, well]]],
+        [self checkRow:accent],
         @[[self label:@"DPI:"], [self field:@((int)_cfg.override_dpi) key:@"dpi" width:56 placeholder:nil
                                    formatter:[self numberMin:0 max:10000 digits:0] secure:NO track:YES]],
         @[NSGridCell.emptyContentView, [self note:@"0 detects the monitor's DPI automatically."]],
@@ -898,7 +944,7 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
 
     return [self paneWithRows:@[
         @[[self label:@"Case:"], [self popup:caseTitles()
-                                       values:@[@"white", @"charcoal", @"orange", @"retro"]
+                                       values:@[@"white", @"charcoal", @"orange", @"retro", @"auto"]
                                      selected:@(renderer_case_theme_name(_cfg.case_theme)) key:@"case"]],
         [self checkRow:_alwaysOnTopCheck],
         [self checkRow:_pinToDesktopCheck],
@@ -919,14 +965,23 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
 }
 
 - (NSView *)serverPane {
+    NSString *initialToken = _cfg.token[0] ? @(_cfg.token) : @"";
+    if (!initialToken.length && markee_keychain_supported()) {
+        char kc[256] = {0};
+        if (markee_keychain_get_token(kc, sizeof(kc))) {
+            initialToken = @(kc);
+        }
+    }
     return [self paneWithRows:@[
         @[[self label:@"Host:"], [self field:_cfg.host_set ? @(_cfg.host) : nil key:@"host" width:220
                                   placeholder:@MARKEE_DEFAULT_HOST formatter:nil secure:NO track:YES]],
         @[[self label:@"Port:"], [self field:@(_cfg.port) key:@"port" width:70 placeholder:nil
                                   formatter:[self numberMin:0 max:65535 digits:0] secure:NO track:YES]],
         @[NSGridCell.emptyContentView, [self note:@"0 picks a free port."]],
-        @[[self label:@"Token:"], [self field:@(_cfg.token) key:@"token" width:220
+        @[[self label:@"Token:"], [self field:initialToken key:@"token" width:220
                                    placeholder:@"None (no authentication)" formatter:nil secure:YES track:YES]],
+        @[NSGridCell.emptyContentView,
+          [self note:@"Saved securely in macOS Keychain (not written in plaintext to config.ini)."]],
         @[[self label:@"Label:"], [self field:@(_cfg.label) key:@"label" width:220
                                    placeholder:@"This Mac's name" formatter:nil secure:NO track:YES]],
         [self checkRow:[self check:@"Advertise on the local network (Bonjour)" key:@"advertise" on:_cfg.advertise]],
@@ -1160,6 +1215,7 @@ static NSString *esc(NSString *s) {
         "<tr><td><b>F12</b> / <b>&#8679;&#8984;S</b></td><td>Save a PNG snapshot</td></tr>"
         "<tr><td><b>&#8984;C</b> / <b>&#8984;V</b></td><td>Copy frame / paste image, GIF or text</td></tr>"
         "<tr><td><b>Space</b></td><td>Send an <code>action</code> button event to <code>/events</code></td></tr>"
+        "<tr><td><b>Pinch</b></td><td>Resize the display smoothly on a trackpad (snaps near 1&times;)</td></tr>"
         "<tr><td><b>&#8984;S</b></td><td>Save the current look as the default</td></tr>"
         "<tr><td><b>&#8984;,</b></td><td>Settings</td></tr>"
         "</table>"
@@ -1168,8 +1224,9 @@ static NSString *esc(NSString *s) {
 
         "<h2>Settings</h2>"
         "<p>Markee &gt; Settings&hellip; edits the config file:<br><code>%@</code><br>"
-        "Pixel style, monochrome, case color, window level, Spaces, menu bar / Dock presence, Open at Login, "
-        "and remember position apply at once; the rest apply the next time Markee starts.</p>"
+        "Pixel style, monochrome (including macOS accent color), case color (including Auto Light/Dark), "
+        "window level, Spaces, menu bar / Dock presence, Open at Login, and remember position apply at once; "
+        "API tokens saved in Settings are stored in the macOS Keychain.</p>"
 
         "<h2>More information</h2>"
         "<p><a href='https://github.com/sspencer/markee/blob/master/docs/API.md'>HTTP API reference</a><br>"
@@ -1430,8 +1487,52 @@ static BOOL (*gOrigPerformDragOperation)(id, SEL, id<NSDraggingInfo>);
 static void (*gOrigCopy)(id, SEL, id);
 static void (*gOrigPaste)(id, SEL, id);
 static BOOL (*gOrigValidateMenuItem)(id, SEL, NSMenuItem *);
+static void (*gOrigMagnify)(id, SEL, NSEvent *);
 static NSMenu *(*gOrigDockMenu)(id, SEL, NSApplication *);
 static void (*gOrigOpenFiles)(id, SEL, NSApplication *, NSArray<NSString *> *);
+
+static float gPinchBaseZoom = 1.0f;
+static float gPinchAccum = 1.0f;
+static BOOL gPinchAtBound = NO;
+static BOOL gPinchAtUnit = NO;
+
+static void markee_viewMagnify(id self, SEL _cmd, NSEvent *event) {
+    if (self == gDisplayContentView && gUI.get_zoom && gUI.set_zoom) {
+        if (event.phase == NSEventPhaseBegan) {
+            gPinchBaseZoom = gUI.get_zoom(gUI.user);
+            gPinchAccum = 1.0f;
+            gPinchAtBound = NO;
+            gPinchAtUnit = fabsf(gPinchBaseZoom - 1.0f) < 0.01f;
+        } else if (event.phase == NSEventPhaseChanged) {
+            gPinchAccum *= (float)(1.0 + event.magnification);
+            float raw = gPinchBaseZoom * gPinchAccum;
+            float target = raw;
+            if (fabsf(raw - 1.0f) < 0.03f) {
+                target = 1.0f;
+                if (!gPinchAtUnit) {
+                    [[NSHapticFeedbackManager defaultPerformer]
+                        performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                               performanceTime:NSHapticFeedbackPerformanceTimeNow];
+                    gPinchAtUnit = YES;
+                }
+            } else {
+                gPinchAtUnit = NO;
+            }
+            BOOL clamped = (target <= MARKEE_MIN_ZOOM || target >= MARKEE_MAX_ZOOM);
+            if (clamped && !gPinchAtBound) {
+                [[NSHapticFeedbackManager defaultPerformer]
+                    performFeedbackPattern:NSHapticFeedbackPatternLevelChange
+                           performanceTime:NSHapticFeedbackPerformanceTimeNow];
+                gPinchAtBound = YES;
+            } else if (!clamped) {
+                gPinchAtBound = NO;
+            }
+            gUI.set_zoom(target, gUI.user);
+        }
+        return;
+    }
+    if (gOrigMagnify) gOrigMagnify(self, _cmd, event);
+}
 
 static NSDragOperation markee_draggingEntered(id self, SEL _cmd, id<NSDraggingInfo> sender) {
     if (self == gDisplayContentView && pasteboardHasSupportedContent([sender draggingPasteboard])) {
@@ -1534,6 +1635,8 @@ static void installWindowAndDelegateHooks(void) {
         hookMethod(viewCls, @selector(paste:), (IMP)markee_viewPaste, "v@:@", (IMP *)&gOrigPaste);
         hookMethod(viewCls, @selector(validateMenuItem:), (IMP)markee_viewValidateMenuItem, "B@:@",
                    (IMP *)&gOrigValidateMenuItem);
+        hookMethod(viewCls, @selector(magnifyWithEvent:), (IMP)markee_viewMagnify, "v@:@",
+                   (IMP *)&gOrigMagnify);
         [gDisplayContentView registerForDraggedTypes:@[
             NSPasteboardTypeFileURL,
             @"com.compuserve.gif",
@@ -1551,6 +1654,128 @@ static void installWindowAndDelegateHooks(void) {
         hookMethod(delCls, @selector(application:openFiles:), (IMP)markee_applicationOpenFiles, "v@:@@",
                    (IMP *)&gOrigOpenFiles);
     }
+}
+
+#pragma mark - System Appearance, Monitor Hot-Plug & Sleep/Wake Observer
+
+static void clampDisplayWindowToVisibleScreens(void) {
+    NSWindow *w = resolveDisplayWindow();
+    if (!w || !w.isVisible) return;
+    NSRect frame = w.frame;
+    for (NSScreen *s in NSScreen.screens) {
+        NSRect vis = NSIntersectionRect(frame, s.visibleFrame);
+        if (vis.size.width >= 40.0 && vis.size.height >= 20.0) {
+            return;  // Still clearly visible on a connected display.
+        }
+    }
+    NSScreen *target = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    if (!target) return;
+    NSRect vf = target.visibleFrame;
+    CGFloat nx = frame.origin.x;
+    CGFloat ny = frame.origin.y;
+    if (nx + frame.size.width > NSMaxX(vf)) nx = NSMaxX(vf) - frame.size.width;
+    if (nx < NSMinX(vf)) nx = NSMinX(vf);
+    if (ny + frame.size.height > NSMaxY(vf)) ny = NSMaxY(vf) - frame.size.height;
+    if (ny < NSMinY(vf)) ny = NSMinY(vf);
+    [w setFrameOrigin:NSMakePoint(nx, ny)];
+}
+
+@interface MarkeeSystemObserver : NSObject
+- (void)start;
+- (void)stop;
+@end
+
+@implementation MarkeeSystemObserver {
+    BOOL _observing;
+}
+
+- (void)start {
+    if (_observing) return;
+    _observing = YES;
+    [NSApp addObserver:self
+            forKeyPath:@"effectiveAppearance"
+               options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionInitial
+               context:NULL];
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserver:self selector:@selector(colorsDidChange:)
+               name:NSSystemColorsDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(screensDidChange:)
+               name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    NSNotificationCenter *wc = NSWorkspace.sharedWorkspace.notificationCenter;
+    [wc addObserver:self selector:@selector(systemDidWake:)
+               name:NSWorkspaceDidWakeNotification object:nil];
+    [wc addObserver:self selector:@selector(systemDidWake:)
+               name:NSWorkspaceScreensDidWakeNotification object:nil];
+}
+
+- (void)stop {
+    if (!_observing) return;
+    _observing = NO;
+    @try {
+        [NSApp removeObserver:self forKeyPath:@"effectiveAppearance"];
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change context:(void *)context {
+    (void)object;
+    (void)change;
+    (void)context;
+    if ([keyPath isEqualToString:@"effectiveAppearance"]) {
+        renderer_set_system_dark_mode(macos_ui_is_dark_mode());
+    }
+}
+
+- (void)colorsDidChange:(NSNotification *)note {
+    (void)note;
+    if (gUI.accent_changed) {
+        uint8_t r = 0, g = 122, b = 255;
+        macos_ui_get_accent_color(&r, &g, &b);
+        gUI.accent_changed(r, g, b, gUI.user);
+    }
+}
+
+- (void)screensDidChange:(NSNotification *)note {
+    (void)note;
+    clampDisplayWindowToVisibleScreens();
+}
+
+- (void)systemDidWake:(NSNotification *)note {
+    (void)note;
+    if (gUI.display) display_touch_activity(gUI.display);
+}
+@end
+
+static MarkeeSystemObserver *gSysObserver;
+
+bool macos_ui_is_dark_mode(void) {
+    NSAppearance *app = NSApp ? NSApp.effectiveAppearance : NSAppearance.currentDrawingAppearance;
+    if (!app) return false;
+    NSAppearanceName match = [app bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    return [match isEqualToString:NSAppearanceNameDarkAqua] ? true : false;
+}
+
+void macos_ui_get_accent_color(uint8_t *r, uint8_t *g, uint8_t *b) {
+    NSColor *c = [NSColor.controlAccentColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    if (!c) {
+        if (r) *r = 0;
+        if (g) *g = 122;
+        if (b) *b = 255;
+        return;
+    }
+    if (r) *r = (uint8_t)clampByte(c.redComponent);
+    if (g) *g = (uint8_t)clampByte(c.greenComponent);
+    if (b) *b = (uint8_t)clampByte(c.blueComponent);
+}
+
+void macos_ui_haptic_tap(void) {
+    [[NSHapticFeedbackManager defaultPerformer]
+        performFeedbackPattern:NSHapticFeedbackPatternGeneric
+               performanceTime:NSHapticFeedbackPerformanceTimeNow];
 }
 
 #pragma mark - URL Scheme Apple Event Handler
@@ -1761,6 +1986,9 @@ void macos_ui_install(const MarkeeMacUI *ui) {
 
     installWindowAndDelegateHooks();
 
+    if (!gSysObserver) gSysObserver = [MarkeeSystemObserver new];
+    [gSysObserver start];
+
     bool effective_dock = ui->show_dock;
     if (!ui->dock_explicit && bundleHasLSUIElement()) effective_dock = false;
     macos_ui_apply_app_mode(effective_dock, ui->show_tray);
@@ -1768,6 +1996,10 @@ void macos_ui_install(const MarkeeMacUI *ui) {
 }
 
 void macos_ui_shutdown(void) {
+    if (gSysObserver) {
+        [gSysObserver stop];
+        gSysObserver = nil;
+    }
     if (gStatusItem) {
         [[NSStatusBar systemStatusBar] removeStatusItem:gStatusItem];
         gStatusItem = nil;

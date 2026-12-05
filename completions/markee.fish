@@ -3,7 +3,7 @@
 set -l __markee_subcommands say notify gif timer clock alert draw clear demo info discover claude-hook claude-hooks antigravity-hook antigravity-hooks
 set -l __markee_positions nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right
 set -l __markee_colors white warmwhite red green blue cyan magenta yellow amber orange purple pink black
-set -l __markee_cases white charcoal orange retro
+set -l __markee_cases white charcoal orange retro auto
 set -l __markee_sounds ding chime bell
 set -l __markee_fonts 4x6 5x7 6x8 8x8 prop
 set -l __markee_fits crop contain stretch

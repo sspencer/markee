@@ -959,6 +959,15 @@ void display_get_idle_dim(MarkeeDisplay *disp, double *timeout_sec,
     pthread_mutex_unlock(&disp->lock);
 }
 
+void display_touch_activity(MarkeeDisplay *disp) {
+    if (!disp) return;
+    pthread_mutex_lock(&disp->lock);
+    if (disp->has_tick_time) {
+        disp->last_activity_time = disp->last_tick_time;
+    }
+    pthread_mutex_unlock(&disp->lock);
+}
+
 uint8_t display_get_brightness(MarkeeDisplay *disp) {
     if (!disp) return 100;
     pthread_mutex_lock(&disp->lock);

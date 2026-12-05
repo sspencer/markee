@@ -14,6 +14,7 @@ typedef struct {
     float zoom;
     MarkeePixelShape pixel_shape;
     bool mono_enabled;
+    bool mono_accent;       /* macOS: follow NSColor.controlAccentColor (monochrome = accent) */
     MarkeeColor mono_color;
     char host[64];
     bool host_set;

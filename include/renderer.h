@@ -25,6 +25,7 @@ typedef enum {
     MARKEE_CASE_CHARCOAL,
     MARKEE_CASE_ORANGE,
     MARKEE_CASE_RETRO,
+    MARKEE_CASE_AUTO,
     MARKEE_CASE_COUNT
 } MarkeeCaseTheme;
 
@@ -144,8 +145,15 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
                                      float override_dpi,
                                      const MarkeeWindowOpts *opts);
 
+/* Set whether the OS is currently in Dark Mode (used when case_theme == MARKEE_CASE_AUTO). */
+void renderer_set_system_dark_mode(bool dark);
+
 /* Toggle the OS always-on-top window flag at runtime. */
 void renderer_set_always_on_top(bool enabled);
+
+/* Resize the display window smoothly to new_zoom (clamped to MARKEE_MIN_ZOOM..MARKEE_MAX_ZOOM),
+ * keeping the enclosure centered on its current screen position. Returns true if zoom changed. */
+bool renderer_set_zoom(MarkeeLayout *layout, float new_zoom);
 
 /* Parse off/none/false, on/true (= bottom), background, bottom, top, overlay. */
 bool renderer_parse_layer_shell(const char *s, MarkeeLayerShell *out);

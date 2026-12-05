@@ -19,6 +19,7 @@
 #include "ini.h"
 #include "json.h"
 #include "ipc.h"
+#include "keychain.h"
 #include "mdns.h"
 
 bool cli_is_subcommand(const char *arg) {
@@ -340,7 +341,12 @@ int cli_run(int argc, char **argv) {
     char cfg_port[8];
     snprintf(cfg_port, sizeof(cfg_port), "%u", (unsigned)cfg.port);
     const char *port = cfg_port;
+    char keychain_token[256] = {0};
     const char *token = cfg.token[0] ? cfg.token : NULL;
+    if (!token && !no_config && !config_arg &&
+        markee_keychain_get_token(keychain_token, sizeof(keychain_token))) {
+        token = keychain_token;
+    }
     const char *label = cfg.label[0] ? cfg.label : NULL;
 
     const char *env = getenv("MARKEE_HOST");

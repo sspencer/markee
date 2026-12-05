@@ -44,6 +44,7 @@ SRCS        := $(SRC_DIR)/main.c \
                $(SRC_DIR)/ini.c \
                $(SRC_DIR)/ipc.c \
                $(SRC_DIR)/json.c \
+               $(SRC_DIR)/keychain.c \
                $(SRC_DIR)/mdns.c \
                $(SRC_DIR)/renderer.c \
                $(SRC_DIR)/server.c \
@@ -63,6 +64,7 @@ CORE_SRCS   := $(SRC_DIR)/activity.c \
                $(SRC_DIR)/ini.c \
                $(SRC_DIR)/ipc.c \
                $(SRC_DIR)/json.c \
+               $(SRC_DIR)/keychain.c \
                $(SRC_DIR)/mdns.c \
                $(SRC_DIR)/renderer.c \
                $(SRC_DIR)/server.c \
@@ -102,7 +104,7 @@ endif
 
 PLATFORM_LIBS :=
 ifeq ($(UNAME_S),Darwin)
-  PLATFORM_LIBS := -framework IOKit -framework CoreFoundation -framework Cocoa -framework ServiceManagement -framework UniformTypeIdentifiers
+  PLATFORM_LIBS := -framework IOKit -framework CoreFoundation -framework Cocoa -framework Security -framework ServiceManagement -framework UniformTypeIdentifiers
   OBJS += $(BUILD_DIR)/macos_ui.o
   DEPS += $(BUILD_DIR)/macos_ui.d
 else ifeq ($(UNAME_S),Linux)

@@ -21,6 +21,7 @@
 #include "draw.h"
 #include "ini.h"
 #include "ipc.h"
+#include "keychain.h"
 #include "mdns.h"
 #include "raylib.h"
 #include "renderer.h"
@@ -84,7 +85,7 @@ static void print_usage(const char *prog) {
            "                          square, circle, smd, bulb, lcd, vfd, incandescent,\n"
            "                          plasma, crt, flipdot\n"
            "  -m, --monochrome <hex>  Apply BT.709 perceptual monochrome filter (e.g. #00ff00,\n"
-           "                          #ffbf00, amber, red, green)\n"
+           "                          #ffbf00, amber, red, green, or 'accent' on macOS)\n"
            "  -H, --host <addr>       Bind address: IPv4, IPv6, or hostname (default: %s)\n"
            "  -p, --port <port>       TCP port to listen on (default: %d, or MARKEE_PORT)\n"
            "      --token <secret>    Require Bearer token auth (or MARKEE_TOKEN env var)\n"
@@ -105,8 +106,8 @@ static void print_usage(const char *prog) {
            "                          either axis may be 'center', e.g. center,-20). Alias: --pos\n"
            "      --corner <place>    Alias for named --position anchors (nw, n, ne, w, c, e,\n"
            "                          sw, s, se, top-left, top, left, center, right, bottom, ...)\n"
-           "      --case <theme>      Enclosure color theme: white, charcoal, orange, retro\n"
-           "                          (default: white)\n"
+           "      --case <theme>      Enclosure color theme: white, charcoal, orange, retro, auto\n"
+           "                          (default: white; 'auto' follows macOS Light/Dark mode)\n"
            "      --idle-dim <sec>    Dim GUI brightness after N seconds with no API writes\n"
            "      --idle-brightness <0..100>  Dimmed brightness level for --idle-dim (default: 20)\n"
            "      --no-wake-on-draw   Do not report OS user activity / reset screensaver on draw events\n"
@@ -218,6 +219,7 @@ typedef struct {
     bool *show_dock;
     bool borderless;
     bool native_app;
+    bool *mono_accent;
     MarkeeColor *mono_color;
 } AppContext;
 
@@ -232,7 +234,9 @@ static bool save_display_defaults(AppContext *app) {
     uint8_t r = 0, g = 0, b = 0;
     display_get_monochrome(app->display, &en, &r, &g, &b);
     char mono[16];
-    if (en) {
+    if (en && app->mono_accent && *app->mono_accent) {
+        snprintf(mono, sizeof(mono), "accent");
+    } else if (en) {
         snprintf(mono, sizeof(mono), "#%02x%02x%02x", r, g, b);
     } else {
         snprintf(mono, sizeof(mono), "off");
@@ -511,6 +515,10 @@ static void apply_live_setting(const char *key, void *user) {
     } else if (strcmp(key, "case") == 0) {
         app->layout->case_theme = c.case_theme;
     } else if (strcmp(key, "monochrome") == 0) {
+        *app->mono_accent = c.mono_accent;
+        if (c.mono_enabled && c.mono_accent) {
+            macos_ui_get_accent_color(&c.mono_color.r, &c.mono_color.g, &c.mono_color.b);
+        }
         if (c.mono_enabled) *app->mono_color = c.mono_color;
         display_set_monochrome(app->display, c.mono_enabled, c.mono_color.r, c.mono_color.g, c.mono_color.b);
     } else if (strcmp(key, "always_on_top") == 0) {
@@ -551,6 +559,30 @@ static void handle_open_url(const char *url, void *user) {
     char err[256] = {0};
     if (!markee_url_dispatch(url, &target, err, sizeof(err))) {
         fprintf(stderr, "URL error (%s): %s\n", url, err[0] ? err : "invalid URL");
+    }
+}
+
+static float handle_get_zoom(void *user) {
+    AppContext *app = user;
+    return (app && app->layout) ? app->layout->zoom : MARKEE_DEFAULT_ZOOM;
+}
+
+static void handle_set_zoom(float zoom, void *user) {
+    AppContext *app = user;
+    if (!app || !app->layout) return;
+    (void)renderer_set_zoom(app->layout, zoom);
+}
+
+static void handle_accent_changed(uint8_t r, uint8_t g, uint8_t b, void *user) {
+    AppContext *app = user;
+    if (!app || !app->mono_accent || !*app->mono_accent) return;
+    app->mono_color->r = r;
+    app->mono_color->g = g;
+    app->mono_color->b = b;
+    bool en = false;
+    display_get_monochrome(app->display, &en, NULL, NULL, NULL);
+    if (en) {
+        display_set_monochrome(app->display, true, r, g, b);
     }
 }
 #endif
@@ -602,11 +634,17 @@ int main(int argc, char **argv) {
     float zoom = cfg.zoom;
     MarkeePixelShape pixel_shape = cfg.pixel_shape;
     bool mono_enabled = cfg.mono_enabled;
+    bool mono_accent = cfg.mono_accent;
     MarkeeColor mono_color = cfg.mono_color;
     const char *host = cfg.host;
     bool host_explicit = cfg.host_set;
     uint16_t port = cfg.port;
+    char keychain_token[256] = {0};
     const char *auth_token = cfg.token[0] ? cfg.token : NULL;
+    if (!auth_token && !skip_config && !explicit_config &&
+        markee_keychain_get_token(keychain_token, sizeof(keychain_token))) {
+        auth_token = keychain_token;
+    }
     const char *label = cfg.label[0] ? cfg.label : NULL;
     bool advertise = cfg.advertise;
     const char *advertise_name = cfg.advertise_name[0] ? cfg.advertise_name : NULL;
@@ -677,12 +715,21 @@ int main(int argc, char **argv) {
             }
         } else if ((strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "--monochrome") == 0 ||
                     strcmp(argv[i], "--mono") == 0) && i + 1 < argc) {
-            if (!draw_parse_color_string(argv[++i], &mono_color)) {
-                fprintf(stderr, "Invalid monochrome color '%s' (expected #rrggbb or color name)\n",
-                        argv[i]);
+            const char *mval = argv[++i];
+            if (strcasecmp(mval, "accent") == 0 || strcasecmp(mval, "system") == 0) {
+                mono_accent = true;
+                mono_enabled = true;
+                mono_color.r = 0;
+                mono_color.g = 122;
+                mono_color.b = 255;
+            } else if (!draw_parse_color_string(mval, &mono_color)) {
+                fprintf(stderr, "Invalid monochrome color '%s' (expected #rrggbb, color name, or 'accent')\n",
+                        mval);
                 return 1;
+            } else {
+                mono_accent = false;
+                mono_enabled = true;
             }
-            mono_enabled = true;
         } else if ((strcmp(argv[i], "-H") == 0 || strcmp(argv[i], "--host") == 0) && i + 1 < argc) {
             host = argv[++i];
             host_explicit = true;
@@ -760,7 +807,7 @@ int main(int argc, char **argv) {
             from_bottom = false;
         } else if (strcmp(argv[i], "--case") == 0 && i + 1 < argc) {
             if (!renderer_parse_case_theme(argv[++i], &case_theme)) {
-                fprintf(stderr, "Invalid case theme '%s' (expected white, charcoal, orange, or retro)\n",
+                fprintf(stderr, "Invalid case theme '%s' (expected white, charcoal, orange, retro, or auto)\n",
                         argv[i]);
                 return 1;
             }
@@ -871,6 +918,11 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (mono_enabled) {
+#ifdef __APPLE__
+        if (mono_accent) {
+            macos_ui_get_accent_color(&mono_color.r, &mono_color.g, &mono_color.b);
+        }
+#endif
         display_set_monochrome(&display, true, mono_color.r, mono_color.g, mono_color.b);
     }
     if (idle_dim_sec > 0.0) {
@@ -999,6 +1051,7 @@ int main(int argc, char **argv) {
             .show_dock = &show_dock,
             .borderless = borderless,
             .native_app = false,
+            .mono_accent = &mono_accent,
             .mono_color = &mono_color,
         };
         struct timespec ts = {.tv_sec = 0, .tv_nsec = 16666667L}; /* ~60 Hz */
@@ -1044,6 +1097,7 @@ int main(int argc, char **argv) {
         };
 #ifdef __APPLE__
         macos_ui_register_url_handler();
+        renderer_set_system_dark_mode(macos_ui_is_dark_mode());
 #endif
         MarkeeLayout layout = renderer_init_window_ex(width, height, zoom, pixel_shape,
                                                       host, actual_port, override_dpi,
@@ -1062,6 +1116,7 @@ int main(int argc, char **argv) {
             .show_dock = &show_dock,
             .borderless = borderless,
             .native_app = false,
+            .mono_accent = &mono_accent,
             .mono_color = &mono_color,
         };
         bool native_app = false;
@@ -1072,6 +1127,9 @@ int main(int argc, char **argv) {
             .state = get_app_state,
             .setting_changed = apply_live_setting,
             .open_url = handle_open_url,
+            .get_zoom = handle_get_zoom,
+            .set_zoom = handle_set_zoom,
+            .accent_changed = handle_accent_changed,
             .display = &display,
             .window_handle = GetWindowHandle(),
             .config_path = active_config_path,
@@ -1137,6 +1195,9 @@ int main(int argc, char **argv) {
                     } else
 #endif
                     {
+#ifdef __APPLE__
+                        macos_ui_haptic_tap();
+#endif
                         display_push_event(&display, MARKEE_EVT_BUTTON, -1, -1, "bezel");
                     }
                 }

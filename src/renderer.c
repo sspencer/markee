@@ -224,6 +224,12 @@ static bool linux_hyprland_apply_borderless(void) {
 }
 #endif
 
+static bool g_system_dark_mode = false;
+
+void renderer_set_system_dark_mode(bool dark) {
+    g_system_dark_mode = dark;
+}
+
 bool renderer_parse_case_theme(const char *s, MarkeeCaseTheme *out_theme) {
     if (!s || !*s || !out_theme) return false;
     if (strcasecmp(s, "white") == 0 || strcasecmp(s, "default") == 0) {
@@ -242,6 +248,10 @@ bool renderer_parse_case_theme(const char *s, MarkeeCaseTheme *out_theme) {
         *out_theme = MARKEE_CASE_RETRO;
         return true;
     }
+    if (strcasecmp(s, "auto") == 0 || strcasecmp(s, "system") == 0) {
+        *out_theme = MARKEE_CASE_AUTO;
+        return true;
+    }
     return false;
 }
 
@@ -250,6 +260,7 @@ const char *renderer_case_theme_name(MarkeeCaseTheme theme) {
         case MARKEE_CASE_CHARCOAL: return "charcoal";
         case MARKEE_CASE_ORANGE:   return "orange";
         case MARKEE_CASE_RETRO:    return "retro";
+        case MARKEE_CASE_AUTO:     return "auto";
         case MARKEE_CASE_WHITE:
         default:                   return "white";
     }
@@ -902,6 +913,35 @@ void renderer_set_always_on_top(bool enabled) {
     } else {
         ClearWindowState(FLAG_WINDOW_TOPMOST);
     }
+}
+
+bool renderer_set_zoom(MarkeeLayout *L, float new_zoom) {
+    if (!L || g_layer) return false;
+    float z = roundf(new_zoom * 100.0f) / 100.0f;
+    if (z < MARKEE_MIN_ZOOM) z = MARKEE_MIN_ZOOM;
+    if (z > MARKEE_MAX_ZOOM) z = MARKEE_MAX_ZOOM;
+    if (fabsf(z - L->zoom) < 0.005f) return false;
+
+    Vector2 wp = GetWindowPosition();
+    float cx = wp.x + L->body_x + L->body_w * 0.5f;
+    float cy = wp.y + L->body_y + L->body_h * 0.5f;
+
+    MarkeeLayout next = renderer_compute_layout(L->width, L->height, z,
+                                                L->pixel_shape, L->dpi, 0, 0);
+    next.borderless = L->borderless;
+    next.case_theme = L->case_theme;
+    renderer_apply_borderless_margins(&next);
+
+    int nx = (int)roundf(cx - (next.body_x + next.body_w * 0.5f));
+    int ny = (int)roundf(cy - (next.body_y + next.body_h * 0.5f));
+    if (next.window_w != L->window_w || next.window_h != L->window_h) {
+        SetWindowSize(next.window_w, next.window_h);
+    }
+    if (nx != (int)roundf(wp.x) || ny != (int)roundf(wp.y)) {
+        SetWindowPosition(nx, ny);
+    }
+    *L = next;
+    return true;
 }
 
 static bool g_borderless_drag_moved = false;
@@ -1738,8 +1778,11 @@ void renderer_draw(const MarkeeLayout *L,
     }
 
     /* 3. Molded PC/ABS plastic outer enclosure (themed palette) */
+    MarkeeCaseTheme resolved_theme = (L->case_theme == MARKEE_CASE_AUTO)
+                                         ? (g_system_dark_mode ? MARKEE_CASE_CHARCOAL : MARKEE_CASE_WHITE)
+                                         : L->case_theme;
     Color shell_lower, shell_main, shell_hi, shell_contour, shell_bezel;
-    switch (L->case_theme) {
+    switch (resolved_theme) {
         case MARKEE_CASE_CHARCOAL:
             shell_lower   = (Color){36, 38, 44, 255};
             shell_main    = (Color){56, 59, 66, 255};
