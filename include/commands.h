@@ -18,9 +18,13 @@ typedef enum {
     MARKEE_CMD_RECORD,        /* start/stop GIF recording */
     MARKEE_CMD_SNAPSHOT,
     MARKEE_CMD_ON_TOP,        /* toggle */
+    MARKEE_CMD_ALL_SPACES,    /* toggle: show on all Spaces & over full-screen apps (macOS) */
+    MARKEE_CMD_PIN_TO_DESKTOP,/* toggle: pin behind normal windows at desktop level (macOS) */
     MARKEE_CMD_BRIGHTER,
     MARKEE_CMD_DIMMER,
-    MARKEE_CMD_SAVE_DEFAULTS  /* write the live look to config.ini */
+    MARKEE_CMD_SAVE_DEFAULTS, /* write the live look to config.ini */
+    MARKEE_CMD_COPY_FRAME,    /* copy current display frame to clipboard (macOS) */
+    MARKEE_CMD_PASTE          /* paste image/GIF/text/JSON from clipboard to display (macOS) */
 } MarkeeCommand;
 
 /* Live state the macOS menus and Settings window show. */
@@ -30,6 +34,8 @@ typedef struct {
     bool mono;
     uint8_t mono_r, mono_g, mono_b;
     bool on_top;
+    bool all_spaces;
+    bool pin_to_desktop;
     bool demo;
     bool recording;
 } MarkeeAppState;

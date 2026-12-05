@@ -1,4 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 
 #include <arpa/inet.h>
 #include <assert.h>
@@ -2887,8 +2890,19 @@ static void test_ini_config(void) {
     assert(cfg.wake_on_draw == true);
     assert(!markee_config_parse_string("wake_on_draw = maybe\n", &cfg, err, sizeof(err)));
     assert(cfg.layer_shell == MARKEE_LAYER_OFF && cfg.tray);
-    assert(markee_config_parse_string("layer_shell = top\ntray = off\n", &cfg, err, sizeof(err)));
+    assert(cfg.dock_icon && !cfg.dock_icon_set && !cfg.all_spaces && !cfg.pin_to_desktop);
+    assert(markee_config_parse_string("layer_shell = top\ntray = off\ndock_icon = false\nall_spaces = true\npin_to_desktop = yes\n",
+                                      &cfg, err, sizeof(err)));
     assert(cfg.layer_shell == MARKEE_LAYER_TOP && !cfg.tray);
+    assert(!cfg.dock_icon && cfg.dock_icon_set && cfg.all_spaces && cfg.pin_to_desktop);
+    assert(markee_config_parse_string("dock = true\nsticky = off\ndesktop_widget = false\n", &cfg, err, sizeof(err)));
+    assert(cfg.dock_icon && cfg.dock_icon_set && !cfg.all_spaces && !cfg.pin_to_desktop);
+    assert(!markee_config_parse_string("dock_icon = nope\n", &cfg, err, sizeof(err)));
+    assert(cfg.dock_icon == true);
+    assert(!markee_config_parse_string("all_spaces = maybe\n", &cfg, err, sizeof(err)));
+    assert(cfg.all_spaces == false);
+    assert(!markee_config_parse_string("pin_to_desktop = sideways\n", &cfg, err, sizeof(err)));
+    assert(cfg.pin_to_desktop == false);
     assert(markee_config_parse_string("layer = background\n", &cfg, err, sizeof(err)));
     assert(cfg.layer_shell == MARKEE_LAYER_BACKGROUND);
     assert(!markee_config_parse_string("layer_shell = sideways\n", &cfg, err, sizeof(err)));

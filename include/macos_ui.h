@@ -2,9 +2,11 @@
 #define MARKEE_MACOS_UI_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "commands.h"
+#include "display.h"
 
 typedef struct {
     void *user;
@@ -15,22 +17,67 @@ typedef struct {
     void (*setting_changed)(const char *key, void *user);
     /* Called on the main thread when macOS opens a markee:// URL. */
     void (*open_url)(const char *url, void *user);
+    MarkeeDisplay *display;   /* Thread-safe display state for clipboard, drag-and-drop, and save panels */
+    void *window_handle;      /* Underlying NSWindow* from raylib GetWindowHandle() */
     const char *config_path;  /* "" or NULL: no Settings window, no Save as Default (--no-config) */
     const char *host;
     uint16_t port;
     const char *token;        /* NULL or "" when the API is open */
+    bool borderless;
+    bool show_tray;           /* Show NSStatusItem icon in the macOS menu bar */
+    bool show_dock;           /* Show Dock icon (false = accessory/menu-bar-only app) */
+    bool dock_explicit;       /* True if dock_icon was explicitly set by CLI or config.ini */
+    bool always_on_top;
+    bool all_spaces;          /* Join all Mission Control Spaces & float over full-screen apps */
+    bool pin_to_desktop;      /* Pin display behind normal windows at desktop level */
 } MarkeeMacUI;
 
 /* Register the markee:// Apple Event handler before InitWindow so cold-launch URLs are queued
  * and delivered once macos_ui_install() runs. */
 void macos_ui_register_url_handler(void);
 
-/* Add Settings…, View, Controls and Help menus to the macOS menu bar. Call once after the raylib
- * window exists (GLFW builds the menu bar then). ui must outlive the window. */
+/* When launched from Finder inside Markee.app (cwd "/"), switch cwd to ~/Desktop (or $HOME)
+ * so relative writes work without needing a shell launcher wrapper. */
+void macos_ui_prepare_app_cwd(void);
+
+/* Install macOS native UI: Edit/View/Controls/Help menus, Settings…, NSStatusItem menu bar icon,
+ * Dock menu, drag-and-drop & clipboard hooks, and NSWindow Spaces/level behavior.
+ * Call once after the raylib window exists (GLFW builds the menu bar then). ui must outlive the window. */
 void macos_ui_install(const MarkeeMacUI *ui);
 
-/* True when running as a Dock app from Markee.app (not from a terminal, not LSUIElement):
- * then ⌘Q quits and the bare Q / Esc shortcuts are off, as Mac users expect. */
+/* Clean up NSStatusItem and native UI observers before exit. */
+void macos_ui_shutdown(void);
+
+/* True when running from Markee.app (not from a bare terminal binary):
+ * then Cmd-Q quits and the bare Q / Esc shortcuts are off, as Mac users expect. */
 bool macos_ui_is_native_app(void);
+
+/* Apply macOS NSWindow level and NSWindowCollectionBehavior (always-on-top, all Spaces, desktop pin). */
+void macos_ui_apply_window_behavior(bool always_on_top, bool all_spaces, bool pin_to_desktop, bool borderless);
+
+/* Apply runtime Dock icon (NSApp.activationPolicy) and menu bar NSStatusItem visibility.
+ * Ensures at least one of Dock or menu bar stays visible. */
+void macos_ui_apply_app_mode(bool show_dock, bool show_tray);
+
+/* Update the menu bar status icon appearance (e.g. recording indicator). */
+void macos_ui_update_status_item(bool recording);
+
+/* Pop up a native context menu at the current mouse cursor (for bezel right-click / Ctrl-click). */
+void macos_ui_show_context_menu(void);
+
+/* Copy the current display frame as PNG + TIFF to the system pasteboard. */
+bool macos_ui_copy_frame(void);
+
+/* Paste a file URL, GIF, image, draw JSON, markee:// URL, or text from the system pasteboard. */
+bool macos_ui_paste_clipboard(void);
+
+/* Load a dropped/opened image (.gif, .png, .jpg, .heic, ...), .json draw ops, or text file onto the display. */
+bool macos_ui_open_file(const char *path);
+
+/* Capture the current frame as PNG and present a native NSSavePanel. */
+bool macos_ui_save_snapshot_panel(void);
+
+/* Present a native NSSavePanel to save an encoded animated GIF buffer. */
+bool macos_ui_save_gif_panel(const uint8_t *gif_data, size_t gif_len);
 
 #endif /* MARKEE_MACOS_UI_H */

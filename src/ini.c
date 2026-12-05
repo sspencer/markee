@@ -52,6 +52,10 @@ void markee_config_defaults(MarkeeConfig *cfg) {
     cfg->headless = false;
     cfg->save_position = false;
     cfg->tray = true;
+    cfg->dock_icon = true;
+    cfg->dock_icon_set = false;
+    cfg->all_spaces = false;
+    cfg->pin_to_desktop = false;
     cfg->layer_shell = MARKEE_LAYER_OFF;
 }
 
@@ -488,6 +492,32 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                            line_no, key, val, def.tray ? "true" : "false");
                 ok = false;
             }
+        } else if (strcasecmp(key, "dock_icon") == 0 || strcasecmp(key, "dock") == 0) {
+            if (!parse_bool_val(val, &cfg->dock_icon)) {
+                cfg->dock_icon = def.dock_icon;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.dock_icon ? "true" : "false");
+                ok = false;
+            } else {
+                cfg->dock_icon_set = true;
+            }
+        } else if (strcasecmp(key, "all_spaces") == 0 || strcasecmp(key, "sticky") == 0) {
+            if (!parse_bool_val(val, &cfg->all_spaces)) {
+                cfg->all_spaces = def.all_spaces;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.all_spaces ? "true" : "false");
+                ok = false;
+            }
+        } else if (strcasecmp(key, "pin_to_desktop") == 0 || strcasecmp(key, "desktop_widget") == 0) {
+            if (!parse_bool_val(val, &cfg->pin_to_desktop)) {
+                cfg->pin_to_desktop = def.pin_to_desktop;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.pin_to_desktop ? "true" : "false");
+                ok = false;
+            }
         } else if (strcasecmp(key, "save_position") == 0) {
             if (!parse_bool_val(val, &cfg->save_position)) {
                 cfg->save_position = def.save_position;
@@ -568,7 +598,8 @@ static const char *canonical_key(const char *k) {
         {"pixel_shape", "shape"}, {"mono", "monochrome"}, {"topmost", "always_on_top"},
         {"frameless", "borderless"}, {"pos", "position"}, {"case_theme", "case"},
         {"bonjour", "advertise"}, {"mdns", "advertise"}, {"bonjour_name", "advertise_name"},
-        {"layer", "layer_shell"},
+        {"layer", "layer_shell"}, {"dock", "dock_icon"}, {"sticky", "all_spaces"},
+        {"desktop_widget", "pin_to_desktop"},
     };
     for (size_t i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++) {
         if (strcasecmp(k, aliases[i][0]) == 0) return aliases[i][1];

@@ -42,14 +42,6 @@ mkdir -p "${OUT_APP}/Contents/MacOS" "${OUT_APP}/Contents/Resources" "${OUT_APP}
 cp "${ROOT_DIR}/markee" "${OUT_APP}/Contents/MacOS/markee"
 chmod 0755 "${OUT_APP}/Contents/MacOS/markee"
 
-# Finder launches apps with cwd "/", where the snapshot/recording hotkeys can't write.
-cat > "${OUT_APP}/Contents/MacOS/markee-launcher" <<'EOF'
-#!/bin/sh
-cd "$HOME/Desktop" 2>/dev/null || cd "$HOME"
-exec "$(dirname "$0")/markee" "$@"
-EOF
-chmod 0755 "${OUT_APP}/Contents/MacOS/markee-launcher"
-
 ICON_TMP="$(mktemp -d)"
 ICONSET="${ICON_TMP}/Markee.iconset"
 mkdir -p "${ICONSET}"
@@ -88,7 +80,7 @@ cat > "${OUT_APP}/Contents/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleExecutable</key>
-  <string>markee-launcher</string>
+  <string>markee</string>
   <key>CFBundleIconFile</key>
   <string>Markee</string>
   <key>CFBundleIdentifier</key>
@@ -121,6 +113,53 @@ cat > "${OUT_APP}/Contents/Info.plist" <<EOF
         <string>markee</string>
       </array>
     </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>GIF Animation</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.compuserve.gif</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Image</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.png</string>
+        <string>public.jpeg</string>
+        <string>public.tiff</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Markee Draw Script</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.json</string>
+      </array>
+    </dict>
+  </array>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Markee uses the local network to advertise and discover LED displays over Bonjour.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_markee._tcp</string>
   </array>
 </dict>
 </plist>

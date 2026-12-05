@@ -1,9 +1,26 @@
-// Native macOS menus for Markee: Settings… (Cmd-,), View, Controls and Help.
-// The Settings window edits config.ini in place; like System Settings, each change is saved as soon
-// as it is made and there is no OK button.
+// Native macOS integration for Markee:
+//   - Menu bar (App, Edit, View, Controls, Window, Help) and System Settings-style Settings window
+//   - Menu bar extra (NSStatusItem) with live controls and runtime Dock / Menu Bar presence toggle
+//   - NSWindow Spaces, Full-Screen auxiliary, and Pin-to-Desktop behavior
+//   - Right-click bezel context menu and Dock right-click menu (applicationDockMenu:)
+//   - Open at Login via SMAppService (macOS 13+)
+//   - Drag-and-drop (GIF, PNG, images, JSON, text) onto window or Dock icon, plus Cmd-C / Cmd-V clipboard
+//   - Native NSSavePanel for snapshots and recorded GIFs
 #import <Cocoa/Cocoa.h>
+#import <ServiceManagement/ServiceManagement.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <objc/runtime.h>
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "display.h"
+#include "draw.h"
+#include "gif.h"
 #include "ini.h"
+#include "json.h"
 #include "renderer.h"
 #include "macos_ui.h"
 
@@ -11,6 +28,15 @@ typedef NSString *_Nullable (^MarkeeValueBlock)(void);
 
 static MarkeeMacUI gUI;
 static NSString *gConfigPath;
+static __weak NSWindow *gDisplayWindow;
+static __weak NSView *gDisplayContentView;
+static NSStatusItem *gStatusItem;
+static BOOL gStatusRecording;
+static BOOL gCurrentShowDock = YES;
+static BOOL gCurrentShowTray = YES;
+static BOOL gHooksInstalled;
+static NSMutableArray<NSString *> *gPendingURLs;
+static NSMutableArray<NSString *> *gPendingFiles;
 
 // Indexed by MarkeePixelShape / MarkeeCaseTheme.
 static NSArray<NSString *> *shapeTitles(void) {
@@ -30,7 +56,291 @@ static unsigned clampByte(CGFloat v) {
     return (unsigned)(n < 0 ? 0 : (n > 255 ? 255 : n));
 }
 
-// GLFW's menu bar has no Edit menu, so route the standard editing shortcuts and Cmd-W here.
+static BOOL isAppBundle(void) {
+    NSBundle *b = NSBundle.mainBundle;
+    return b.bundleIdentifier != nil && [b.bundlePath.pathExtension isEqualToString:@"app"];
+}
+
+static BOOL bundleHasLSUIElement(void) {
+    id val = [NSBundle.mainBundle objectForInfoDictionaryKey:@"LSUIElement"];
+    if ([val isKindOfClass:NSNumber.class]) return [(NSNumber *)val boolValue];
+    if ([val isKindOfClass:NSString.class]) return [(NSString *)val boolValue];
+    return NO;
+}
+
+static NSWindow *resolveDisplayWindow(void) {
+    if (gDisplayWindow) return gDisplayWindow;
+    if (gUI.window_handle) {
+        id candidate = (__bridge id)gUI.window_handle;
+        if ([candidate isKindOfClass:NSWindow.class]) {
+            gDisplayWindow = (NSWindow *)candidate;
+            return gDisplayWindow;
+        }
+    }
+    for (NSWindow *w in NSApp.windows) {
+        if (![w isKindOfClass:NSPanel.class] && w.contentView != nil) {
+            gDisplayWindow = w;
+            return w;
+        }
+    }
+    return nil;
+}
+
+static NSWindowLevel utilityWindowLevel(NSWindow *exclude) {
+    // Keep utility windows (Settings, Help) at least at normal level even if the display is pinned to desktop,
+    // and float above the display when it is always-on-top.
+    NSWindowLevel level = NSNormalWindowLevel;
+    for (NSWindow *w in NSApp.windows) {
+        if (w != exclude && w.isVisible && w.level > level) level = w.level;
+    }
+    return level;
+}
+
+#pragma mark - Display Media Helpers (Drag-and-Drop, Clipboard, Save Panels)
+
+static BOOL loadNSImageToDisplay(NSImage *img) {
+    MarkeeDisplay *disp = gUI.display;
+    if (!disp || !img) return NO;
+    int dw = disp->width;
+    int dh = disp->height;
+    if (dw <= 0 || dh <= 0) return NO;
+
+    CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+    if (!cg) {
+        NSData *tiff = [img TIFFRepresentation];
+        if (!tiff) return NO;
+        NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiff];
+        cg = rep.CGImage;
+    }
+    if (!cg) return NO;
+
+    size_t sw = CGImageGetWidth(cg);
+    size_t sh = CGImageGetHeight(cg);
+    if (sw == 0 || sh == 0) return NO;
+
+    size_t rgba_bytes = (size_t)dw * (size_t)dh * 4;
+    uint8_t *rgba = calloc(1, rgba_bytes);
+    if (!rgba) return NO;
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!cs) cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(rgba, (size_t)dw, (size_t)dh, 8, (size_t)dw * 4, cs,
+                                             (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) {
+        free(rgba);
+        return NO;
+    }
+
+    // Black backdrop so transparent PNGs/icons look crisp on the LED matrix.
+    CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+    CGContextFillRect(ctx, CGRectMake(0, 0, (CGFloat)dw, (CGFloat)dh));
+
+    // Preserve aspect ratio (contain), centered on the matrix; use nearest-neighbor for exact/upscaled pixel art.
+    double sx = (double)dw / (double)sw;
+    double sy = (double)dh / (double)sh;
+    double scale = sx < sy ? sx : sy;
+    CGFloat rw = (CGFloat)((double)sw * scale);
+    CGFloat rh = (CGFloat)((double)sh * scale);
+    CGFloat rx = ((CGFloat)dw - rw) * 0.5;
+    CGFloat ry = ((CGFloat)dh - rh) * 0.5;
+
+    CGContextSetInterpolationQuality(ctx, (sw <= (size_t)dw && sh <= (size_t)dh)
+                                              ? kCGInterpolationNone
+                                              : kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(rx, ry, rw, rh), cg);
+    CGContextRelease(ctx);
+
+    size_t rgb_bytes = (size_t)dw * (size_t)dh * 3;
+    uint8_t *rgb = malloc(rgb_bytes);
+    if (!rgb) {
+        free(rgba);
+        return NO;
+    }
+    for (size_t i = 0, n = (size_t)dw * (size_t)dh; i < n; i++) {
+        rgb[i * 3 + 0] = rgba[i * 4 + 0];
+        rgb[i * 3 + 1] = rgba[i * 4 + 1];
+        rgb[i * 3 + 2] = rgba[i * 4 + 2];
+    }
+    free(rgba);
+
+    MarkeeResult res = display_set_raw_rgb(disp, rgb, rgb_bytes, true);
+    free(rgb);
+    return res == MARKEE_OK;
+}
+
+static BOOL loadTextToDisplay(NSString *rawText) {
+    MarkeeDisplay *disp = gUI.display;
+    if (!disp || !rawText.length) return NO;
+
+    NSString *s = trimmed(rawText);
+    if (!s.length) return NO;
+
+    // markee:// link
+    if ([[s lowercaseString] hasPrefix:@"markee://"] && gUI.open_url) {
+        gUI.open_url(s.UTF8String, gUI.user);
+        return YES;
+    }
+
+    // Raw /draw JSON op list
+    if ([s hasPrefix:@"["]) {
+        const char *utf8 = s.UTF8String;
+        if (utf8 && draw_exec_json_ex(disp, utf8, strlen(utf8), 0.0, 0.0, NULL, NULL, 0)) {
+            return YES;
+        }
+    }
+
+    // Collapse newlines/tabs to single spaces for LED ticker readability.
+    NSArray<NSString *> *parts = [s componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
+    NSMutableArray<NSString *> *nonEmpty = [NSMutableArray array];
+    for (NSString *p in parts) {
+        NSString *t = trimmed(p);
+        if (t.length) [nonEmpty addObject:t];
+    }
+    NSString *clean = [nonEmpty componentsJoinedByString:@"  "];
+    if (!clean.length) return NO;
+    if (clean.length > 480) clean = [clean substringToIndex:480];
+
+    const char *utf8 = clean.UTF8String;
+    if (!utf8 || !*utf8) return NO;
+
+    int tw = draw_measure_text(utf8, "6x8");
+    bool scroll = tw > disp->width - 2;
+    int y = disp->height >= 8 ? (disp->height - 8) / 2 : 0;
+
+    char escaped[1024];
+    json_escape(utf8, escaped, sizeof(escaped));
+    char json[1400];
+    int n = snprintf(json, sizeof(json),
+                     "[{\"op\":\"clear\",\"color\":\"black\"},"
+                     "{\"op\":\"text\",\"y\":%d,\"text\":\"%s\",\"color\":\"warmwhite\","
+                     "\"font\":\"6x8\",\"align\":\"center\",\"scroll\":%s}]",
+                     y, escaped, scroll ? "true" : "false");
+    if (n <= 0 || (size_t)n >= sizeof(json)) return NO;
+    return draw_exec_json_ex(disp, json, (size_t)n, 0.0, 0.0, NULL, NULL, 0);
+}
+
+static BOOL loadFileDataToDisplay(NSData *data, NSString *extLower) {
+    MarkeeDisplay *disp = gUI.display;
+    if (!disp || !data.length || data.length > MARKEE_GIF_MAX_BYTES) return NO;
+
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    size_t len = (size_t)data.length;
+
+    if (gif_has_magic(bytes, len)) {
+        return display_load_gif_ex(disp, bytes, len, -1, MARKEE_GIF_FIT_CONTAIN, 1.0,
+                                   0, 0, 0, NULL, NULL, 0) == MARKEE_OK;
+    }
+
+    if (display_has_png_magic(bytes, len)) {
+        if (display_load_png(disp, bytes, len, NULL, NULL) == MARKEE_OK) return YES;
+        NSImage *img = [[NSImage alloc] initWithData:data];
+        if (img && loadNSImageToDisplay(img)) return YES;
+    }
+
+    if ([extLower isEqualToString:@"json"]) {
+        if (draw_exec_json_ex(disp, (const char *)bytes, len, 0.0, 0.0, NULL, NULL, 0)) return YES;
+    }
+
+    // Try any image format macOS understands (JPEG, WebP, HEIC, TIFF, BMP, PDF, ...).
+    NSImage *img = [[NSImage alloc] initWithData:data];
+    if (img && loadNSImageToDisplay(img)) return YES;
+
+    // Fallback: small UTF-8 text or JSON file.
+    if (len <= 65536 && memchr(bytes, 0, len) == NULL) {
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (text.length) return loadTextToDisplay(text);
+    }
+    return NO;
+}
+
+static BOOL loadFilePathToDisplay(NSString *path) {
+    if (!path.length) return NO;
+    BOOL isDir = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir] || isDir) return NO;
+    NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    if ([attrs fileSize] > MARKEE_GIF_MAX_BYTES) return NO;
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data.length) return NO;
+    return loadFileDataToDisplay(data, path.pathExtension.lowercaseString);
+}
+
+static BOOL pasteboardHasSupportedContent(NSPasteboard *pb) {
+    if (!pb) return NO;
+    NSArray<NSPasteboardType> *types = @[
+        NSPasteboardTypeFileURL,
+        @"com.compuserve.gif",
+        NSPasteboardTypePNG,
+        NSPasteboardTypeTIFF,
+        NSPasteboardTypeString,
+    ];
+    return [pb availableTypeFromArray:types] != nil;
+}
+
+static BOOL loadPasteboardToDisplay(NSPasteboard *pb) {
+    MarkeeDisplay *disp = gUI.display;
+    if (!disp || !pb) return NO;
+
+    // 1. File URLs (Finder drag or Cmd-C on a file in Finder).
+    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[NSURL.class]
+                                               options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    for (NSURL *u in urls) {
+        if (u.isFileURL && loadFilePathToDisplay(u.path)) return YES;
+    }
+
+    // 2. Animated/static GIF data directly on pasteboard.
+    NSData *gifData = [pb dataForType:@"com.compuserve.gif"];
+    if (gifData.length && loadFileDataToDisplay(gifData, @"gif")) return YES;
+
+    // 3. PNG data directly on pasteboard.
+    NSData *pngData = [pb dataForType:NSPasteboardTypePNG];
+    if (pngData.length && loadFileDataToDisplay(pngData, @"png")) return YES;
+
+    // 4. Any NSImage (TIFF, screenshots, images copied from browser/Preview).
+    if ([NSImage canInitWithPasteboard:pb]) {
+        NSImage *img = [[NSImage alloc] initWithPasteboard:pb];
+        if (img && loadNSImageToDisplay(img)) return YES;
+    }
+
+    // 5. Plain text, draw JSON, or markee:// URL.
+    NSString *text = [pb stringForType:NSPasteboardTypeString];
+    if (text.length) return loadTextToDisplay(text);
+
+    return NO;
+}
+
+static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultName, UTType *contentType) {
+    if (!data.length) return NO;
+    [NSApp activateIgnoringOtherApps:YES];
+
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.title = title;
+    panel.nameFieldStringValue = defaultName;
+    panel.canCreateDirectories = YES;
+    panel.extensionHidden = NO;
+    if (contentType) {
+        panel.allowedContentTypes = @[contentType];
+    }
+    NSWindow *dw = resolveDisplayWindow();
+    if (dw && dw.level >= NSModalPanelWindowLevel) {
+        panel.level = dw.level + 1;
+    }
+
+    if ([panel runModal] != NSModalResponseOK || !panel.URL) return NO;
+
+    NSError *err = nil;
+    if (![data writeToURL:panel.URL options:NSDataWritingAtomic error:&err]) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = [NSString stringWithFormat:@"Couldn't save %@", panel.URL.lastPathComponent];
+        alert.informativeText = err.localizedDescription ?: @"Could not write file.";
+        [alert runModal];
+        return NO;
+    }
+    return YES;
+}
+
+#pragma mark - Settings Window
+
 @interface MarkeeSettingsWindow : NSWindow
 @end
 
@@ -38,16 +348,9 @@ static unsigned clampByte(CGFloat v) {
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
     NSString *key = event.charactersIgnoringModifiers.lowercaseString;
-    if (mods == NSEventModifierFlagCommand) {
-        if ([key isEqualToString:@"w"]) {
-            [self performClose:nil];
-            return YES;
-        }
-        NSDictionary<NSString *, NSString *> *edits = @{@"x": @"cut:", @"c": @"copy:", @"v": @"paste:",
-                                                         @"a": @"selectAll:", @"z": @"undo:"};
-        if (edits[key] && [NSApp sendAction:NSSelectorFromString(edits[key]) to:nil from:self]) return YES;
-    } else if (mods == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && [key isEqualToString:@"z"]) {
-        if ([NSApp sendAction:@selector(redo:) to:nil from:self]) return YES;
+    if (mods == NSEventModifierFlagCommand && [key isEqualToString:@"w"]) {
+        [self performClose:nil];
+        return YES;
     }
     return [super performKeyEquivalent:event];
 }
@@ -58,6 +361,8 @@ static unsigned clampByte(CGFloat v) {
 @end
 
 @interface MarkeeSettingsController : NSObject <NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate>
+- (void)show:(id)sender;
+- (void)syncWindowLevel;
 @end
 
 @implementation MarkeeSettingsController {
@@ -72,6 +377,13 @@ static unsigned clampByte(CGFloat v) {
     NSMutableDictionary<NSString *, NSString *> *_sectionOfKey;
     NSString *_buildingSection;
     NSTextField *_brightnessLabel;
+    NSButton *_alwaysOnTopCheck;
+    NSButton *_pinToDesktopCheck;
+    NSButton *_trayCheck;
+    NSButton *_dockCheck;
+    NSButton *_loginItemCheck;
+    NSTextField *_loginItemNote;
+    NSButton *_loginItemApproveBtn;
 }
 
 - (instancetype)init {
@@ -111,10 +423,10 @@ static unsigned clampByte(CGFloat v) {
     sideItem.maximumThickness = 180;
     [split addSplitViewItem:sideItem];
     [split addSplitViewItem:[NSSplitViewItem splitViewItemWithViewController:_detail]];
-    split.view.frame = NSMakeRect(0, 0, 700, 480);
+    split.view.frame = NSMakeRect(0, 0, 720, 560);
 
     _window = [[MarkeeSettingsWindow alloc]
-        initWithContentRect:NSMakeRect(0, 0, 700, 480)
+        initWithContentRect:NSMakeRect(0, 0, 720, 560)
                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView
                     backing:NSBackingStoreBuffered
@@ -124,17 +436,13 @@ static unsigned clampByte(CGFloat v) {
     _window.toolbarStyle = NSWindowToolbarStyleUnified;
     _window.releasedWhenClosed = NO;
     _window.delegate = self;
-    [_window setContentSize:NSMakeSize(700, 480)];
+    [_window setContentSize:NSMakeSize(720, 560)];
     [_window center];
 }
 
 - (void)syncWindowLevel {
-    // Stay above the display window when it floats (always_on_top).
-    NSWindowLevel level = NSNormalWindowLevel;
-    for (NSWindow *w in NSApp.windows) {
-        if (w != _window && w.isVisible) level = MAX(level, w.level);
-    }
-    _window.level = level;
+    if (!_window) return;
+    _window.level = utilityWindowLevel(_window);
 }
 
 - (void)show:(id)sender {
@@ -142,6 +450,7 @@ static unsigned clampByte(CGFloat v) {
     if (!_window) [self buildWindow];
     [self reload];
     [self syncWindowLevel];
+    [NSApp activateIgnoringOtherApps:YES];
     [_window makeKeyAndOrderFront:nil];
 }
 
@@ -171,6 +480,13 @@ static unsigned clampByte(CGFloat v) {
     _values = [NSMutableDictionary dictionary];
     _written = [NSMutableDictionary dictionary];
     _sectionOfKey = [NSMutableDictionary dictionary];
+    _alwaysOnTopCheck = nil;
+    _pinToDesktopCheck = nil;
+    _trayCheck = nil;
+    _dockCheck = nil;
+    _loginItemCheck = nil;
+    _loginItemNote = nil;
+    _loginItemApproveBtn = nil;
     NSString *sid = _sections[(NSUInteger)row][@"id"];
     _buildingSection = sid;
     NSView *pane = [sid isEqualToString:@"display"] ? [self displayPane]
@@ -241,6 +557,27 @@ static unsigned clampByte(CGFloat v) {
     if ([key isEqualToString:@"idle_brightness"]) {
         _brightnessLabel.stringValue = [NSString stringWithFormat:@"%ld%%", (long)sender.integerValue];
     }
+    // Keep mutually exclusive window-level options consistent.
+    if ([key isEqualToString:@"always_on_top"] && _alwaysOnTopCheck.state == NSControlStateValueOn &&
+        _pinToDesktopCheck && _pinToDesktopCheck.state == NSControlStateValueOn) {
+        _pinToDesktopCheck.state = NSControlStateValueOff;
+        [self commit:@"pin_to_desktop" force:NO];
+    } else if ([key isEqualToString:@"pin_to_desktop"] && _pinToDesktopCheck.state == NSControlStateValueOn &&
+               _alwaysOnTopCheck && _alwaysOnTopCheck.state == NSControlStateValueOn) {
+        _alwaysOnTopCheck.state = NSControlStateValueOff;
+        [self commit:@"always_on_top" force:NO];
+    }
+    // Prevent hiding both the menu bar icon and the Dock icon at once.
+    if ([key isEqualToString:@"dock_icon"] && _dockCheck.state == NSControlStateValueOff &&
+        _trayCheck && _trayCheck.state == NSControlStateValueOff) {
+        _trayCheck.state = NSControlStateValueOn;
+        [self commit:@"tray" force:NO];
+    } else if ([key isEqualToString:@"tray"] && _trayCheck.state == NSControlStateValueOff &&
+               _dockCheck && _dockCheck.state == NSControlStateValueOff) {
+        _dockCheck.state = NSControlStateValueOn;
+        [self commit:@"dock_icon" force:NO];
+    }
+
     BOOL saved = [self commit:key force:NO];
     // Once a corner replaces a saved X,Y position, remove the stale "Saved position" item.
     if (saved && [key isEqualToString:@"corner"] && _values[key]() && [sender isKindOfClass:NSPopUpButton.class]) {
@@ -274,8 +611,75 @@ static unsigned clampByte(CGFloat v) {
     }
     _written[key] = value ?: NSNull.null;
     if (gUI.setting_changed) gUI.setting_changed(key.UTF8String, gUI.user);
-    if ([key isEqualToString:@"always_on_top"]) [self syncWindowLevel];
+    if ([key isEqualToString:@"always_on_top"] || [key isEqualToString:@"pin_to_desktop"]) {
+        [self syncWindowLevel];
+    }
     return YES;
+}
+
+#pragma mark - Open at Login (SMAppService)
+
+- (void)refreshLoginItemUI {
+    if (!_loginItemCheck) return;
+    if (!isAppBundle()) {
+        _loginItemCheck.state = NSControlStateValueOff;
+        _loginItemCheck.enabled = NO;
+        _loginItemNote.stringValue = @"Launch Markee from Markee.app (in /Applications) to manage Open at Login.";
+        _loginItemApproveBtn.hidden = YES;
+        return;
+    }
+    if (@available(macOS 13.0, *)) {
+        SMAppServiceStatus st = SMAppService.mainAppService.status;
+        _loginItemCheck.enabled = YES;
+        if (st == SMAppServiceStatusEnabled) {
+            _loginItemCheck.state = NSControlStateValueOn;
+            _loginItemNote.stringValue = @"Managed in System Settings > General > Login Items.";
+            _loginItemApproveBtn.hidden = YES;
+        } else if (st == SMAppServiceStatusRequiresApproval) {
+            _loginItemCheck.state = NSControlStateValueOn;
+            _loginItemNote.stringValue = @"Approve Markee in System Settings > General > Login Items.";
+            _loginItemApproveBtn.hidden = NO;
+        } else {
+            _loginItemCheck.state = NSControlStateValueOff;
+            _loginItemNote.stringValue = @"Start Markee automatically when you sign in to macOS.";
+            _loginItemApproveBtn.hidden = YES;
+        }
+    } else {
+        _loginItemCheck.state = NSControlStateValueOff;
+        _loginItemCheck.enabled = NO;
+        _loginItemNote.stringValue = @"Requires macOS 13 or later (use LaunchAgents on macOS 12).";
+        _loginItemApproveBtn.hidden = YES;
+    }
+}
+
+- (void)toggleLoginItem:(NSButton *)sender {
+    if (@available(macOS 13.0, *)) {
+        NSError *err = nil;
+        BOOL ok = NO;
+        if (sender.state == NSControlStateValueOn) {
+            ok = [SMAppService.mainAppService registerAndReturnError:&err];
+        } else {
+            ok = [SMAppService.mainAppService unregisterAndReturnError:&err];
+        }
+        if (!ok && err) {
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = @"Couldn't update Login Items";
+            alert.informativeText = err.localizedDescription ?: @"macOS rejected the login item change.";
+            [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse r) {
+                (void)r;
+                [self refreshLoginItemUI];
+            }];
+            return;
+        }
+        [self refreshLoginItemUI];
+    }
+}
+
+- (void)openLoginItemsSettings:(id)sender {
+    (void)sender;
+    if (@available(macOS 13.0, *)) {
+        [SMAppService openSystemSettingsLoginItems];
+    }
 }
 
 #pragma mark - Controls
@@ -288,7 +692,7 @@ static unsigned clampByte(CGFloat v) {
     NSTextField *n = [NSTextField wrappingLabelWithString:text];
     n.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
     n.textColor = NSColor.secondaryLabelColor;
-    n.preferredMaxLayoutWidth = 300;
+    n.preferredMaxLayoutWidth = 340;
     return n;
 }
 
@@ -370,7 +774,7 @@ static unsigned clampByte(CGFloat v) {
 - (NSView *)paneWithRows:(NSArray<NSArray *> *)rows footnote:(NSString *)footnote {
     NSGridView *grid = [NSGridView gridViewWithViews:rows];
     grid.translatesAutoresizingMaskIntoConstraints = NO;
-    grid.rowSpacing = 12;
+    grid.rowSpacing = 11;
     grid.columnSpacing = 8;
     grid.rowAlignment = NSGridRowAlignmentFirstBaseline;
     [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
@@ -389,25 +793,25 @@ static unsigned clampByte(CGFloat v) {
             [grid rowAtIndex:i].yPlacement = NSGridCellPlacementCenter;
         }
         if ([control isKindOfClass:NSTextField.class] && !((NSTextField *)control).isEditable) {
-            [grid rowAtIndex:i].topPadding = -6;  // a hint sits close under its control
+            [grid rowAtIndex:i].topPadding = -5;  // a hint sits close under its control
         }
     }
 
     NSView *pane = [NSView new];
     NSTextField *foot = [self note:footnote];
-    foot.preferredMaxLayoutWidth = 440;
+    foot.preferredMaxLayoutWidth = 460;
     for (NSView *v in @[grid, foot]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [pane addSubview:v];
     }
     [NSLayoutConstraint activateConstraints:@[
-        [grid.topAnchor constraintEqualToAnchor:pane.topAnchor constant:24],
+        [grid.topAnchor constraintEqualToAnchor:pane.topAnchor constant:22],
         [grid.centerXAnchor constraintEqualToAnchor:pane.centerXAnchor],
         [grid.leadingAnchor constraintGreaterThanOrEqualToAnchor:pane.leadingAnchor constant:24],
-        [foot.topAnchor constraintGreaterThanOrEqualToAnchor:grid.bottomAnchor constant:20],
+        [foot.topAnchor constraintGreaterThanOrEqualToAnchor:grid.bottomAnchor constant:16],
         [foot.leadingAnchor constraintEqualToAnchor:pane.leadingAnchor constant:28],
         [foot.trailingAnchor constraintLessThanOrEqualToAnchor:pane.trailingAnchor constant:-28],
-        [foot.bottomAnchor constraintEqualToAnchor:pane.bottomAnchor constant:-20],
+        [foot.bottomAnchor constraintEqualToAnchor:pane.bottomAnchor constant:-18],
     ]];
     return pane;
 }
@@ -487,11 +891,18 @@ static unsigned clampByte(CGFloat v) {
     __weak NSSlider *ws = slider;
     [self track:@"idle_brightness" value:^NSString * { return [NSString stringWithFormat:@"%ld", (long)ws.integerValue]; }];
 
+    _alwaysOnTopCheck = [self check:@"Keep above other windows" key:@"always_on_top"
+                                 on:(_cfg.always_on_top && !_cfg.pin_to_desktop)];
+    _pinToDesktopCheck = [self check:@"Pin to desktop (behind normal windows)" key:@"pin_to_desktop"
+                                  on:_cfg.pin_to_desktop];
+
     return [self paneWithRows:@[
         @[[self label:@"Case:"], [self popup:caseTitles()
                                        values:@[@"white", @"charcoal", @"orange", @"retro"]
                                      selected:@(renderer_case_theme_name(_cfg.case_theme)) key:@"case"]],
-        [self checkRow:[self check:@"Keep above other windows" key:@"always_on_top" on:_cfg.always_on_top]],
+        [self checkRow:_alwaysOnTopCheck],
+        [self checkRow:_pinToDesktopCheck],
+        [self checkRow:[self check:@"Show on all Spaces and full-screen apps" key:@"all_spaces" on:_cfg.all_spaces]],
         [self checkRow:[self check:@"Borderless floating widget" key:@"borderless" on:_cfg.borderless]],
         @[[self label:@"Position:"], [self popup:titles values:values selected:selected key:@"corner"]],
         [self checkRow:[self check:@"Remember window position on quit" key:@"save_position" on:_cfg.save_position]],
@@ -503,8 +914,8 @@ static unsigned clampByte(CGFloat v) {
         @[[self label:@"Dimmed brightness:"], [self row:@[slider, _brightnessLabel]]],
         [self checkRow:[self check:@"Wake the screensaver when new content arrives" key:@"wake_on_draw"
                                 on:_cfg.wake_on_draw]],
-    ] footnote:@"Case, Keep above other windows and Remember window position apply immediately. "
-               @"The rest apply the next time Markee starts."];
+    ] footnote:@"Case, window level, Spaces, and Remember position apply immediately. "
+               @"Borderless and idle settings apply the next time Markee starts."];
 }
 
 - (NSView *)serverPane {
@@ -527,17 +938,44 @@ static unsigned clampByte(CGFloat v) {
 }
 
 - (NSView *)startupPane {
+    _loginItemCheck = [NSButton checkboxWithTitle:@"Open Markee at login" target:self action:@selector(toggleLoginItem:)];
+    _loginItemNote = [self note:@""];
+    _loginItemApproveBtn = [NSButton buttonWithTitle:@"Open Login Items…"
+                                              target:self
+                                              action:@selector(openLoginItemsSettings:)];
+    _loginItemApproveBtn.controlSize = NSControlSizeSmall;
+    _loginItemApproveBtn.hidden = YES;
+    [self refreshLoginItemUI];
+
+    _trayCheck = [self check:@"Show icon in menu bar" key:@"tray" on:_cfg.tray];
+    _dockCheck = [self check:@"Show icon in Dock" key:@"dock_icon" on:_cfg.dock_icon];
+
     return [self paneWithRows:@[
+        @[[self label:@"Login:"], _loginItemCheck],
+        @[NSGridCell.emptyContentView, _loginItemNote],
+        @[NSGridCell.emptyContentView, _loginItemApproveBtn],
+        @[[self label:@"Presence:"], _trayCheck],
+        [self checkRow:_dockCheck],
+        @[NSGridCell.emptyContentView, [self note:@"At least one of Menu Bar or Dock stays enabled so Settings and Quit stay reachable."]],
         @[[self label:@"At startup:"], [self check:@"Play the demo animation" key:@"demo" on:_cfg.start_demo]],
         [self checkRow:[self check:@"Mute alert sounds" key:@"mute" on:_cfg.mute]],
-    ] footnote:@"These apply the next time Markee starts."];
+    ] footnote:@"Open at login, Menu Bar icon, and Dock icon apply immediately. Demo and mute apply the next time Markee starts."];
 }
 @end
 
-#pragma mark - View, Controls and Help menus
+#pragma mark - Menus (Main Bar, Status Bar, Context Menu, Dock Menu)
 
-@interface MarkeeMenuController : NSObject <NSMenuItemValidation>
+static MarkeeSettingsController *gController;
+
+@interface MarkeeMenuController : NSObject <NSMenuItemValidation, NSMenuDelegate>
 @property(nonatomic, strong) NSWindow *helpWindow;
+- (NSMenu *)editMenu;
+- (NSMenu *)viewMenu;
+- (NSMenu *)controlsMenu;
+- (NSMenu *)helpMenu;
+- (NSMenu *)statusBarMenu;
+- (NSMenu *)contextMenu;
+- (NSMenu *)dockMenu;
 @end
 
 @implementation MarkeeMenuController
@@ -556,6 +994,34 @@ static unsigned clampByte(CGFloat v) {
     gUI.run((MarkeeCommand)sender.tag, [sender.representedObject intValue], gUI.user);
 }
 
+- (void)showDisplayWindow:(id)sender {
+    (void)sender;
+    NSWindow *w = resolveDisplayWindow();
+    if (!w) return;
+    if (w.isMiniaturized) [w deminiaturize:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    [w makeKeyAndOrderFront:nil];
+}
+
+- (void)openSettings:(id)sender {
+    if (gController) [gController show:sender];
+}
+
+- (void)showClock:(id)sender {
+    (void)sender;
+    if (gUI.open_url) gUI.open_url("markee://clock", gUI.user);
+}
+
+- (void)copyFrameAction:(id)sender {
+    (void)sender;
+    (void)macos_ui_copy_frame();
+}
+
+- (void)pasteClipboardAction:(id)sender {
+    (void)sender;
+    (void)macos_ui_paste_clipboard();
+}
+
 - (void)saveDefaults:(id)sender {
     (void)sender;
     if (gUI.run(MARKEE_CMD_SAVE_DEFAULTS, 0, gUI.user)) return;
@@ -567,8 +1033,14 @@ static unsigned clampByte(CGFloat v) {
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action == @selector(saveDefaults:) || item.action == @selector(openConfig:) ||
-        item.action == @selector(revealConfig:)) {
+        item.action == @selector(revealConfig:) || item.action == @selector(openSettings:)) {
         return gConfigPath.length > 0;
+    }
+    if (item.action == @selector(copyFrameAction:)) {
+        return gUI.display != NULL;
+    }
+    if (item.action == @selector(pasteClipboardAction:)) {
+        return gUI.display != NULL && pasteboardHasSupportedContent(NSPasteboard.generalPasteboard);
     }
     if (item.action != @selector(runCommand:)) return YES;
     MarkeeAppState s = {0};
@@ -580,8 +1052,12 @@ static unsigned clampByte(CGFloat v) {
         case MARKEE_CMD_CASE: on = arg >= 0 && arg == (int)s.case_theme; break;
         case MARKEE_CMD_MONO: on = s.mono; break;
         case MARKEE_CMD_ON_TOP: on = s.on_top; break;
+        case MARKEE_CMD_ALL_SPACES: on = s.all_spaces; break;
+        case MARKEE_CMD_PIN_TO_DESKTOP: on = s.pin_to_desktop; break;
         case MARKEE_CMD_DEMO: on = s.demo; break;
-        case MARKEE_CMD_RECORD: item.title = s.recording ? @"Stop Recording" : @"Start Recording"; break;
+        case MARKEE_CMD_RECORD:
+            item.title = s.recording ? @"Stop Recording…" : @"Start Recording";
+            break;
         default: break;
     }
     item.state = on ? NSControlStateValueOn : NSControlStateValueOff;
@@ -601,7 +1077,6 @@ static unsigned clampByte(CGFloat v) {
     (void)sender;
     NSURL *url = [NSURL fileURLWithPath:gConfigPath];
     if (![NSFileManager.defaultManager fileExistsAtPath:gConfigPath]) {
-        // Nothing saved yet: create an empty file (0600, matching markee_config_set_key) so the editor can open it.
         [NSFileManager.defaultManager createDirectoryAtURL:url.URLByDeletingLastPathComponent
                                withIntermediateDirectories:YES attributes:nil error:nil];
         NSData *starter = [@"# Markee settings. See Help > Markee Help.\n" dataUsingEncoding:NSUTF8StringEncoding];
@@ -656,6 +1131,9 @@ static NSString *esc(NSString *s) {
         "<p><code>curl -X POST%@ %@/draw -d '[{\"op\":\"text\",\"x\":2,\"y\":4,\"text\":\"Hello\"}]'<br>"
         "curl -X POST%@ %@/notify -d '{\"text\":\"Build passed\",\"ttl\":5}'<br>"
         "curl -X POST%@ '%@/alert?sound=chime'</code></p>"
+        "<p>You can also drag a GIF, PNG, image, JSON draw file, or text directly onto the display window "
+        "or Dock icon, or press <b>&#8984;V</b> to paste from the clipboard (<b>&#8984;C</b> copies the "
+        "current frame as PNG).</p>"
         "<p>The <a href='%@/ui'>Web Playground</a> has a live preview, a JSON editor and drag-and-drop for "
         "GIF and PNG files. The command-line client does the same without curl: "
         "<code>markee say</code>, <code>notify</code>, <code>gif</code>, <code>timer</code>, "
@@ -667,7 +1145,8 @@ static NSString *esc(NSString *s) {
         "<code>markee://clear</code>.</p>"
 
         "<h2>Keyboard shortcuts</h2>"
-        "<p>These work while the display window is active, and are also in the View and Controls menus.</p>"
+        "<p>These work while the display window is active, and are also in the menu bar, status icon, "
+        "Dock menu, and bezel right-click menu.</p>"
         "<table>"
         "<tr><td><b>P</b></td><td>Next pixel style</td></tr>"
         "<tr><td><b>K</b></td><td>Next case color</td></tr>"
@@ -677,22 +1156,20 @@ static NSString *esc(NSString *s) {
         "<tr><td><b>D</b></td><td>Demo animation on or off</td></tr>"
         "<tr><td><b>C</b></td><td>Clear the display</td></tr>"
         "<tr><td><b>1</b> <b>2</b> <b>3</b></td><td>Play the ding, chime and bell sounds</td></tr>"
-        "<tr><td><b>R</b></td><td>Start or stop recording <code>recording.gif</code></td></tr>"
-        "<tr><td><b>F12</b></td><td>Save <code>snapshot.png</code></td></tr>"
+        "<tr><td><b>R</b></td><td>Start or stop recording an animated GIF</td></tr>"
+        "<tr><td><b>F12</b> / <b>&#8679;&#8984;S</b></td><td>Save a PNG snapshot</td></tr>"
+        "<tr><td><b>&#8984;C</b> / <b>&#8984;V</b></td><td>Copy frame / paste image, GIF or text</td></tr>"
         "<tr><td><b>Space</b></td><td>Send an <code>action</code> button event to <code>/events</code></td></tr>"
         "<tr><td><b>&#8984;S</b></td><td>Save the current look as the default</td></tr>"
         "<tr><td><b>&#8984;,</b></td><td>Settings</td></tr>"
         "</table>"
-        "<p>Changes made with these keys last until Markee quits. Choose View &gt; Save Display as Default "
-        "to keep the pixel style, case color, monochrome and keep-on-top settings. Recordings and snapshots "
-        "are saved in the working folder (your Desktop when Markee is opened from Finder).</p>"
 
         "<h2>Pixel styles</h2><p>%@.</p>"
 
         "<h2>Settings</h2>"
         "<p>Markee &gt; Settings&hellip; edits the config file:<br><code>%@</code><br>"
-        "Pixel style, monochrome, case color, keep on top and remember position apply at once; the rest "
-        "apply the next time Markee starts. Command-line options override the file.</p>"
+        "Pixel style, monochrome, case color, window level, Spaces, menu bar / Dock presence, Open at Login, "
+        "and remember position apply at once; the rest apply the next time Markee starts.</p>"
 
         "<h2>More information</h2>"
         "<p><a href='https://github.com/sspencer/markee/blob/master/docs/API.md'>HTTP API reference</a><br>"
@@ -731,11 +1208,8 @@ static NSString *esc(NSString *s) {
         [w center];
         self.helpWindow = w;
     }
-    NSWindowLevel level = NSNormalWindowLevel;
-    for (NSWindow *w in NSApp.windows) {
-        if (w != self.helpWindow && w.isVisible) level = MAX(level, w.level);
-    }
-    self.helpWindow.level = level;
+    self.helpWindow.level = utilityWindowLevel(self.helpWindow);
+    [NSApp activateIgnoringOtherApps:YES];
     [self.helpWindow makeKeyAndOrderFront:nil];
 }
 
@@ -753,10 +1227,36 @@ static NSString *esc(NSString *s) {
 - (NSMenu *)choiceMenu:(NSString *)title titles:(NSArray<NSString *> *)titles cmd:(MarkeeCommand)cmd
                nextKey:(NSString *)key nextTitle:(NSString *)nextTitle {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:title];
-    [self add:menu title:nextTitle cmd:cmd arg:-1 key:key];
-    [menu addItem:NSMenuItem.separatorItem];
+    if (nextTitle) {
+        [self add:menu title:nextTitle cmd:cmd arg:-1 key:key];
+        [menu addItem:NSMenuItem.separatorItem];
+    }
     for (NSUInteger i = 0; i < titles.count; i++) [self add:menu title:titles[i] cmd:cmd arg:(int)i key:nil];
     return menu;
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    if ([menu.title isEqualToString:@"Edit"]) {
+        BOOL onDisplay = (NSApp.keyWindow != nil && NSApp.keyWindow == resolveDisplayWindow());
+        for (NSMenuItem *it in menu.itemArray) {
+            if (it.action == @selector(copy:)) it.title = onDisplay ? @"Copy Frame" : @"Copy";
+            else if (it.action == @selector(paste:)) it.title = onDisplay ? @"Paste to Display" : @"Paste";
+        }
+    }
+}
+
+- (NSMenu *)editMenu {
+    NSMenu *m = [[NSMenu alloc] initWithTitle:@"Edit"];
+    m.delegate = self;
+    [m addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+    NSMenuItem *redo = [m addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
+    redo.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    [m addItem:NSMenuItem.separatorItem];
+    [m addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [m addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [m addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [m addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    return m;
 }
 
 - (NSMenu *)viewMenu {
@@ -766,7 +1266,10 @@ static NSString *esc(NSString *s) {
     [m addItemWithTitle:@"Case Color" action:NULL keyEquivalent:@""].submenu =
         [self choiceMenu:@"Case Color" titles:caseTitles() cmd:MARKEE_CMD_CASE nextKey:@"k" nextTitle:@"Next Case Color"];
     [self add:m title:@"Monochrome" cmd:MARKEE_CMD_MONO arg:0 key:@"m"];
+    [m addItem:NSMenuItem.separatorItem];
     [self add:m title:@"Keep on Top" cmd:MARKEE_CMD_ON_TOP arg:0 key:@"t"];
+    [self add:m title:@"Pin to Desktop" cmd:MARKEE_CMD_PIN_TO_DESKTOP arg:0 key:nil];
+    [self add:m title:@"Show on All Spaces" cmd:MARKEE_CMD_ALL_SPACES arg:0 key:nil];
     [m addItem:NSMenuItem.separatorItem];
     [self add:m title:@"Brighter" cmd:MARKEE_CMD_BRIGHTER arg:0 key:@"+"];
     [self add:m title:@"Dimmer" cmd:MARKEE_CMD_DIMMER arg:0 key:@"-"];
@@ -775,7 +1278,7 @@ static NSString *esc(NSString *s) {
     [m addItem:NSMenuItem.separatorItem];
     NSMenuItem *save = [m addItemWithTitle:@"Save Display as Default" action:@selector(saveDefaults:) keyEquivalent:@"s"];
     save.target = self;
-    save.toolTip = @"Write the pixel style, case color, monochrome and keep-on-top settings to config.ini.";
+    save.toolTip = @"Write the pixel style, case color, monochrome and window-level settings to config.ini.";
     return m;
 }
 
@@ -787,9 +1290,12 @@ static NSString *esc(NSString *s) {
     NSArray *sounds = @[@"Play Ding", @"Play Chime", @"Play Bell"];
     for (int i = 0; i < 3; i++) [self add:m title:sounds[(NSUInteger)i] cmd:MARKEE_CMD_SOUND arg:i + 1 key:@(i + 1).stringValue];
     [m addItem:NSMenuItem.separatorItem];
-    [self add:m title:@"Start Recording" cmd:MARKEE_CMD_RECORD arg:0 key:@"r"];
-    [self add:m title:@"Save Snapshot" cmd:MARKEE_CMD_SNAPSHOT arg:0
-              key:[NSString stringWithFormat:@"%C", (unichar)NSF12FunctionKey]];
+    [self add:m title:@"Start Recording" cmd:MARKEE_CMD_RECORD arg:1 key:@"r"];
+    NSMenuItem *snap = [m addItemWithTitle:@"Save Snapshot…" action:@selector(runCommand:) keyEquivalent:@"S"];
+    snap.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    snap.target = self;
+    snap.tag = MARKEE_CMD_SNAPSHOT;
+    snap.representedObject = @(1);
     return m;
 }
 
@@ -805,11 +1311,249 @@ static NSString *esc(NSString *s) {
     [m addItemWithTitle:@"Show Config File in Finder" action:@selector(revealConfig:) keyEquivalent:@""].target = self;
     return m;
 }
+
+- (void)populateQuickMenu:(NSMenu *)m includeShow:(BOOL)includeShow includeQuit:(BOOL)includeQuit {
+    if (includeShow) {
+        [m addItemWithTitle:@"Show Display" action:@selector(showDisplayWindow:) keyEquivalent:@""].target = self;
+        [m addItem:NSMenuItem.separatorItem];
+    }
+    [self add:m title:@"Demo Animation" cmd:MARKEE_CMD_DEMO arg:0 key:nil];
+    [m addItemWithTitle:@"Show Clock" action:@selector(showClock:) keyEquivalent:@""].target = self;
+    [self add:m title:@"Clear Display" cmd:MARKEE_CMD_CLEAR arg:0 key:nil];
+    [m addItem:NSMenuItem.separatorItem];
+    [m addItemWithTitle:@"Pixel Style" action:NULL keyEquivalent:@""].submenu =
+        [self choiceMenu:@"Pixel Style" titles:shapeTitles() cmd:MARKEE_CMD_SHAPE nextKey:nil nextTitle:nil];
+    [m addItemWithTitle:@"Case Color" action:NULL keyEquivalent:@""].submenu =
+        [self choiceMenu:@"Case Color" titles:caseTitles() cmd:MARKEE_CMD_CASE nextKey:nil nextTitle:nil];
+    [self add:m title:@"Monochrome" cmd:MARKEE_CMD_MONO arg:0 key:nil];
+    [self add:m title:@"Brighter" cmd:MARKEE_CMD_BRIGHTER arg:0 key:nil];
+    [self add:m title:@"Dimmer" cmd:MARKEE_CMD_DIMMER arg:0 key:nil];
+    [m addItem:NSMenuItem.separatorItem];
+    [self add:m title:@"Keep on Top" cmd:MARKEE_CMD_ON_TOP arg:0 key:nil];
+    [self add:m title:@"Pin to Desktop" cmd:MARKEE_CMD_PIN_TO_DESKTOP arg:0 key:nil];
+    [self add:m title:@"Show on All Spaces" cmd:MARKEE_CMD_ALL_SPACES arg:0 key:nil];
+    [m addItem:NSMenuItem.separatorItem];
+    [m addItemWithTitle:@"Copy Frame" action:@selector(copyFrameAction:) keyEquivalent:@""].target = self;
+    [m addItemWithTitle:@"Paste to Display" action:@selector(pasteClipboardAction:) keyEquivalent:@""].target = self;
+    [self add:m title:@"Start Recording" cmd:MARKEE_CMD_RECORD arg:1 key:nil];
+    [self add:m title:@"Save Snapshot…" cmd:MARKEE_CMD_SNAPSHOT arg:1 key:nil];
+    [m addItem:NSMenuItem.separatorItem];
+    [m addItemWithTitle:@"Open Web Playground" action:@selector(openPlayground:) keyEquivalent:@""].target = self;
+    if (gConfigPath.length) {
+        [self add:m title:@"Save Display as Default" cmd:MARKEE_CMD_SAVE_DEFAULTS arg:0 key:nil];
+        [m addItemWithTitle:@"Settings…" action:@selector(openSettings:) keyEquivalent:@""].target = self;
+    }
+    if (includeQuit) {
+        [m addItem:NSMenuItem.separatorItem];
+        NSMenuItem *quit = [m addItemWithTitle:@"Quit Markee" action:@selector(terminate:) keyEquivalent:@"q"];
+        quit.target = NSApp;
+    }
+}
+
+- (NSMenu *)statusBarMenu {
+    NSMenu *m = [[NSMenu alloc] initWithTitle:@"Markee"];
+    [self populateQuickMenu:m includeShow:YES includeQuit:YES];
+    return m;
+}
+
+- (NSMenu *)contextMenu {
+    NSMenu *m = [[NSMenu alloc] initWithTitle:@"Markee"];
+    [self populateQuickMenu:m includeShow:NO includeQuit:YES];
+    return m;
+}
+
+- (NSMenu *)dockMenu {
+    NSMenu *m = [[NSMenu alloc] initWithTitle:@"Markee"];
+    [self populateQuickMenu:m includeShow:NO includeQuit:NO];
+    return m;
+}
 @end
 
-static MarkeeSettingsController *gController;
 static MarkeeMenuController *gMenus;
-static NSMutableArray<NSString *> *gPendingURLs;
+
+#pragma mark - Status Bar Icon (NSStatusItem)
+
+static NSImage *makeStatusBarIcon(void) {
+    NSImage *img = [NSImage imageWithSize:NSMakeSize(20, 18) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        (void)rect;
+        // Crisp 18x12 rounded LED enclosure frame with a 5x3 dot-matrix "M" inside.
+        NSRect bezel = NSMakeRect(1.0, 3.0, 18.0, 12.0);
+        NSBezierPath *frame = [NSBezierPath bezierPathWithRoundedRect:bezel xRadius:2.6 yRadius:2.6];
+        frame.lineWidth = 1.4;
+        [NSColor.blackColor setStroke];
+        [frame stroke];
+
+        // 5x3 "M" pattern inside the enclosure.
+        static const uint8_t m_dots[3][5] = {
+            {1, 0, 0, 0, 1},
+            {1, 1, 0, 1, 1},
+            {1, 0, 1, 0, 1},
+        };
+        [NSColor.blackColor setFill];
+        const CGFloat startX = 4.2, startY = 10.6, step = 2.6, dot = 1.6;
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 5; c++) {
+                if (!m_dots[r][c]) continue;
+                NSRect d = NSMakeRect(startX + c * step, startY - r * step, dot, dot);
+                [[NSBezierPath bezierPathWithOvalInRect:d] fill];
+            }
+        }
+        return YES;
+    }];
+    img.template = YES;
+    img.accessibilityDescription = @"Markee LED Display";
+    return img;
+}
+
+static void refreshStatusItemButton(void) {
+    if (!gStatusItem || !gStatusItem.button) return;
+    NSStatusBarButton *btn = gStatusItem.button;
+    btn.image = makeStatusBarIcon();
+    btn.imagePosition = gStatusRecording ? NSImageLeft : NSImageOnly;
+    if (gStatusRecording) {
+        NSDictionary *attrs = @{
+            NSForegroundColorAttributeName: NSColor.systemRedColor,
+            NSFontAttributeName: [NSFont systemFontOfSize:9.0 weight:NSFontWeightBold],
+        };
+        btn.attributedTitle = [[NSAttributedString alloc] initWithString:@"●" attributes:attrs];
+        btn.toolTip = @"Markee — Recording GIF";
+    } else {
+        btn.title = @"";
+        btn.toolTip = @"Markee";
+    }
+}
+
+#pragma mark - Runtime Cocoa Hooks (Display View & App Delegate)
+
+static NSDragOperation (*gOrigDraggingEntered)(id, SEL, id<NSDraggingInfo>);
+static BOOL (*gOrigPerformDragOperation)(id, SEL, id<NSDraggingInfo>);
+static void (*gOrigCopy)(id, SEL, id);
+static void (*gOrigPaste)(id, SEL, id);
+static BOOL (*gOrigValidateMenuItem)(id, SEL, NSMenuItem *);
+static NSMenu *(*gOrigDockMenu)(id, SEL, NSApplication *);
+static void (*gOrigOpenFiles)(id, SEL, NSApplication *, NSArray<NSString *> *);
+
+static NSDragOperation markee_draggingEntered(id self, SEL _cmd, id<NSDraggingInfo> sender) {
+    if (self == gDisplayContentView && pasteboardHasSupportedContent([sender draggingPasteboard])) {
+        return NSDragOperationCopy;
+    }
+    return gOrigDraggingEntered ? gOrigDraggingEntered(self, _cmd, sender) : NSDragOperationNone;
+}
+
+static BOOL markee_performDragOperation(id self, SEL _cmd, id<NSDraggingInfo> sender) {
+    if (self == gDisplayContentView) {
+        if (loadPasteboardToDisplay([sender draggingPasteboard])) return YES;
+    }
+    return gOrigPerformDragOperation ? gOrigPerformDragOperation(self, _cmd, sender) : NO;
+}
+
+static void markee_viewCopy(id self, SEL _cmd, id sender) {
+    if (self == gDisplayContentView) {
+        (void)macos_ui_copy_frame();
+        return;
+    }
+    if (gOrigCopy) gOrigCopy(self, _cmd, sender);
+}
+
+static void markee_viewPaste(id self, SEL _cmd, id sender) {
+    if (self == gDisplayContentView) {
+        (void)macos_ui_paste_clipboard();
+        return;
+    }
+    if (gOrigPaste) gOrigPaste(self, _cmd, sender);
+}
+
+static BOOL markee_viewValidateMenuItem(id self, SEL _cmd, NSMenuItem *item) {
+    if (self == gDisplayContentView) {
+        if (item.action == @selector(copy:)) {
+            return gUI.display != NULL;
+        }
+        if (item.action == @selector(paste:)) {
+            return gUI.display != NULL && pasteboardHasSupportedContent(NSPasteboard.generalPasteboard);
+        }
+    }
+    return gOrigValidateMenuItem ? gOrigValidateMenuItem(self, _cmd, item) : NO;
+}
+
+static NSMenu *markee_applicationDockMenu(id self, SEL _cmd, NSApplication *sender) {
+    (void)self;
+    (void)_cmd;
+    (void)sender;
+    if (gMenus) return [gMenus dockMenu];
+    return gOrigDockMenu ? gOrigDockMenu(self, _cmd, sender) : nil;
+}
+
+static void markee_applicationOpenFiles(id self, SEL _cmd, NSApplication *sender, NSArray<NSString *> *filenames) {
+    BOOL handled = NO;
+    for (NSString *path in filenames) {
+        if (gUI.display) {
+            if (loadFilePathToDisplay(path)) handled = YES;
+        } else {
+            if (!gPendingFiles) gPendingFiles = [NSMutableArray array];
+            [gPendingFiles addObject:path];
+            handled = YES;
+        }
+    }
+    if (handled) {
+        [sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
+        return;
+    }
+    if (gOrigOpenFiles) {
+        gOrigOpenFiles(self, _cmd, sender, filenames);
+    } else {
+        [sender replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
+    }
+}
+
+static void hookMethod(Class cls, SEL sel, IMP newImp, const char *types, IMP *outOrig) {
+    Method m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        *outOrig = method_getImplementation(m);
+        if (!class_addMethod(cls, sel, newImp, method_getTypeEncoding(m))) {
+            method_setImplementation(m, newImp);
+        }
+    } else {
+        *outOrig = NULL;
+        class_addMethod(cls, sel, newImp, types);
+    }
+}
+
+static void installWindowAndDelegateHooks(void) {
+    if (gHooksInstalled) return;
+    gHooksInstalled = YES;
+
+    NSWindow *win = resolveDisplayWindow();
+    if (win && win.contentView) {
+        gDisplayContentView = win.contentView;
+        Class viewCls = object_getClass(gDisplayContentView);
+        hookMethod(viewCls, @selector(draggingEntered:), (IMP)markee_draggingEntered, "Q@:@",
+                   (IMP *)&gOrigDraggingEntered);
+        hookMethod(viewCls, @selector(performDragOperation:), (IMP)markee_performDragOperation, "B@:@",
+                   (IMP *)&gOrigPerformDragOperation);
+        hookMethod(viewCls, @selector(copy:), (IMP)markee_viewCopy, "v@:@", (IMP *)&gOrigCopy);
+        hookMethod(viewCls, @selector(paste:), (IMP)markee_viewPaste, "v@:@", (IMP *)&gOrigPaste);
+        hookMethod(viewCls, @selector(validateMenuItem:), (IMP)markee_viewValidateMenuItem, "B@:@",
+                   (IMP *)&gOrigValidateMenuItem);
+        [gDisplayContentView registerForDraggedTypes:@[
+            NSPasteboardTypeFileURL,
+            @"com.compuserve.gif",
+            NSPasteboardTypePNG,
+            NSPasteboardTypeTIFF,
+            NSPasteboardTypeString,
+        ]];
+    }
+
+    id<NSApplicationDelegate> del = NSApp.delegate;
+    if (del) {
+        Class delCls = object_getClass(del);
+        hookMethod(delCls, @selector(applicationDockMenu:), (IMP)markee_applicationDockMenu, "@@:@",
+                   (IMP *)&gOrigDockMenu);
+        hookMethod(delCls, @selector(application:openFiles:), (IMP)markee_applicationOpenFiles, "v@:@@",
+                   (IMP *)&gOrigOpenFiles);
+    }
+}
+
+#pragma mark - URL Scheme Apple Event Handler
 
 @interface MarkeeURLHandler : NSObject
 @end
@@ -840,10 +1584,139 @@ void macos_ui_register_url_handler(void) {
              andEventID:kAEGetURL];
 }
 
+void macos_ui_prepare_app_cwd(void) {
+    if (!isAppBundle()) return;
+    char cwd[1024] = {0};
+    if (getcwd(cwd, sizeof(cwd)) && strcmp(cwd, "/") == 0) {
+        const char *home = getenv("HOME");
+        if (home && *home) {
+            char desktop[1024];
+            snprintf(desktop, sizeof(desktop), "%s/Desktop", home);
+            if (chdir(desktop) != 0) (void)chdir(home);
+        }
+    }
+}
+
+#pragma mark - Public API
+
 static NSMenuItem *topMenu(NSMenu *menu) {
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:menu.title action:NULL keyEquivalent:@""];
     item.submenu = menu;
     return item;
+}
+
+void macos_ui_apply_window_behavior(bool always_on_top, bool all_spaces, bool pin_to_desktop, bool borderless) {
+    NSWindow *w = resolveDisplayWindow();
+    if (!w) return;
+
+    w.hidesOnDeactivate = NO;
+    if (borderless) w.hasShadow = NO;
+
+    if (pin_to_desktop) {
+        w.level = (NSWindowLevel)(CGWindowLevelForKey(kCGDesktopWindowLevelKey) + 1);
+        w.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                               NSWindowCollectionBehaviorStationary |
+                               NSWindowCollectionBehaviorIgnoresCycle;
+    } else {
+        w.level = always_on_top ? NSFloatingWindowLevel : NSNormalWindowLevel;
+        if (all_spaces) {
+            w.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                   NSWindowCollectionBehaviorFullScreenAuxiliary;
+        } else {
+            w.collectionBehavior = NSWindowCollectionBehaviorDefault;
+        }
+    }
+    if (gController) [gController syncWindowLevel];
+}
+
+void macos_ui_apply_app_mode(bool show_dock, bool show_tray) {
+    // Keep at least one entry point visible so the user can always reach Settings and Quit.
+    if (!show_dock && !show_tray) show_tray = true;
+    gCurrentShowDock = show_dock ? YES : NO;
+    gCurrentShowTray = show_tray ? YES : NO;
+
+    if (show_tray) {
+        if (!gStatusItem && gMenus) {
+            gStatusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+            gStatusItem.menu = [gMenus statusBarMenu];
+            refreshStatusItemButton();
+        }
+    } else if (gStatusItem) {
+        [[NSStatusBar systemStatusBar] removeStatusItem:gStatusItem];
+        gStatusItem = nil;
+    }
+
+    NSApplicationActivationPolicy want =
+        show_dock ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+    if (NSApp.activationPolicy != want) {
+        [NSApp setActivationPolicy:want];
+        if (want == NSApplicationActivationPolicyRegular) {
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+    }
+}
+
+void macos_ui_update_status_item(bool recording) {
+    BOOL rec = recording ? YES : NO;
+    if (rec == gStatusRecording) return;
+    gStatusRecording = rec;
+    refreshStatusItemButton();
+}
+
+void macos_ui_show_context_menu(void) {
+    if (!gMenus) return;
+    NSMenu *menu = [gMenus contextMenu];
+    [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
+}
+
+bool macos_ui_copy_frame(void) {
+    MarkeeDisplay *disp = gUI.display;
+    if (!disp) return false;
+    uint8_t *png = NULL;
+    size_t len = 0;
+    if (display_encode_png(disp, &png, &len) != MARKEE_OK || !png || len == 0) {
+        display_free_buffer(png);
+        return false;
+    }
+    NSData *pngData = [NSData dataWithBytes:png length:len];
+    display_free_buffer(png);
+
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    [pb clearContents];
+    [pb setData:pngData forType:NSPasteboardTypePNG];
+    NSImage *img = [[NSImage alloc] initWithData:pngData];
+    NSData *tiff = img ? [img TIFFRepresentation] : nil;
+    if (tiff.length) [pb setData:tiff forType:NSPasteboardTypeTIFF];
+    return true;
+}
+
+bool macos_ui_paste_clipboard(void) {
+    return loadPasteboardToDisplay(NSPasteboard.generalPasteboard) ? true : false;
+}
+
+bool macos_ui_open_file(const char *path) {
+    if (!path || !*path) return false;
+    return loadFilePathToDisplay(@(path)) ? true : false;
+}
+
+bool macos_ui_save_snapshot_panel(void) {
+    MarkeeDisplay *disp = gUI.display;
+    if (!disp) return false;
+    uint8_t *png = NULL;
+    size_t len = 0;
+    if (display_encode_png(disp, &png, &len) != MARKEE_OK || !png || len == 0) {
+        display_free_buffer(png);
+        return false;
+    }
+    NSData *data = [NSData dataWithBytes:png length:len];
+    display_free_buffer(png);
+    return saveDataWithPanel(data, @"Save Markee Snapshot", @"markee-snapshot.png", UTTypePNG) ? true : false;
+}
+
+bool macos_ui_save_gif_panel(const uint8_t *gif_data, size_t gif_len) {
+    if (!gif_data || gif_len == 0) return false;
+    NSData *data = [NSData dataWithBytes:gif_data length:gif_len];
+    return saveDataWithPanel(data, @"Save Markee Recording", @"markee-recording.gif", UTTypeGIF) ? true : false;
 }
 
 void macos_ui_install(const MarkeeMacUI *ui) {
@@ -860,6 +1733,11 @@ void macos_ui_install(const MarkeeMacUI *ui) {
         gPendingURLs = nil;
         for (NSString *url in queued) gUI.open_url(url.UTF8String, gUI.user);
     }
+    if (gUI.display && gPendingFiles.count) {
+        NSArray<NSString *> *queued = [gPendingFiles copy];
+        gPendingFiles = nil;
+        for (NSString *path in queued) (void)loadFilePathToDisplay(path);
+    }
 
     if (gConfigPath.length) {
         gController = [MarkeeSettingsController new];
@@ -871,20 +1749,31 @@ void macos_ui_install(const MarkeeMacUI *ui) {
         [appMenu insertItem:NSMenuItem.separatorItem atIndex:at + 1];
     }
 
-    // Mac order: App, View, Controls, Window, Help.
+    // Standard Mac order: App, Edit, View, Controls, Window, Help.
     NSInteger windowAt = [bar indexOfItemWithSubmenu:NSApp.windowsMenu];
     if (windowAt < 0) windowAt = bar.numberOfItems;
-    [bar insertItem:topMenu([gMenus viewMenu]) atIndex:windowAt];
-    [bar insertItem:topMenu([gMenus controlsMenu]) atIndex:windowAt + 1];
+    [bar insertItem:topMenu([gMenus editMenu]) atIndex:windowAt];
+    [bar insertItem:topMenu([gMenus viewMenu]) atIndex:windowAt + 1];
+    [bar insertItem:topMenu([gMenus controlsMenu]) atIndex:windowAt + 2];
     NSMenu *help = [gMenus helpMenu];
     [bar addItem:topMenu(help)];
     NSApp.helpMenu = help;
+
+    installWindowAndDelegateHooks();
+
+    bool effective_dock = ui->show_dock;
+    if (!ui->dock_explicit && bundleHasLSUIElement()) effective_dock = false;
+    macos_ui_apply_app_mode(effective_dock, ui->show_tray);
+    macos_ui_apply_window_behavior(ui->always_on_top, ui->all_spaces, ui->pin_to_desktop, ui->borderless);
+}
+
+void macos_ui_shutdown(void) {
+    if (gStatusItem) {
+        [[NSStatusBar systemStatusBar] removeStatusItem:gStatusItem];
+        gStatusItem = nil;
+    }
 }
 
 bool macos_ui_is_native_app(void) {
-    // Launched from Finder/Dock through Markee.app (not from a shell, not LSUIElement).
-    NSBundle *b = NSBundle.mainBundle;
-    return b.bundleIdentifier != nil &&
-           [b.bundlePath.pathExtension isEqualToString:@"app"] &&
-           NSApp.activationPolicy == NSApplicationActivationPolicyRegular;
+    return isAppBundle() ? true : false;
 }

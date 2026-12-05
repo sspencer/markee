@@ -12,10 +12,15 @@ make app
 ./packaging/build-macos-app.sh --agent --standalone --version 1.0.0
 ```
 
-Install into `/Applications` and optionally launch automatically at login:
+Install into `/Applications`:
 
 ```bash
 cp -R build/Markee.app /Applications/
+```
+
+Inside `Markee.app`, open **Markee > Settings… > Startup** (`⌘,`) to toggle **Open Markee at login** (managed via `SMAppService` in System Settings > General > Login Items) and switch between Dock and menu-bar-only modes at runtime. On macOS 12 or headless setups you can still use the included LaunchAgent plist:
+
+```bash
 cp packaging/com.markee.display.plist ~/Library/LaunchAgents/
 launchctl load -w ~/Library/LaunchAgents/com.markee.display.plist
 ```

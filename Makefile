@@ -102,7 +102,7 @@ endif
 
 PLATFORM_LIBS :=
 ifeq ($(UNAME_S),Darwin)
-  PLATFORM_LIBS := -framework IOKit -framework CoreFoundation -framework Cocoa
+  PLATFORM_LIBS := -framework IOKit -framework CoreFoundation -framework Cocoa -framework ServiceManagement -framework UniformTypeIdentifiers
   OBJS += $(BUILD_DIR)/macos_ui.o
   DEPS += $(BUILD_DIR)/macos_ui.d
 else ifeq ($(UNAME_S),Linux)

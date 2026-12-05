@@ -41,7 +41,11 @@ typedef struct {
     bool mute;
     bool headless;
     bool save_position;
-    bool tray;              /* Linux tray icon (StatusNotifierItem); default true */
+    bool tray;              /* System tray / macOS menu bar icon; default true */
+    bool dock_icon;         /* macOS: show Dock icon (false = menu-bar-only accessory app); default true */
+    bool dock_icon_set;     /* True if dock_icon was explicitly specified in config.ini */
+    bool all_spaces;        /* macOS: show window on all Spaces & over full-screen apps; default false */
+    bool pin_to_desktop;    /* macOS: pin display to desktop level behind normal windows; default false */
     MarkeeLayerShell layer_shell;  /* Wayland layer surface instead of a window; default off */
 } MarkeeConfig;
 

@@ -210,6 +210,10 @@ _markee() {
         '--dpi[Override monitor logical DPI]:dpi:' \
         '(--always-on-top --topmost)'{--always-on-top,--topmost}'[Keep window above other windows]' \
         '--no-always-on-top[Disable always-on-top]' \
+        '--all-spaces[macOS: show on all Spaces and over full-screen apps]' \
+        '--no-all-spaces[macOS: stay on the current Space]' \
+        '--pin-to-desktop[macOS: pin to desktop level behind normal windows]' \
+        '--no-pin-to-desktop[macOS: do not pin to desktop]' \
         '(--borderless --frameless)'{--borderless,--frameless}'[Floating borderless widget mode]' \
         '--no-borderless[Disable borderless mode]' \
         '(--position --pos)'{--position,--pos}'[Window placement (compass, edge/corner, or X,Y)]:position:('"${positions[*]}"')' \
@@ -225,8 +229,10 @@ _markee() {
         '--headless[Run API server without GUI window]' \
         '--layer-shell=-[Show as a Wayland layer surface]::layer:(background bottom top overlay)' \
         '--no-layer-shell[Use a normal window]' \
-        '--tray[Show the Linux tray icon]' \
-        '--no-tray[Hide the Linux tray icon]' \
+        '--tray[Show tray / macOS menu bar icon]' \
+        '--no-tray[Hide tray / macOS menu bar icon]' \
+        '--dock[macOS: show Dock icon]' \
+        '--no-dock[macOS: hide Dock icon (menu-bar-only mode)]' \
         '--config[Load INI configuration file]:config file:_files' \
         '--no-config[Skip default config file]' \
         '--save-position[Remember the window position on exit (XDG state dir)]' \

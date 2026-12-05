@@ -126,8 +126,11 @@ static void print_usage(const char *prog) {
            "                          Linux/Wayland: put the display on a desktop layer surface\n"
            "                          (background, bottom (default), top, overlay) instead of a\n"
            "                          window; placed with --position/--corner\n"
-           "      --no-tray           Do not show a tray icon (Linux StatusNotifierItem; --tray\n"
-           "                          re-enables it over config.ini's tray = false)\n"
+           "      --all-spaces        macOS: show the display on all Spaces and over full-screen apps\n"
+           "      --pin-to-desktop    macOS: pin the display to desktop level behind normal windows\n"
+           "      --no-tray           Do not show a tray / menu bar icon (Linux StatusNotifierItem,\n"
+           "                          macOS menu bar; --tray re-enables it over config.ini)\n"
+           "      --no-dock           macOS: hide the Dock icon (menu-bar-only mode; --dock re-enables)\n"
            "      --save-position     Remember the window position on exit and reopen there\n"
            "                          ($XDG_STATE_HOME/markee/state.ini)\n"
            "  -h, --help              Show this help message and exit\n\n");
@@ -208,11 +211,17 @@ typedef struct {
     MarkeeDisplay *display;
     MarkeeAudio *audio;
     bool *always_on_top;
+    bool *all_spaces;
+    bool *pin_to_desktop;
     bool *save_position;
+    bool *show_tray;
+    bool *show_dock;
+    bool borderless;
+    bool native_app;
     MarkeeColor *mono_color;
 } AppContext;
 
-/* Write the live look (shape, monochrome, case, always-on-top) to config.ini as the new defaults. */
+/* Write the live look (shape, monochrome, case, window level) to config.ini as the new defaults. */
 static bool save_display_defaults(AppContext *app) {
     const char *path = app->config_path;
     if (!path || !*path) {
@@ -236,6 +245,10 @@ static bool save_display_defaults(AppContext *app) {
         markee_config_set_key(path, "window", "case", renderer_case_theme_name(app->layout->case_theme),
                               NULL, err, sizeof(err)) &&
         markee_config_set_key(path, "window", "always_on_top", *app->always_on_top ? "true" : "false",
+                              NULL, err, sizeof(err)) &&
+        markee_config_set_key(path, "window", "all_spaces", *app->all_spaces ? "true" : "false",
+                              NULL, err, sizeof(err)) &&
+        markee_config_set_key(path, "window", "pin_to_desktop", *app->pin_to_desktop ? "true" : "false",
                               NULL, err, sizeof(err));
     if (ok) {
         printf("Saved display settings to %s\n", path);
@@ -300,16 +313,27 @@ static bool run_command(MarkeeCommand cmd, int arg, void *user) {
             display_get_record_status(display, &rec_active, NULL, NULL, NULL);
             if (!rec_active) {
                 display_record_start(display, 15, 300);
+#ifdef __APPLE__
+                macos_ui_update_status_item(true);
+#endif
                 printf("Recording started (press R again to save recording.gif)\n");
             } else {
                 uint8_t *gif = NULL;
                 size_t glen = 0;
                 if (display_record_stop(display, &gif, &glen)) {
-                    FILE *fp = fopen("recording.gif", "wb");
-                    if (fp) {
-                        fwrite(gif, 1, glen, fp);
-                        fclose(fp);
-                        printf("Saved recording.gif (%zu bytes)\n", glen);
+#ifdef __APPLE__
+                    macos_ui_update_status_item(false);
+                    if (app->native_app || arg == 1) {
+                        (void)macos_ui_save_gif_panel(gif, glen);
+                    } else
+#endif
+                    {
+                        FILE *fp = fopen("recording.gif", "wb");
+                        if (fp) {
+                            fwrite(gif, 1, glen, fp);
+                            fclose(fp);
+                            printf("Saved recording.gif (%zu bytes)\n", glen);
+                        }
                     }
                     free(gif);
                 }
@@ -317,12 +341,54 @@ static bool run_command(MarkeeCommand cmd, int arg, void *user) {
             break;
         }
         case MARKEE_CMD_SNAPSHOT:
-            save_snapshot_png(display, "snapshot.png");
+#ifdef __APPLE__
+            if (app->native_app || arg == 1) {
+                (void)macos_ui_save_snapshot_panel();
+            } else
+#endif
+            {
+                save_snapshot_png(display, "snapshot.png");
+            }
             break;
         case MARKEE_CMD_ON_TOP:
             *app->always_on_top = !*app->always_on_top;
+            if (*app->always_on_top) *app->pin_to_desktop = false;
             renderer_set_always_on_top(*app->always_on_top);
+#ifdef __APPLE__
+            macos_ui_apply_window_behavior(*app->always_on_top, *app->all_spaces,
+                                           *app->pin_to_desktop, app->borderless);
+#endif
             printf("always_on_top = %s\n", *app->always_on_top ? "true" : "false");
+            break;
+        case MARKEE_CMD_ALL_SPACES:
+            *app->all_spaces = !*app->all_spaces;
+#ifdef __APPLE__
+            macos_ui_apply_window_behavior(*app->always_on_top, *app->all_spaces,
+                                           *app->pin_to_desktop, app->borderless);
+#endif
+            printf("all_spaces = %s\n", *app->all_spaces ? "true" : "false");
+            break;
+        case MARKEE_CMD_PIN_TO_DESKTOP:
+            *app->pin_to_desktop = !*app->pin_to_desktop;
+            if (*app->pin_to_desktop) {
+                *app->always_on_top = false;
+                renderer_set_always_on_top(false);
+            }
+#ifdef __APPLE__
+            macos_ui_apply_window_behavior(*app->always_on_top, *app->all_spaces,
+                                           *app->pin_to_desktop, app->borderless);
+#endif
+            printf("pin_to_desktop = %s\n", *app->pin_to_desktop ? "true" : "false");
+            break;
+        case MARKEE_CMD_COPY_FRAME:
+#ifdef __APPLE__
+            ok = macos_ui_copy_frame();
+#endif
+            break;
+        case MARKEE_CMD_PASTE:
+#ifdef __APPLE__
+            ok = macos_ui_paste_clipboard();
+#endif
             break;
         case MARKEE_CMD_BRIGHTER: {
             uint8_t b = display_get_brightness(display);
@@ -419,6 +485,8 @@ static void get_app_state(MarkeeAppState *s, void *user) {
     s->shape = app->layout->pixel_shape;
     s->case_theme = app->layout->case_theme;
     s->on_top = *app->always_on_top;
+    s->all_spaces = *app->all_spaces;
+    s->pin_to_desktop = *app->pin_to_desktop;
     display_get_monochrome(app->display, &s->mono, &s->mono_r, &s->mono_g, &s->mono_b);
     if (!s->mono) {  /* the tint M would turn on */
         s->mono_r = app->mono_color->r;
@@ -447,7 +515,26 @@ static void apply_live_setting(const char *key, void *user) {
         display_set_monochrome(app->display, c.mono_enabled, c.mono_color.r, c.mono_color.g, c.mono_color.b);
     } else if (strcmp(key, "always_on_top") == 0) {
         *app->always_on_top = c.always_on_top;
+        if (c.always_on_top) *app->pin_to_desktop = false;
         renderer_set_always_on_top(c.always_on_top);
+        macos_ui_apply_window_behavior(*app->always_on_top, *app->all_spaces,
+                                       *app->pin_to_desktop, app->borderless);
+    } else if (strcmp(key, "all_spaces") == 0) {
+        *app->all_spaces = c.all_spaces;
+        macos_ui_apply_window_behavior(*app->always_on_top, *app->all_spaces,
+                                       *app->pin_to_desktop, app->borderless);
+    } else if (strcmp(key, "pin_to_desktop") == 0) {
+        *app->pin_to_desktop = c.pin_to_desktop;
+        if (c.pin_to_desktop) {
+            *app->always_on_top = false;
+            renderer_set_always_on_top(false);
+        }
+        macos_ui_apply_window_behavior(*app->always_on_top, *app->all_spaces,
+                                       *app->pin_to_desktop, app->borderless);
+    } else if (strcmp(key, "tray") == 0 || strcmp(key, "dock_icon") == 0) {
+        *app->show_tray = c.tray;
+        *app->show_dock = c.dock_icon;
+        macos_ui_apply_app_mode(*app->show_dock, *app->show_tray);
     } else if (strcmp(key, "save_position") == 0) {
         *app->save_position = c.save_position;
     }
@@ -473,6 +560,9 @@ int main(int argc, char **argv) {
         signal(SIGPIPE, SIG_IGN);
         return cli_run(argc, argv);
     }
+#ifdef __APPLE__
+    macos_ui_prepare_app_cwd();
+#endif
 
     MarkeeConfig cfg;
     markee_config_defaults(&cfg);
@@ -541,6 +631,10 @@ int main(int argc, char **argv) {
     const char *open_url = NULL;
     bool position_from_cli = false;
     bool show_tray = cfg.tray;
+    bool show_dock = cfg.dock_icon;
+    bool dock_explicit = cfg.dock_icon_set;
+    bool all_spaces = cfg.all_spaces;
+    bool pin_to_desktop = cfg.pin_to_desktop;
     MarkeeLayerShell layer_shell = cfg.layer_shell;
 
     const char *env_token = getenv("MARKEE_TOKEN");
@@ -629,6 +723,7 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--always-on-top") == 0 || strcmp(argv[i], "--topmost") == 0) {
             always_on_top = true;
+            pin_to_desktop = false;
         } else if (strcmp(argv[i], "--borderless") == 0 || strcmp(argv[i], "--frameless") == 0) {
             borderless = true;
         } else if (((strcmp(argv[i], "--position") == 0 || strcmp(argv[i], "--pos") == 0) && i + 1 < argc) ||
@@ -715,6 +810,21 @@ int main(int argc, char **argv) {
             show_tray = true;
         } else if (strcmp(argv[i], "--no-tray") == 0) {
             show_tray = false;
+        } else if (strcmp(argv[i], "--dock") == 0) {
+            show_dock = true;
+            dock_explicit = true;
+        } else if (strcmp(argv[i], "--no-dock") == 0) {
+            show_dock = false;
+            dock_explicit = true;
+        } else if (strcmp(argv[i], "--all-spaces") == 0) {
+            all_spaces = true;
+        } else if (strcmp(argv[i], "--no-all-spaces") == 0) {
+            all_spaces = false;
+        } else if (strcmp(argv[i], "--pin-to-desktop") == 0) {
+            pin_to_desktop = true;
+            always_on_top = false;
+        } else if (strcmp(argv[i], "--no-pin-to-desktop") == 0) {
+            pin_to_desktop = false;
         } else if (strcmp(argv[i], "--save-position") == 0) {
             save_position = true;
         } else if (strcmp(argv[i], "--no-always-on-top") == 0) {
@@ -873,8 +983,24 @@ int main(int argc, char **argv) {
     }
     fflush(stdout);
 
+    if (pin_to_desktop) always_on_top = false;
+
     if (headless) {
-        AppContext happ = {active_config_path, NULL, &display, audio, &always_on_top, &save_position, &mono_color};
+        AppContext happ = {
+            .config_path = active_config_path,
+            .layout = NULL,
+            .display = &display,
+            .audio = audio,
+            .always_on_top = &always_on_top,
+            .all_spaces = &all_spaces,
+            .pin_to_desktop = &pin_to_desktop,
+            .save_position = &save_position,
+            .show_tray = &show_tray,
+            .show_dock = &show_dock,
+            .borderless = borderless,
+            .native_app = false,
+            .mono_color = &mono_color,
+        };
         struct timespec ts = {.tv_sec = 0, .tv_nsec = 16666667L}; /* ~60 Hz */
         struct timespec t0 = {0, 0};
         clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -923,7 +1049,21 @@ int main(int argc, char **argv) {
                                                       host, actual_port, override_dpi,
                                                       &win_opts);
 
-        AppContext app = {active_config_path, &layout, &display, audio, &always_on_top, &save_position, &mono_color};
+        AppContext app = {
+            .config_path = active_config_path,
+            .layout = &layout,
+            .display = &display,
+            .audio = audio,
+            .always_on_top = &always_on_top,
+            .all_spaces = &all_spaces,
+            .pin_to_desktop = &pin_to_desktop,
+            .save_position = &save_position,
+            .show_tray = &show_tray,
+            .show_dock = &show_dock,
+            .borderless = borderless,
+            .native_app = false,
+            .mono_color = &mono_color,
+        };
         bool native_app = false;
 #ifdef __APPLE__
         MarkeeMacUI mac_ui = {
@@ -932,13 +1072,25 @@ int main(int argc, char **argv) {
             .state = get_app_state,
             .setting_changed = apply_live_setting,
             .open_url = handle_open_url,
+            .display = &display,
+            .window_handle = GetWindowHandle(),
             .config_path = active_config_path,
             .host = host,
             .port = actual_port,
             .token = auth_token,
+            .borderless = borderless,
+            .show_tray = show_tray,
+            .show_dock = show_dock,
+            .dock_explicit = dock_explicit,
+            .always_on_top = always_on_top,
+            .all_spaces = all_spaces,
+            .pin_to_desktop = pin_to_desktop,
         };
         macos_ui_install(&mac_ui);
         native_app = macos_ui_is_native_app();
+        app.native_app = native_app;
+#else
+        (void)dock_explicit;
 #endif
         if (native_app) SetExitKey(KEY_NULL);  /* Mac apps quit with Cmd-Q, not Esc */
 
@@ -976,8 +1128,58 @@ int main(int argc, char **argv) {
                 if (hit == 1) {
                     display_push_event(&display, MARKEE_EVT_CLICK, cx, cy, cbtn);
                 } else if (hit == 2) {
-                    display_push_event(&display, MARKEE_EVT_BUTTON, -1, -1, "bezel");
+#ifdef __APPLE__
+                    bool ctx_click = (cbtn && strcmp(cbtn, "right") == 0) ||
+                                     (cbtn && strcmp(cbtn, "left") == 0 &&
+                                      (renderer_key_down(KEY_LEFT_CONTROL) || renderer_key_down(KEY_RIGHT_CONTROL)));
+                    if (ctx_click) {
+                        macos_ui_show_context_menu();
+                    } else
+#endif
+                    {
+                        display_push_event(&display, MARKEE_EVT_BUTTON, -1, -1, "bezel");
+                    }
                 }
+            }
+            if (!renderer_is_layer_shell() && IsFileDropped()) {
+                FilePathList dropped = LoadDroppedFiles();
+                for (unsigned int fi = 0; fi < dropped.count; fi++) {
+#ifdef __APPLE__
+                    if (macos_ui_open_file(dropped.paths[fi])) break;
+#else
+                    const char *fpath = dropped.paths[fi];
+                    FILE *fp = fpath ? fopen(fpath, "rb") : NULL;
+                    if (fp) {
+                        if (fseek(fp, 0, SEEK_END) == 0) {
+                            long sz = ftell(fp);
+                            if (sz > 0 && (size_t)sz <= MARKEE_GIF_MAX_BYTES) {
+                                rewind(fp);
+                                uint8_t *buf = malloc((size_t)sz);
+                                if (buf && fread(buf, 1, (size_t)sz, fp) == (size_t)sz) {
+                                    bool loaded = false;
+                                    if (gif_has_magic(buf, (size_t)sz)) {
+                                        loaded = display_load_gif_ex(&display, buf, (size_t)sz, -1,
+                                                                     MARKEE_GIF_FIT_CONTAIN, 1.0,
+                                                                     0, 0, 0, NULL, NULL, 0) == MARKEE_OK;
+                                    } else if (display_has_png_magic(buf, (size_t)sz)) {
+                                        loaded = display_load_png(&display, buf, (size_t)sz, NULL, NULL) == MARKEE_OK;
+                                    } else {
+                                        loaded = draw_exec_json_ex(&display, (const char *)buf, (size_t)sz,
+                                                                   0.0, 0.0, NULL, NULL, 0);
+                                    }
+                                    free(buf);
+                                    fclose(fp);
+                                    if (loaded) break;
+                                    continue;
+                                }
+                                free(buf);
+                            }
+                        }
+                        fclose(fp);
+                    }
+#endif
+                }
+                UnloadDroppedFiles(dropped);
             }
             if (hotkey(KEY_SPACE) || hotkey(KEY_ENTER)) run_command(MARKEE_CMD_ACTION, 0, &app);
             if (hotkey(KEY_ONE) || hotkey(KEY_KP_1)) run_command(MARKEE_CMD_SOUND, 1, &app);
@@ -1002,6 +1204,13 @@ int main(int argc, char **argv) {
                 get_app_state(&tray_state, &app);
                 tray_set_state(tray, &tray_state);
             }
+#ifdef __APPLE__
+            {
+                bool rec_now = false;
+                display_get_record_status(&display, &rec_now, NULL, NULL, NULL);
+                macos_ui_update_status_item(rec_now);
+            }
+#endif
             display_tick(&display, now);
             {
                 uint64_t frames = display_get_frames_received(&display);
@@ -1032,6 +1241,9 @@ int main(int argc, char **argv) {
         }
 
         tray_stop(tray);
+#ifdef __APPLE__
+        macos_ui_shutdown();
+#endif
         renderer_close_window();
         activity_destroy(activity);
         free(frame_buf);
