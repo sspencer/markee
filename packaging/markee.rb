@@ -7,8 +7,10 @@ class Markee < Formula
   license "MIT"
   head "https://github.com/sspencer/markee.git", branch: "master"
 
-  depends_on "pkg-config" => :build
-  depends_on "raylib"
+  on_linux do
+    depends_on "pkg-config" => :build
+    depends_on "raylib"
+  end
 
   def install
     system "make", "release"

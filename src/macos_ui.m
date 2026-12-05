@@ -10,7 +10,6 @@
 #import <Cocoa/Cocoa.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#import <objc/runtime.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +35,6 @@ static NSStatusItem *gStatusItem;
 static BOOL gStatusRecording;
 static BOOL gCurrentShowDock = YES;
 static BOOL gCurrentShowTray = YES;
-static BOOL gHooksInstalled;
 static BOOL gClickThrough;
 static BOOL gOptionKeyHeld;
 static BOOL gDisplayOccluded;
@@ -1649,141 +1647,79 @@ static void refreshStatusItemButton(void) {
     }
 }
 
-#pragma mark - Runtime Cocoa Hooks (Display View & App Delegate)
-
-static NSDragOperation (*gOrigDraggingEntered)(id, SEL, id<NSDraggingInfo>);
-static BOOL (*gOrigPerformDragOperation)(id, SEL, id<NSDraggingInfo>);
-static void (*gOrigCopy)(id, SEL, id);
-static void (*gOrigPaste)(id, SEL, id);
-static BOOL (*gOrigValidateMenuItem)(id, SEL, NSMenuItem *);
-static void (*gOrigMagnify)(id, SEL, NSEvent *);
-static BOOL (*gOrigIsA11yElem)(id, SEL);
-static NSAccessibilityRole (*gOrigA11yRole)(id, SEL);
-static NSString *(*gOrigA11yLabel)(id, SEL);
-static id (*gOrigA11yValue)(id, SEL);
-static NSMenu *(*gOrigDockMenu)(id, SEL, NSApplication *);
-static void (*gOrigOpenFiles)(id, SEL, NSApplication *, NSArray<NSString *> *);
+#pragma mark - Native Display View & App Delegate Bridge (called by backend_macos.m)
 
 static float gPinchBaseZoom = 1.0f;
 static float gPinchAccum = 1.0f;
 static BOOL gPinchAtBound = NO;
 static BOOL gPinchAtUnit = NO;
 
-static void markee_viewMagnify(id self, SEL _cmd, NSEvent *event) {
-    if (self == gDisplayContentView && gUI.get_zoom && gUI.set_zoom) {
-        if (event.phase == NSEventPhaseBegan) {
-            gPinchBaseZoom = gUI.get_zoom(gUI.user);
-            gPinchAccum = 1.0f;
-            gPinchAtBound = NO;
-            gPinchAtUnit = fabsf(gPinchBaseZoom - 1.0f) < 0.01f;
-        } else if (event.phase == NSEventPhaseChanged) {
-            gPinchAccum *= (float)(1.0 + event.magnification);
-            float raw = gPinchBaseZoom * gPinchAccum;
-            float target = raw;
-            if (fabsf(raw - 1.0f) < 0.03f) {
-                target = 1.0f;
-                if (!gPinchAtUnit) {
-                    [[NSHapticFeedbackManager defaultPerformer]
-                        performFeedbackPattern:NSHapticFeedbackPatternAlignment
-                               performanceTime:NSHapticFeedbackPerformanceTimeNow];
-                    gPinchAtUnit = YES;
-                }
-            } else {
-                gPinchAtUnit = NO;
-            }
-            BOOL clamped = (target <= MARKEE_MIN_ZOOM || target >= MARKEE_MAX_ZOOM);
-            if (clamped && !gPinchAtBound) {
+void macos_ui_handle_magnify(void *nsevent) {
+    NSEvent *event = (__bridge NSEvent *)nsevent;
+    if (!event || !gUI.get_zoom || !gUI.set_zoom) return;
+    if (event.phase == NSEventPhaseBegan) {
+        gPinchBaseZoom = gUI.get_zoom(gUI.user);
+        gPinchAccum = 1.0f;
+        gPinchAtBound = NO;
+        gPinchAtUnit = fabsf(gPinchBaseZoom - 1.0f) < 0.01f;
+    } else if (event.phase == NSEventPhaseChanged) {
+        gPinchAccum *= (float)(1.0 + event.magnification);
+        float raw = gPinchBaseZoom * gPinchAccum;
+        float target = raw;
+        if (fabsf(raw - 1.0f) < 0.03f) {
+            target = 1.0f;
+            if (!gPinchAtUnit) {
                 [[NSHapticFeedbackManager defaultPerformer]
-                    performFeedbackPattern:NSHapticFeedbackPatternLevelChange
+                    performFeedbackPattern:NSHapticFeedbackPatternAlignment
                            performanceTime:NSHapticFeedbackPerformanceTimeNow];
-                gPinchAtBound = YES;
-            } else if (!clamped) {
-                gPinchAtBound = NO;
+                gPinchAtUnit = YES;
             }
-            gUI.set_zoom(target, gUI.user);
+        } else {
+            gPinchAtUnit = NO;
         }
-        return;
-    }
-    if (gOrigMagnify) gOrigMagnify(self, _cmd, event);
-}
-
-static BOOL markee_isAccessibilityElement(id self, SEL _cmd) {
-    if (self == gDisplayContentView) return YES;
-    return gOrigIsA11yElem ? gOrigIsA11yElem(self, _cmd) : NO;
-}
-
-static NSAccessibilityRole markee_accessibilityRole(id self, SEL _cmd) {
-    if (self == gDisplayContentView) return NSAccessibilityStaticTextRole;
-    return gOrigA11yRole ? gOrigA11yRole(self, _cmd) : NSAccessibilityUnknownRole;
-}
-
-static NSString *markee_accessibilityLabel(id self, SEL _cmd) {
-    if (self == gDisplayContentView) return @"Markee LED Display";
-    return gOrigA11yLabel ? gOrigA11yLabel(self, _cmd) : nil;
-}
-
-static id markee_accessibilityValue(id self, SEL _cmd) {
-    if (self == gDisplayContentView) {
-        char buf[256] = {0};
-        if (gUI.display && display_get_accessible_text(gUI.display, buf, sizeof(buf))) {
-            return @(buf);
+        BOOL clamped = (target <= MARKEE_MIN_ZOOM || target >= MARKEE_MAX_ZOOM);
+        if (clamped && !gPinchAtBound) {
+            [[NSHapticFeedbackManager defaultPerformer]
+                performFeedbackPattern:NSHapticFeedbackPatternLevelChange
+                       performanceTime:NSHapticFeedbackPerformanceTimeNow];
+            gPinchAtBound = YES;
+        } else if (!clamped) {
+            gPinchAtBound = NO;
         }
-        return @"Blank";
+        gUI.set_zoom(target, gUI.user);
     }
-    return gOrigA11yValue ? gOrigA11yValue(self, _cmd) : nil;
 }
 
-static NSDragOperation markee_draggingEntered(id self, SEL _cmd, id<NSDraggingInfo> sender) {
-    if (self == gDisplayContentView && pasteboardHasSupportedContent([sender draggingPasteboard])) {
-        return NSDragOperationCopy;
+void macos_ui_get_accessibility_value(char *buf, size_t buf_size) {
+    if (!buf || buf_size == 0) return;
+    buf[0] = '\0';
+    if (gUI.display) {
+        (void)display_get_accessible_text(gUI.display, buf, buf_size);
     }
-    return gOrigDraggingEntered ? gOrigDraggingEntered(self, _cmd, sender) : NSDragOperationNone;
 }
 
-static BOOL markee_performDragOperation(id self, SEL _cmd, id<NSDraggingInfo> sender) {
-    if (self == gDisplayContentView) {
-        if (loadPasteboardToDisplay([sender draggingPasteboard])) return YES;
-    }
-    return gOrigPerformDragOperation ? gOrigPerformDragOperation(self, _cmd, sender) : NO;
+bool macos_ui_can_accept_pasteboard(void *nspasteboard) {
+    NSPasteboard *pb = (__bridge NSPasteboard *)nspasteboard;
+    if (!pb || !gUI.display) return false;
+    return pasteboardHasSupportedContent(pb) ? true : false;
 }
 
-static void markee_viewCopy(id self, SEL _cmd, id sender) {
-    if (self == gDisplayContentView) {
-        (void)macos_ui_copy_frame();
-        return;
-    }
-    if (gOrigCopy) gOrigCopy(self, _cmd, sender);
+bool macos_ui_handle_pasteboard(void *nspasteboard) {
+    NSPasteboard *pb = (__bridge NSPasteboard *)nspasteboard;
+    if (!pb) return false;
+    return loadPasteboardToDisplay(pb) ? true : false;
 }
 
-static void markee_viewPaste(id self, SEL _cmd, id sender) {
-    if (self == gDisplayContentView) {
-        (void)macos_ui_paste_clipboard();
-        return;
-    }
-    if (gOrigPaste) gOrigPaste(self, _cmd, sender);
+bool macos_ui_can_copy(void) {
+    return gUI.display != NULL;
 }
 
-static BOOL markee_viewValidateMenuItem(id self, SEL _cmd, NSMenuItem *item) {
-    if (self == gDisplayContentView) {
-        if (item.action == @selector(copy:)) {
-            return gUI.display != NULL;
-        }
-        if (item.action == @selector(paste:)) {
-            return gUI.display != NULL && pasteboardHasSupportedContent(NSPasteboard.generalPasteboard);
-        }
-    }
-    return gOrigValidateMenuItem ? gOrigValidateMenuItem(self, _cmd, item) : NO;
+void *macos_ui_dock_menu(void) {
+    return gMenus ? (__bridge void *)[gMenus dockMenu] : NULL;
 }
 
-static NSMenu *markee_applicationDockMenu(id self, SEL _cmd, NSApplication *sender) {
-    (void)self;
-    (void)_cmd;
-    (void)sender;
-    if (gMenus) return [gMenus dockMenu];
-    return gOrigDockMenu ? gOrigDockMenu(self, _cmd, sender) : nil;
-}
-
-static void markee_applicationOpenFiles(id self, SEL _cmd, NSApplication *sender, NSArray<NSString *> *filenames) {
+bool macos_ui_handle_open_files(void *nsarray_paths) {
+    NSArray<NSString *> *filenames = (__bridge NSArray<NSString *> *)nsarray_paths;
     BOOL handled = NO;
     for (NSString *path in filenames) {
         if (gUI.display) {
@@ -1794,73 +1730,7 @@ static void markee_applicationOpenFiles(id self, SEL _cmd, NSApplication *sender
             handled = YES;
         }
     }
-    if (handled) {
-        [sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
-        return;
-    }
-    if (gOrigOpenFiles) {
-        gOrigOpenFiles(self, _cmd, sender, filenames);
-    } else {
-        [sender replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
-    }
-}
-
-static void hookMethod(Class cls, SEL sel, IMP newImp, const char *types, IMP *outOrig) {
-    Method m = class_getInstanceMethod(cls, sel);
-    if (m) {
-        *outOrig = method_getImplementation(m);
-        if (!class_addMethod(cls, sel, newImp, method_getTypeEncoding(m))) {
-            method_setImplementation(m, newImp);
-        }
-    } else {
-        *outOrig = NULL;
-        class_addMethod(cls, sel, newImp, types);
-    }
-}
-
-static void installWindowAndDelegateHooks(void) {
-    if (gHooksInstalled) return;
-    gHooksInstalled = YES;
-
-    NSWindow *win = resolveDisplayWindow();
-    if (win && win.contentView) {
-        gDisplayContentView = win.contentView;
-        Class viewCls = object_getClass(gDisplayContentView);
-        hookMethod(viewCls, @selector(draggingEntered:), (IMP)markee_draggingEntered, "Q@:@",
-                   (IMP *)&gOrigDraggingEntered);
-        hookMethod(viewCls, @selector(performDragOperation:), (IMP)markee_performDragOperation, "B@:@",
-                   (IMP *)&gOrigPerformDragOperation);
-        hookMethod(viewCls, @selector(copy:), (IMP)markee_viewCopy, "v@:@", (IMP *)&gOrigCopy);
-        hookMethod(viewCls, @selector(paste:), (IMP)markee_viewPaste, "v@:@", (IMP *)&gOrigPaste);
-        hookMethod(viewCls, @selector(validateMenuItem:), (IMP)markee_viewValidateMenuItem, "B@:@",
-                   (IMP *)&gOrigValidateMenuItem);
-        hookMethod(viewCls, @selector(magnifyWithEvent:), (IMP)markee_viewMagnify, "v@:@",
-                   (IMP *)&gOrigMagnify);
-        hookMethod(viewCls, @selector(isAccessibilityElement), (IMP)markee_isAccessibilityElement, "B@:",
-                   (IMP *)&gOrigIsA11yElem);
-        hookMethod(viewCls, @selector(accessibilityRole), (IMP)markee_accessibilityRole, "@@:",
-                   (IMP *)&gOrigA11yRole);
-        hookMethod(viewCls, @selector(accessibilityLabel), (IMP)markee_accessibilityLabel, "@@:",
-                   (IMP *)&gOrigA11yLabel);
-        hookMethod(viewCls, @selector(accessibilityValue), (IMP)markee_accessibilityValue, "@@:",
-                   (IMP *)&gOrigA11yValue);
-        [gDisplayContentView registerForDraggedTypes:@[
-            NSPasteboardTypeFileURL,
-            @"com.compuserve.gif",
-            NSPasteboardTypePNG,
-            NSPasteboardTypeTIFF,
-            NSPasteboardTypeString,
-        ]];
-    }
-
-    id<NSApplicationDelegate> del = NSApp.delegate;
-    if (del) {
-        Class delCls = object_getClass(del);
-        hookMethod(delCls, @selector(applicationDockMenu:), (IMP)markee_applicationDockMenu, "@@:@",
-                   (IMP *)&gOrigDockMenu);
-        hookMethod(delCls, @selector(application:openFiles:), (IMP)markee_applicationOpenFiles, "v@:@@",
-                   (IMP *)&gOrigOpenFiles);
-    }
+    return handled ? true : false;
 }
 
 #pragma mark - System Appearance, Monitor Hot-Plug & Sleep/Wake Observer
@@ -2749,7 +2619,10 @@ void macos_ui_install(const MarkeeMacUI *ui) {
     [bar addItem:topMenu(help)];
     NSApp.helpMenu = help;
 
-    installWindowAndDelegateHooks();
+    NSWindow *displayWin = resolveDisplayWindow();
+    if (displayWin) {
+        gDisplayContentView = displayWin.contentView;
+    }
 
     if (!gSysObserver) gSysObserver = [MarkeeSystemObserver new];
     [gSysObserver start];

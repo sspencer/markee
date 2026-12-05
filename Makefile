@@ -55,8 +55,7 @@ CORE_SRCS   := $(SRC_DIR)/activity.c \
                $(SRC_DIR)/webui.c
 
 SRCS        := $(SRC_DIR)/main.c \
-               $(CORE_SRCS) \
-               $(SRC_DIR)/backend_raylib.c
+               $(CORE_SRCS)
 
 OBJS          := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 CORE_OBJS     := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(CORE_SRCS))
@@ -64,9 +63,6 @@ HEADLESS_OBJ  := $(BUILD_DIR)/backend_headless.o
 TEST_OBJ      := $(BUILD_DIR)/test_api.o
 DEPS          := $(OBJS:.o=.d) $(HEADLESS_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
 
-# Detect raylib flags via pkg-config with Homebrew/standard fallbacks
-RAYLIB_CFLAGS := $(shell pkg-config --cflags raylib 2>/dev/null)
-RAYLIB_LIBS   := $(shell pkg-config --libs raylib 2>/dev/null)
 UNAME_S       := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
 DEFAULT_APPDIR := $(shell \
@@ -78,23 +74,26 @@ else ifeq ($(UNAME_S),Linux)
 APPDIR        ?= $(DATADIR)/applications
 endif
 
-ifeq ($(strip $(RAYLIB_LIBS)),)
-  ifeq ($(UNAME_S),Darwin)
-    BREW_PREFIX := $(shell brew --prefix raylib 2>/dev/null || echo /opt/homebrew/opt/raylib)
-    RAYLIB_CFLAGS := -I$(BREW_PREFIX)/include
-    RAYLIB_LIBS   := -L$(BREW_PREFIX)/lib -lraylib -framework OpenGL -framework Cocoa -framework IOKit -framework CoreVideo -framework CoreAudio -framework AudioToolbox
-  else
-    RAYLIB_LIBS   := -lraylib -lGL -lm -ldl -lrt -lX11
-  endif
-endif
-
+RAYLIB_CFLAGS :=
+RAYLIB_LIBS   :=
 PLATFORM_LIBS :=
 ifeq ($(UNAME_S),Darwin)
-  PLATFORM_LIBS := -framework IOKit -framework CoreFoundation -framework CoreAudio -framework AudioToolbox -framework Cocoa -framework Carbon -framework Security -framework ServiceManagement -framework UniformTypeIdentifiers
-  OBJS += $(BUILD_DIR)/macos_ui.o
-  DEPS += $(BUILD_DIR)/macos_ui.d
-else ifeq ($(UNAME_S),Linux)
-  PLATFORM_LIBS := -ldl
+  # Native macOS backend (AppKit + Metal + CoreAnimation + CoreAudio): zero external deps.
+  PLATFORM_LIBS := -framework IOKit -framework CoreFoundation -framework CoreAudio -framework AudioToolbox -framework Metal -framework QuartzCore -framework Cocoa -framework Carbon -framework Security -framework ServiceManagement -framework UniformTypeIdentifiers
+  OBJS += $(BUILD_DIR)/backend_macos.o $(BUILD_DIR)/macos_ui.o
+  DEPS += $(BUILD_DIR)/backend_macos.d $(BUILD_DIR)/macos_ui.d
+else
+  # Detect raylib flags via pkg-config with standard Linux fallbacks.
+  RAYLIB_CFLAGS := $(shell pkg-config --cflags raylib 2>/dev/null)
+  RAYLIB_LIBS   := $(shell pkg-config --libs raylib 2>/dev/null)
+  ifeq ($(strip $(RAYLIB_LIBS)),)
+    RAYLIB_LIBS := -lraylib -lGL -lm -ldl -lrt -lX11
+  endif
+  OBJS += $(BUILD_DIR)/backend_raylib.o
+  DEPS += $(BUILD_DIR)/backend_raylib.d
+  ifeq ($(UNAME_S),Linux)
+    PLATFORM_LIBS := -ldl
+  endif
 endif
 
 WARN_FLAGS  := -Wall -Wextra -Wpedantic

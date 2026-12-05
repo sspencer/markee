@@ -11,9 +11,8 @@ set -euo pipefail
 # Options:
 #   --version <ver>        Bundle version string (default: 1.1.1)
 #   --agent                Set LSUIElement=true (hide Dock icon by default)
-#   --standalone           Copy libraylib dylib into Contents/Frameworks and rewrite install name
+#   --standalone           Accepted for compatibility (native macOS build links only system frameworks)
 #   --universal            Build arm64 + x86_64 universal binary via lipo
-#                          (set RAYLIB_ARM64_PREFIX and RAYLIB_X86_64_PREFIX if not universal)
 #   --sign <identity>      Code-sign with hardened runtime (--options runtime --timestamp)
 #   --notarize <profile>   Notarize & staple via xcrun notarytool (requires --sign)
 #   --dmg                  Package Markee.app + /Applications symlink into build/Markee-<ver>.dmg
@@ -54,19 +53,13 @@ fi
 if [[ "${UNIVERSAL}" == "true" ]]; then
   UNI_TMP="$(mktemp -d)"
   trap 'rm -rf "${UNI_TMP}"' EXIT
-  ARM_PREFIX="${RAYLIB_ARM64_PREFIX:-$(brew --prefix raylib 2>/dev/null || echo /opt/homebrew/opt/raylib)}"
-  X86_PREFIX="${RAYLIB_X86_64_PREFIX:-/usr/local/opt/raylib}"
   echo "Building arm64 slice..."
   make -C "${ROOT_DIR}" clean >/dev/null
-  make -C "${ROOT_DIR}" release OPT_FLAGS="-O3 -DNDEBUG -arch arm64" \
-    RAYLIB_CFLAGS="-I${ARM_PREFIX}/include" \
-    RAYLIB_LIBS="-L${ARM_PREFIX}/lib -lraylib -framework OpenGL -framework Cocoa -framework IOKit -framework CoreVideo -framework CoreAudio -framework AudioToolbox"
+  make -C "${ROOT_DIR}" release OPT_FLAGS="-O3 -DNDEBUG -arch arm64"
   cp "${ROOT_DIR}/markee" "${UNI_TMP}/markee-arm64"
   echo "Building x86_64 slice..."
   make -C "${ROOT_DIR}" clean >/dev/null
-  make -C "${ROOT_DIR}" release OPT_FLAGS="-O3 -DNDEBUG -arch x86_64" \
-    RAYLIB_CFLAGS="-I${X86_PREFIX}/include" \
-    RAYLIB_LIBS="-L${X86_PREFIX}/lib -lraylib -framework OpenGL -framework Cocoa -framework IOKit -framework CoreVideo -framework CoreAudio -framework AudioToolbox"
+  make -C "${ROOT_DIR}" release OPT_FLAGS="-O3 -DNDEBUG -arch x86_64"
   cp "${ROOT_DIR}/markee" "${UNI_TMP}/markee-x86_64"
   lipo -create -output "${ROOT_DIR}/markee" "${UNI_TMP}/markee-arm64" "${UNI_TMP}/markee-x86_64"
   echo "Created universal binary: $(lipo -info "${ROOT_DIR}/markee")"
@@ -96,19 +89,7 @@ fi
 rm -rf "${ICON_TMP}"
 
 if [[ "${STANDALONE}" == "true" ]]; then
-  RAYLIB_DYLIB="$(otool -L "${OUT_APP}/Contents/MacOS/markee" | awk '/libraylib/ {print $1; exit}')"
-  if [[ -n "${RAYLIB_DYLIB}" && -f "${RAYLIB_DYLIB}" ]]; then
-    DYLIB_BASE="$(basename "${RAYLIB_DYLIB}")"
-    cp "${RAYLIB_DYLIB}" "${OUT_APP}/Contents/Frameworks/${DYLIB_BASE}"
-    chmod 0644 "${OUT_APP}/Contents/Frameworks/${DYLIB_BASE}"
-    install_name_tool -id "@executable_path/../Frameworks/${DYLIB_BASE}" "${OUT_APP}/Contents/Frameworks/${DYLIB_BASE}"
-    install_name_tool -change "${RAYLIB_DYLIB}" "@executable_path/../Frameworks/${DYLIB_BASE}" "${OUT_APP}/Contents/MacOS/markee"
-    if command -v codesign >/dev/null 2>&1; then
-      codesign --force --sign - "${OUT_APP}/Contents/Frameworks/${DYLIB_BASE}"
-      codesign --force --sign - "${OUT_APP}/Contents/MacOS/markee"
-    fi
-    echo "Bundled ${DYLIB_BASE} into ${OUT_APP}/Contents/Frameworks/"
-  fi
+  echo "Native macOS binary links only Apple system frameworks; no dylib bundling needed."
 fi
 
 cat > "${OUT_APP}/Contents/Info.plist" <<EOF

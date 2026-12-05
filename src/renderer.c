@@ -532,9 +532,54 @@ bool renderer_frame_begin(MarkeeLayout *L) {
     return true;
 }
 
+static uint64_t hash_u32(uint64_t h, uint32_t v) {
+    h = (h ^ (v & 0xffu)) * 1099511628211ULL;
+    h = (h ^ ((v >> 8) & 0xffu)) * 1099511628211ULL;
+    h = (h ^ ((v >> 16) & 0xffu)) * 1099511628211ULL;
+    h = (h ^ ((v >> 24) & 0xffu)) * 1099511628211ULL;
+    return h;
+}
+
+static uint64_t hash_f32(uint64_t h, float f) {
+    uint32_t bits = 0;
+    memcpy(&bits, &f, sizeof(bits));
+    return hash_u32(h, bits);
+}
+
+static uint64_t hash_frame_state(const MarkeeLayout *L, const uint8_t *pixels, uint8_t brightness) {
+    uint64_t h = 14695981039346656037ULL;
+    h = hash_u32(h, (uint32_t)L->width);
+    h = hash_u32(h, (uint32_t)L->height);
+    h = hash_f32(h, L->zoom);
+    h = hash_u32(h, (uint32_t)L->pixel_shape);
+    h = hash_u32(h, (uint32_t)L->case_theme);
+    h = hash_u32(h, L->borderless ? 1u : 0u);
+    h = hash_u32(h, (uint32_t)L->window_w);
+    h = hash_u32(h, (uint32_t)L->window_h);
+    h = hash_f32(h, L->dpi);
+    h = hash_f32(h, L->body_x);
+    h = hash_f32(h, L->body_y);
+    h = (h ^ (uint64_t)brightness) * 1099511628211ULL;
+    h = (h ^ (uint64_t)(g_system_dark_mode ? 1 : 0)) * 1099511628211ULL;
+    size_t n = (size_t)L->width * (size_t)L->height * 3;
+    for (size_t i = 0; i < n; i++) {
+        h = (h ^ pixels[i]) * 1099511628211ULL;
+    }
+    return h;
+}
+
+static bool style_animates_continuously(MarkeePixelShape shape) {
+    return shape == MARKEE_PIXEL_INCANDESCENT ||
+           shape == MARKEE_PIXEL_PLASMA ||
+           shape == MARKEE_PIXEL_FLIPDOT;
+}
+
+static bool g_retained_valid = false;
+static uint64_t g_retained_hash = 0;
+
 void renderer_frame_draw(const MarkeeLayout *L, const uint8_t *pixels, uint8_t brightness) {
-    mk_win_begin_frame();
     if (g_layer && g_layer_rt) {
+        mk_win_begin_frame();
         const MkCanvas *canvas = mk_win_offscreen_begin(g_layer_rt);
         if (canvas) {
             renderer_draw_canvas(canvas, L, pixels, brightness, mk_win_get_frame_time(), mk_win_get_time());
@@ -546,13 +591,32 @@ void renderer_frame_draw(const MarkeeLayout *L, const uint8_t *pixels, uint8_t b
                 mk_win_offscreen_free_pixels(px);
             }
         }
-    } else {
-        renderer_draw(L, pixels, brightness);
+        mk_win_end_frame();
+        return;
     }
+
+    bool surface_dirty = mk_win_take_surface_dirty();
+    if (mk_win_retains_frame() && L && pixels && !style_animates_continuously(L->pixel_shape)) {
+        uint64_t h = hash_frame_state(L, pixels, brightness);
+        if (g_retained_valid && !surface_dirty && h == g_retained_hash) {
+            /* Surface still holds an identical frame; pace and pump OS events without redrawing. */
+            mk_win_end_frame();
+            return;
+        }
+        g_retained_hash = h;
+        g_retained_valid = true;
+    } else {
+        g_retained_valid = false;
+    }
+
+    mk_win_begin_frame();
+    renderer_draw(L, pixels, brightness);
     mk_win_end_frame();
 }
 
 void renderer_close_window(void) {
+    g_retained_valid = false;
+    g_retained_hash = 0;
     if (g_layer) {
         if (g_layer_rt) {
             mk_win_offscreen_destroy(g_layer_rt);

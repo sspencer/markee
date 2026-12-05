@@ -25,7 +25,7 @@ typedef struct {
     void (*accent_changed)(uint8_t r, uint8_t g, uint8_t b, void *user);
     MarkeeDisplay *display;   /* Thread-safe display state for clipboard, drag-and-drop, and save panels */
     MarkeeAudio *audio;       /* Audio engine for macOS NSSound system sounds and screen-lock mute */
-    void *window_handle;      /* Underlying NSWindow* from raylib GetWindowHandle() */
+    void *window_handle;      /* Underlying NSWindow* from mk_win_get_native_handle() */
     const char *config_path;  /* "" or NULL: no Settings window, no Save as Default (--no-config) */
     const char *host;
     uint16_t port;
@@ -52,8 +52,8 @@ void macos_ui_register_url_handler(void);
 void macos_ui_prepare_app_cwd(void);
 
 /* Install macOS native UI: Edit/View/Controls/Help menus, Settings…, NSStatusItem menu bar icon,
- * Dock menu, drag-and-drop & clipboard hooks, and NSWindow Spaces/level behavior.
- * Call once after the raylib window exists (GLFW builds the menu bar then). ui must outlive the window. */
+ * Dock menu, drag-and-drop & clipboard integration, and NSWindow Spaces/level behavior.
+ * Call once after the display window exists. ui must outlive the window. */
 void macos_ui_install(const MarkeeMacUI *ui);
 
 /* Clean up NSStatusItem and native UI observers before exit. */
@@ -122,5 +122,14 @@ void macos_ui_set_live_dock_icon(bool enabled);
 /* Per-frame lightweight sync for VoiceOver accessibility notifications and throttled live Dock tile updates. */
 void macos_ui_sync_frame(const uint8_t *rgb, int w, int h, uint8_t brightness,
                          bool recording, double now_sec);
+
+/* Direct Cocoa view/delegate callbacks invoked by backend_macos.m (no ObjC runtime swizzling). */
+bool macos_ui_can_accept_pasteboard(void *nspasteboard);
+bool macos_ui_handle_pasteboard(void *nspasteboard);
+bool macos_ui_can_copy(void);
+void macos_ui_handle_magnify(void *nsevent);
+void macos_ui_get_accessibility_value(char *buf, size_t buf_size);
+void *macos_ui_dock_menu(void);
+bool macos_ui_handle_open_files(void *nsarray_paths);
 
 #endif /* MARKEE_MACOS_UI_H */

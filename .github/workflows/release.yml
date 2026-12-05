@@ -32,14 +32,9 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
-      # raylib is linked statically so the binaries run without it installed.
       - name: Build (macOS)
         if: runner.os == 'macOS'
-        run: |
-          brew install raylib pkg-config
-          RL="$(brew --prefix raylib)"
-          make release RAYLIB_CFLAGS="-I$RL/include" \
-            RAYLIB_LIBS="$RL/lib/libraylib.a -framework OpenGL -framework Cocoa -framework IOKit -framework CoreVideo -framework CoreAudio -framework AudioToolbox -framework QuartzCore"
+        run: make release
 
       - name: Build (Linux)
         if: runner.os == 'Linux'

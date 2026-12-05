@@ -551,6 +551,14 @@ const MkCanvas *mk_win_canvas(void) {
     return &g_rl_canvas;
 }
 
+bool mk_win_retains_frame(void) {
+    return false;
+}
+
+bool mk_win_take_surface_dirty(void) {
+    return true;
+}
+
 /* ---- Offscreen RGBA8 target for Wayland --layer-shell ---- */
 
 struct MkOffscreenTarget {

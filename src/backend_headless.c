@@ -92,6 +92,8 @@ float mk_win_get_frame_time(void) { return 1.0f / 60.0f; }
 void mk_win_begin_frame(void) {}
 void mk_win_end_frame(void) {}
 const MkCanvas *mk_win_canvas(void) { return &g_noop_canvas; }
+bool mk_win_retains_frame(void) { return false; }
+bool mk_win_take_surface_dirty(void) { return true; }
 
 MkOffscreenTarget *mk_win_offscreen_create(int width, int height) { (void)width; (void)height; return NULL; }
 void mk_win_offscreen_destroy(MkOffscreenTarget *rt) { (void)rt; }

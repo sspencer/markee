@@ -112,6 +112,11 @@ float mk_win_get_frame_time(void);
 void mk_win_begin_frame(void);
 void mk_win_end_frame(void);
 const MkCanvas *mk_win_canvas(void);
+/* True when the platform window retains the last presented frame across ticks (e.g. CALayer),
+ * allowing renderer_frame_draw() to skip redundant redraws when the LED state is unchanged. */
+bool mk_win_retains_frame(void);
+/* Returns true once whenever the backing surface was resized or invalidated and must be redrawn. */
+bool mk_win_take_surface_dirty(void);
 
 /* Offscreen RGBA8 render target + CPU readback (used by --layer-shell). */
 MkOffscreenTarget *mk_win_offscreen_create(int width, int height);

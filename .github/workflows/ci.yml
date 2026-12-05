@@ -34,10 +34,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install raylib (macOS)
-        if: runner.os == 'macOS'
-        run: brew install raylib pkg-config
-
       - name: Install raylib (Linux, from source)
         if: runner.os == 'Linux'
         run: |
