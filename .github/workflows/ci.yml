@@ -54,6 +54,15 @@ jobs:
       - name: Fuzz smoke
         run: make CC="$CC" WARN_FLAGS="$WARN_FLAGS" fuzz-smoke
 
+      - name: Verify dependency isolation
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            otool -L ./markee
+            ! otool -L ./markee | tail -n +2 | grep -Ev '^[[:space:]]+(/System/Library/|/usr/lib/)'
+          else
+            ! ldd ./test_api | grep -qi raylib
+          fi
+
       - name: CLI smoke
         run: ./markee --help | head -1
 

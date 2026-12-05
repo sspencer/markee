@@ -4,7 +4,7 @@
 [![CodeQL](https://github.com/sspencer/markee/actions/workflows/codeql.yml/badge.svg)](https://github.com/sspencer/markee/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A C11 + [raylib](https://www.raylib.com/) desktop simulator for a **72×16, 24-bit RGB LED matrix display**, inspired by the [BUSY Bar](https://busy.app/products/busy-bar).
+A C11 desktop simulator for a **72×16, 24-bit RGB LED matrix display** (native AppKit + Metal on macOS, [raylib](https://www.raylib.com/) on Linux), inspired by the [BUSY Bar](https://busy.app/products/busy-bar).
 
 `markee` renders the LED panel inside a molded plastic enclosure calibrated to appear **~6.35 inches wide** on screen, refreshes at **60 Hz**, and exposes a lightweight **HTTP/1.1 API** so any script or program can draw shapes and scrolling text, push 72×16 PNGs or raw 24-bit RGB frames, trigger gentle alert chimes, and read back the current display as a PNG.
 
@@ -42,7 +42,7 @@ It is an independent hobby project, not a BUSY Bar emulator. Its HTTP API is int
 
 ## Quick start
 
-Install `raylib` (see [Building](#building)), then build and launch:
+On macOS, only the Xcode Command Line Tools are needed (no external dependencies). On Linux, install `raylib` first (see [Building](#building)), then build and launch:
 
 ```bash
 make run
@@ -67,13 +67,14 @@ curl -o capture.png http://127.0.0.1:7433/frame
 ### Prerequisites
 
 - A C11 compiler (`cc`, `clang`, or `gcc`) and `make`
-- `raylib` (5.x or 6.x) and `pkg-config`
+- **macOS:** Xcode Command Line Tools only (zero external dependencies; uses native AppKit, Metal, and CoreAudio)
+- **Linux:** `raylib` (5.x or 6.x) and `pkg-config`
 
-**Install `raylib`:**
+**Install prerequisites:**
 
 | Platform | Command |
 |---|---|
-| macOS (Homebrew) | `brew install raylib pkg-config` |
+| macOS | `xcode-select --install` |
 | Ubuntu / Debian | `sudo apt install build-essential pkg-config libraylib-dev` |
 | Arch Linux | `sudo pacman -S base-devel raylib pkgconf` |
 
@@ -94,7 +95,7 @@ curl -o capture.png http://127.0.0.1:7433/frame
 | `make clean` / `make distclean` | Remove build artifacts (`distclean` also deletes `snapshot.png`) |
 | `make help` | List all targets |
 
-`Makefile` locates `raylib` via `pkg-config` and falls back to standard Homebrew/Linux flags if unavailable. Pass `CC=clang` or `CC=gcc` to pick a specific compiler.
+On macOS, `Makefile` builds the native AppKit + Metal backend using only Apple system frameworks. On Linux, it locates `raylib` via `pkg-config` and falls back to standard flags if unavailable. Pass `CC=clang` or `CC=gcc` to pick a specific compiler.
 
 ## Usage
 
@@ -467,9 +468,9 @@ make fuzz-smoke   # standalone fuzz harnesses for the GIF, JSON, /draw, and HTTP
 
 GitHub Actions runs on every push and pull request:
 
-- **CI** (`.github/workflows/ci.yml`): build with `-Werror`, `./test_api`, `make sanitize`, and `make fuzz-smoke` on macOS (clang) and Ubuntu (gcc and clang). Ubuntu ships no raylib package, so `.github/scripts/install-raylib.sh` builds it from source. Also byte-compiles the Python examples, syntax-checks the shell completions, and runs ShellCheck on the packaging scripts.
+- **CI** (`.github/workflows/ci.yml`): build with `-Werror`, `./test_api`, `make sanitize`, and `make fuzz-smoke` on macOS (clang, zero external dependencies) and Ubuntu (gcc and clang). Ubuntu ships no raylib package, so `.github/scripts/install-raylib.sh` builds it from source for the Linux GUI backend. Also byte-compiles the Python examples, syntax-checks the shell completions, and runs ShellCheck on the packaging scripts.
 - **CodeQL** (`.github/workflows/codeql.yml`): C and Python security analysis, also run weekly.
-- **Release** (`.github/workflows/release.yml`): pushing a `v*` tag builds tarballs for macOS arm64, Linux x86_64, and Linux aarch64 with raylib linked statically, then publishes them with `SHA256SUMS` to a GitHub Release.
+- **Release** (`.github/workflows/release.yml`): pushing a `v*` tag builds tarballs for macOS arm64 (native AppKit + Metal, system frameworks only) and Linux x86_64 / aarch64 (with raylib linked statically), then publishes them with `SHA256SUMS` to a GitHub Release.
 
 To cut a release: `git tag v1.2.0 && git push origin v1.2.0`.
 
@@ -503,7 +504,8 @@ markee/
 │   └── demo.png         # Screenshot of markee running in --demo mode
 ├── include/
 │   ├── appq.h           # Thread-safe queue of main-thread actions (window, markee:// URLs, tray)
-│   ├── audio.h          # Procedural alert sound & custom melody synthesizer
+│   ├── audio.h          # Procedural alert sound & custom melody synthesizer (miniaudio)
+│   ├── canvas.h         # 11-primitive 2D drawing backend interface (Metal on macOS, raylib on Linux)
 │   ├── cli.h            # Built-in client subcommands (say, notify, gif, timer, clock, ...)
 │   ├── config.h         # Display defaults and HTTP limits (72x16, 6.35", 60 Hz)
 │   ├── display.h        # Thread-safe framebuffer, PNG/GIF I/O, widgets, transitions, events, recording
@@ -513,13 +515,17 @@ markee/
 │   ├── ini.h            # ~/.config/markee/config.ini parser and window position persistence
 │   ├── ipc.h            # Per-user local control socket (single instance, token-free local CLI)
 │   ├── json.h           # Minimal recursive-descent JSON parser
+│   ├── macos_ui.h       # Native macOS menus, Settings window, menu bar extra, Services, AppleScript, Dock
 │   ├── mdns.h           # Zero-dependency mDNS/Bonjour (_markee._tcp.local.) broadcast & discovery
+│   ├── platform_win.h   # Platform window, input, timing, and offscreen target abstraction
+│   ├── png_codec.h      # Standalone PNG decode/encode wrapper (stb_image / stb_image_write)
 │   ├── renderer.h       # Monitor DPI sizing, case themes, borderless drag, LED renderer
 │   ├── server.h         # Embedded POSIX TCP/HTTP server (Keep-Alive, SSE, Bearer auth)
 │   ├── wlayer.h         # Wayland layer-shell surface (dlopen'd libwayland-client, wl_shm buffers)
 │   ├── tray.h           # Linux tray icon (StatusNotifierItem + dbusmenu over dlopen'd libdbus)
 │   └── webui.h          # Built-in single-page Web Playground (GET /ui)
-├── src/                 # Corresponding C11 implementations + main.c
+├── src/                 # Corresponding C11/ObjC implementations + platform backends + main.c
+├── third_party/         # Vendored single-header stb_image, stb_image_write, and miniaudio
 ├── examples/
 │   ├── demo.py          # /info, PNG round-trip, and 60 FPS raw RGB24 stream
 │   ├── mcp_server.py    # Zero-dependency stdio MCP server for AI coding agents

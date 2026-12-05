@@ -1,4 +1,4 @@
-# markee — Simulated 72x16 24-bit RGB LED Matrix Display (raylib)
+# markee — Simulated 72x16 24-bit RGB LED Matrix Display
 
 TARGET      := markee
 TEST_TARGET := test_api

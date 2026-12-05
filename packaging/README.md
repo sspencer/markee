@@ -4,14 +4,14 @@
 
 ## macOS `.app` Bundle & Login Item
 
-Build `build/Markee.app`, a double-clickable app with its own icon (requires `raylib`; the icon is drawn by `packaging/make-icon.swift`, so it needs `swift` from the Xcode Command Line Tools):
+Build `build/Markee.app`, a self-contained double-clickable app with its own icon (zero third-party dependencies — links only Apple system frameworks; the icon is drawn by `packaging/make-icon.swift`, so it needs `swift` from the Xcode Command Line Tools):
 
 ```bash
 make app
-# Standalone bundle + drag-to-Applications .dmg:
-./packaging/build-macos-app.sh --standalone --dmg --version 1.1.1
-# Signed, notarized universal release .dmg:
-./packaging/build-macos-app.sh --universal --standalone --dmg \
+# App bundle + drag-to-Applications .dmg:
+./packaging/build-macos-app.sh --dmg --version 1.1.1
+# Signed, notarized universal (arm64 + x86_64) release .dmg:
+./packaging/build-macos-app.sh --universal --dmg \
   --sign "Developer ID Application: Your Name (TEAMID)" \
   --notarize "markee-notary" --version 1.1.1
 ```
@@ -102,4 +102,4 @@ Build a portable `build/markee-<version>-<os>-<arch>.tar.gz`:
 make tarball
 ```
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds tarballs for macOS arm64, Linux x86_64, and Linux aarch64. raylib is linked statically, so the Linux binaries need only libc, libX11, and an OpenGL driver. The workflow attaches the tarballs and `SHA256SUMS` to a GitHub Release.
+Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds tarballs for macOS arm64 (native AppKit + Metal, linking only Apple system frameworks) and Linux x86_64 / aarch64 (raylib linked statically, so the Linux binaries need only libc, libX11, and an OpenGL driver). The workflow attaches the tarballs and `SHA256SUMS` to a GitHub Release.
