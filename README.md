@@ -399,7 +399,7 @@ Zero-dependency Python 3 integrations live in `examples/`. **[docs/examples.md](
 - [`examples/ops.json`](examples/ops.json) — sample `/draw` op list (circle, rounded square, triangle, diamond, framed oval, and a baseline in different colors) for `markee draw examples/ops.json` or `curl --data @examples/ops.json`
 - [`examples/pomodoro.py`](examples/pomodoro.py) — Focus / Pomodoro timer with countdown bar, color shift, completion melodies, and `Space`/bezel skip (`python3 examples/pomodoro.py --work 25 --short-break 5`)
 - [`examples/notify_bridge.py`](examples/notify_bridge.py) — Linux desktop notification mirror: shows what `notify-send`, browsers and chat apps send as urgency-styled banners, via `busctl --user monitor` (`python3 examples/notify_bridge.py --ignore Spotify`)
-- [`examples/now_playing.py`](examples/now_playing.py) — Now Playing ticker for macOS Spotify/Apple Music and Linux `playerctl` with icon, clipped scrolling title, and a Tesla-style bottom ambient LED strip tinted to the album art's highlight color (`python3 examples/now_playing.py --demo`)
+- [`examples/now_playing.py`](examples/now_playing.py) — Now Playing panel for macOS Spotify/Apple Music and Linux `playerctl` with the song title over an "artist - album" line, clickable play/pause and next buttons, and a progress bar tinted to the album art's highlight color; long lines scroll once every 30 seconds instead of continuously (`python3 examples/now_playing.py --demo`)
 - [`examples/sysmon.py`](examples/sysmon.py) — Live CPU sparkline, memory meter, and network activity monitor for macOS & Linux (`python3 examples/sysmon.py`)
 - [`examples/git_watch.py`](examples/git_watch.py) — Local Git + test runner watcher (`--cmd "make test"`) or GitHub Actions CI monitor (`--github owner/repo`) with pass/fail notifications and melodies
 - [`examples/pr_watch.py`](examples/pr_watch.py) — GitHub pull request monitor via the `gh` CLI: title, review state, CI summary, and a per-check pass/fail/running strip, with a sound when CI finishes or the PR merges (`python3 examples/pr_watch.py 42`)
@@ -525,7 +525,7 @@ markee/
 │   ├── mcp_server.py    # Zero-dependency stdio MCP server for AI coding agents
 │   ├── pomodoro.py      # Focus / Pomodoro timer with bezel skip and melodies
 │   ├── notify_bridge.py # Linux desktop notifications mirrored as banners (busctl monitor)
-│   ├── now_playing.py   # macOS Spotify/Apple Music & Linux playerctl ticker
+│   ├── now_playing.py   # macOS Spotify/Apple Music & Linux playerctl panel
 │   ├── sysmon.py        # Live CPU sparkline, memory meter, and network monitor
 │   ├── git_watch.py     # Local Git/test runner & GitHub Actions CI watcher
 │   ├── pr_watch.py      # GitHub pull request monitor via the gh CLI

@@ -316,13 +316,14 @@ python3 examples/pomodoro.py --work 25 --short-break 5 --long-break 15 --cycles 
 
 ### now_playing.py
 
-![now_playing.py: music icon, scrolling track title, accent strip](examples/now_playing.png)
+![now_playing.py: track title, artist and album lines, play/pause and next buttons, progress bar](examples/now_playing.png)
 
-The current track from Spotify or Apple Music on macOS, or `playerctl` on Linux, with a scrolling title and a bottom light strip tinted to the album art. `--demo` plays a sample track.
+The current track from Spotify or Apple Music on macOS, or `playerctl` on Linux: the song title on the top line and "Artist - Album" on the second, a progress bar tinted to the album art, and clickable play/pause and next buttons (`Space`/bezel also toggles play/pause). Text never scrolls continuously: a line too long to fit scrolls through once every 30 seconds (`--scroll-every`), and clicking it scrolls it now. `--demo` simulates a player.
 
 ```bash
 python3 examples/now_playing.py
 python3 examples/now_playing.py --demo
+python3 examples/now_playing.py --scroll-every 20 --speed 30
 ```
 
 ### sysmon.py
