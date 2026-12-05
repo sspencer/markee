@@ -21,7 +21,7 @@ _markee() {
     colors=(white warmwhite red green blue cyan magenta yellow amber orange purple pink black)
     shapes=(square circle smd bulb lcd vfd incandescent plasma crt flipdot)
     cases=(white charcoal orange retro auto)
-    sounds=(ding chime bell)
+    sounds=(ding chime bell glass hero ping pop purr tink)
     fonts=(4x6 5x7 6x8 8x8 prop)
     fits=(crop contain stretch)
     transitions=(fade dip slide-left slide-right slide-up slide-down wipe wipe-left wipe-up wipe-down split center-out blinds dissolve)
@@ -214,6 +214,15 @@ _markee() {
         '--no-all-spaces[macOS: stay on the current Space]' \
         '--pin-to-desktop[macOS: pin to desktop level behind normal windows]' \
         '--no-pin-to-desktop[macOS: do not pin to desktop]' \
+        '--hide-from-capture[macOS: hide from screen sharing and screenshots]' \
+        '--no-hide-from-capture[macOS: allow screen sharing and screenshots]' \
+        '--click-through[macOS: click-through ghost mode (hold Option to interact)]' \
+        '--no-click-through[macOS: disable click-through mode]' \
+        '--snap-to-edges[macOS: magnetically snap borderless window to screen edges]' \
+        '--no-snap-to-edges[macOS: disable screen-edge snapping]' \
+        '--dark-mode-brightness[macOS: max LED brightness in Dark Mode (0=off)]:brightness:' \
+        '--global-hotkeys[macOS: enable global shortcuts (Ctrl+Opt+M/G/Space/C)]' \
+        '--no-global-hotkeys[macOS: disable global shortcuts]' \
         '(--borderless --frameless)'{--borderless,--frameless}'[Floating borderless widget mode]' \
         '--no-borderless[Disable borderless mode]' \
         '(--position --pos)'{--position,--pos}'[Window placement (compass, edge/corner, or X,Y)]:position:('"${positions[*]}"')' \

@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "audio.h"
 #include "commands.h"
 #include "display.h"
 
@@ -23,6 +24,7 @@ typedef struct {
     /* Called on the main thread when macOS system accent color changes. */
     void (*accent_changed)(uint8_t r, uint8_t g, uint8_t b, void *user);
     MarkeeDisplay *display;   /* Thread-safe display state for clipboard, drag-and-drop, and save panels */
+    MarkeeAudio *audio;       /* Audio engine for macOS NSSound system sounds and screen-lock mute */
     void *window_handle;      /* Underlying NSWindow* from raylib GetWindowHandle() */
     const char *config_path;  /* "" or NULL: no Settings window, no Save as Default (--no-config) */
     const char *host;
@@ -35,6 +37,9 @@ typedef struct {
     bool always_on_top;
     bool all_spaces;          /* Join all Mission Control Spaces & float over full-screen apps */
     bool pin_to_desktop;      /* Pin display behind normal windows at desktop level */
+    bool hide_from_capture;   /* Set NSWindowSharingNone to hide from screen sharing/screenshots */
+    bool click_through;       /* Set ignoresMouseEvents (temporarily lifted while holding Option) */
+    bool global_hotkeys;      /* Register Carbon global hotkeys (Ctrl+Opt+M/G/Space/C) */
 } MarkeeMacUI;
 
 /* Register the markee:// Apple Event handler before InitWindow so cold-launch URLs are queued
@@ -91,5 +96,23 @@ void macos_ui_get_accent_color(uint8_t *r, uint8_t *g, uint8_t *b);
 
 /* Trigger a subtle Force Touch trackpad haptic tap (e.g. bezel click). */
 void macos_ui_haptic_tap(void);
+
+/* Apply screen-sharing privacy (NSWindowSharingNone) and click-through ghost mode (with Option bypass). */
+void macos_ui_apply_privacy_and_input(bool hide_from_capture, bool click_through);
+
+/* Register or unregister macOS Carbon global hotkeys (Ctrl+Opt+M/G/Space/C). */
+void macos_ui_set_global_hotkeys(bool enabled);
+
+/* Show or hide the main display window (for global hotkey & menu bar toggle). */
+void macos_ui_toggle_display_visibility(void);
+
+/* True when the display window is completely occluded or the Mac screen is locked (skip 60 Hz redraws). */
+bool macos_ui_is_power_saving(void);
+
+/* Snap the borderless enclosure to nearby screen edges/corners respecting menu bar & Dock visibleFrame. */
+void macos_ui_snap_to_edges(float body_x, float body_y, float body_w, float body_h);
+
+/* Play a named macOS system alert sound (e.g. "Glass", "Ping") via NSSound. */
+void macos_ui_play_system_sound(const char *name, uint8_t volume, void *user);
 
 #endif /* MARKEE_MACOS_UI_H */

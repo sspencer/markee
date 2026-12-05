@@ -129,6 +129,12 @@ static void print_usage(const char *prog) {
            "                          window; placed with --position/--corner\n"
            "      --all-spaces        macOS: show the display on all Spaces and over full-screen apps\n"
            "      --pin-to-desktop    macOS: pin the display to desktop level behind normal windows\n"
+           "      --hide-from-capture macOS: hide the display from screen sharing and screenshots\n"
+           "      --click-through     macOS: pass mouse clicks through the display (hold Option to interact)\n"
+           "      --no-snap-to-edges  macOS: disable magnetic screen-edge snapping when dragging\n"
+           "      --dark-mode-brightness <0..100>\n"
+           "                          macOS: cap LED brightness while in Dark Mode (0 = disabled)\n"
+           "      --global-hotkeys    macOS: enable global shortcuts (Ctrl+Opt+M/G/Space/C)\n"
            "      --no-tray           Do not show a tray / menu bar icon (Linux StatusNotifierItem,\n"
            "                          macOS menu bar; --tray re-enables it over config.ini)\n"
            "      --no-dock           macOS: hide the Dock icon (menu-bar-only mode; --dock re-enables)\n"
@@ -214,6 +220,11 @@ typedef struct {
     bool *always_on_top;
     bool *all_spaces;
     bool *pin_to_desktop;
+    bool *hide_from_capture;
+    bool *click_through;
+    bool *snap_to_edges;
+    bool *global_hotkeys;
+    uint8_t *dark_mode_brightness;
     bool *save_position;
     bool *show_tray;
     bool *show_dock;
@@ -253,6 +264,10 @@ static bool save_display_defaults(AppContext *app) {
         markee_config_set_key(path, "window", "all_spaces", *app->all_spaces ? "true" : "false",
                               NULL, err, sizeof(err)) &&
         markee_config_set_key(path, "window", "pin_to_desktop", *app->pin_to_desktop ? "true" : "false",
+                              NULL, err, sizeof(err)) &&
+        markee_config_set_key(path, "window", "hide_from_capture", *app->hide_from_capture ? "true" : "false",
+                              NULL, err, sizeof(err)) &&
+        markee_config_set_key(path, "window", "click_through", *app->click_through ? "true" : "false",
                               NULL, err, sizeof(err));
     if (ok) {
         printf("Saved display settings to %s\n", path);
@@ -384,6 +399,25 @@ static bool run_command(MarkeeCommand cmd, int arg, void *user) {
 #endif
             printf("pin_to_desktop = %s\n", *app->pin_to_desktop ? "true" : "false");
             break;
+        case MARKEE_CMD_HIDE_CAPTURE:
+            *app->hide_from_capture = !*app->hide_from_capture;
+#ifdef __APPLE__
+            macos_ui_apply_privacy_and_input(*app->hide_from_capture, *app->click_through);
+#endif
+            printf("hide_from_capture = %s\n", *app->hide_from_capture ? "true" : "false");
+            break;
+        case MARKEE_CMD_CLICK_THROUGH:
+            *app->click_through = !*app->click_through;
+#ifdef __APPLE__
+            macos_ui_apply_privacy_and_input(*app->hide_from_capture, *app->click_through);
+#endif
+            printf("click_through = %s\n", *app->click_through ? "true" : "false");
+            break;
+        case MARKEE_CMD_TOGGLE_VISIBILITY:
+#ifdef __APPLE__
+            macos_ui_toggle_display_visibility();
+#endif
+            break;
         case MARKEE_CMD_COPY_FRAME:
 #ifdef __APPLE__
             ok = macos_ui_copy_frame();
@@ -491,6 +525,8 @@ static void get_app_state(MarkeeAppState *s, void *user) {
     s->on_top = *app->always_on_top;
     s->all_spaces = *app->all_spaces;
     s->pin_to_desktop = *app->pin_to_desktop;
+    s->hide_from_capture = *app->hide_from_capture;
+    s->click_through = *app->click_through;
     display_get_monochrome(app->display, &s->mono, &s->mono_r, &s->mono_g, &s->mono_b);
     if (!s->mono) {  /* the tint M would turn on */
         s->mono_r = app->mono_color->r;
@@ -543,6 +579,17 @@ static void apply_live_setting(const char *key, void *user) {
         *app->show_tray = c.tray;
         *app->show_dock = c.dock_icon;
         macos_ui_apply_app_mode(*app->show_dock, *app->show_tray);
+    } else if (strcmp(key, "hide_from_capture") == 0 || strcmp(key, "click_through") == 0) {
+        *app->hide_from_capture = c.hide_from_capture;
+        *app->click_through = c.click_through;
+        macos_ui_apply_privacy_and_input(*app->hide_from_capture, *app->click_through);
+    } else if (strcmp(key, "snap_to_edges") == 0) {
+        *app->snap_to_edges = c.snap_to_edges;
+    } else if (strcmp(key, "global_hotkeys") == 0) {
+        *app->global_hotkeys = c.global_hotkeys;
+        macos_ui_set_global_hotkeys(*app->global_hotkeys);
+    } else if (strcmp(key, "dark_mode_brightness") == 0) {
+        *app->dark_mode_brightness = c.dark_mode_brightness;
     } else if (strcmp(key, "save_position") == 0) {
         *app->save_position = c.save_position;
     }
@@ -673,6 +720,11 @@ int main(int argc, char **argv) {
     bool dock_explicit = cfg.dock_icon_set;
     bool all_spaces = cfg.all_spaces;
     bool pin_to_desktop = cfg.pin_to_desktop;
+    bool hide_from_capture = cfg.hide_from_capture;
+    bool click_through = cfg.click_through;
+    bool snap_to_edges = cfg.snap_to_edges;
+    bool global_hotkeys = cfg.global_hotkeys;
+    uint8_t dark_mode_brightness = cfg.dark_mode_brightness;
     MarkeeLayerShell layer_shell = cfg.layer_shell;
 
     const char *env_token = getenv("MARKEE_TOKEN");
@@ -872,6 +924,30 @@ int main(int argc, char **argv) {
             always_on_top = false;
         } else if (strcmp(argv[i], "--no-pin-to-desktop") == 0) {
             pin_to_desktop = false;
+        } else if (strcmp(argv[i], "--hide-from-capture") == 0) {
+            hide_from_capture = true;
+        } else if (strcmp(argv[i], "--no-hide-from-capture") == 0) {
+            hide_from_capture = false;
+        } else if (strcmp(argv[i], "--click-through") == 0) {
+            click_through = true;
+        } else if (strcmp(argv[i], "--no-click-through") == 0) {
+            click_through = false;
+        } else if (strcmp(argv[i], "--snap-to-edges") == 0) {
+            snap_to_edges = true;
+        } else if (strcmp(argv[i], "--no-snap-to-edges") == 0) {
+            snap_to_edges = false;
+        } else if (strcmp(argv[i], "--global-hotkeys") == 0) {
+            global_hotkeys = true;
+        } else if (strcmp(argv[i], "--no-global-hotkeys") == 0) {
+            global_hotkeys = false;
+        } else if (strcmp(argv[i], "--dark-mode-brightness") == 0 && i + 1 < argc) {
+            char *end = NULL;
+            long b = strtol(argv[++i], &end, 10);
+            if (end == argv[i] || *end != '\0' || b < 0 || b > 100) {
+                fprintf(stderr, "Invalid --dark-mode-brightness '%s' (expected integer 0..100)\n", argv[i]);
+                return 1;
+            }
+            dark_mode_brightness = (uint8_t)b;
         } else if (strcmp(argv[i], "--save-position") == 0) {
             save_position = true;
         } else if (strcmp(argv[i], "--no-always-on-top") == 0) {
@@ -1046,6 +1122,11 @@ int main(int argc, char **argv) {
             .always_on_top = &always_on_top,
             .all_spaces = &all_spaces,
             .pin_to_desktop = &pin_to_desktop,
+            .hide_from_capture = &hide_from_capture,
+            .click_through = &click_through,
+            .snap_to_edges = &snap_to_edges,
+            .global_hotkeys = &global_hotkeys,
+            .dark_mode_brightness = &dark_mode_brightness,
             .save_position = &save_position,
             .show_tray = &show_tray,
             .show_dock = &show_dock,
@@ -1111,6 +1192,11 @@ int main(int argc, char **argv) {
             .always_on_top = &always_on_top,
             .all_spaces = &all_spaces,
             .pin_to_desktop = &pin_to_desktop,
+            .hide_from_capture = &hide_from_capture,
+            .click_through = &click_through,
+            .snap_to_edges = &snap_to_edges,
+            .global_hotkeys = &global_hotkeys,
+            .dark_mode_brightness = &dark_mode_brightness,
             .save_position = &save_position,
             .show_tray = &show_tray,
             .show_dock = &show_dock,
@@ -1131,6 +1217,7 @@ int main(int argc, char **argv) {
             .set_zoom = handle_set_zoom,
             .accent_changed = handle_accent_changed,
             .display = &display,
+            .audio = audio,
             .window_handle = GetWindowHandle(),
             .config_path = active_config_path,
             .host = host,
@@ -1143,12 +1230,18 @@ int main(int argc, char **argv) {
             .always_on_top = always_on_top,
             .all_spaces = all_spaces,
             .pin_to_desktop = pin_to_desktop,
+            .hide_from_capture = hide_from_capture,
+            .click_through = click_through,
+            .global_hotkeys = global_hotkeys,
         };
         macos_ui_install(&mac_ui);
         native_app = macos_ui_is_native_app();
         app.native_app = native_app;
 #else
         (void)dock_explicit;
+        (void)snap_to_edges;
+        (void)global_hotkeys;
+        (void)dark_mode_brightness;
 #endif
         if (native_app) SetExitKey(KEY_NULL);  /* Mac apps quit with Cmd-Q, not Esc */
 
@@ -1169,12 +1262,20 @@ int main(int argc, char **argv) {
         MarkeeActivity *activity = activity_create(wake_on_draw);
         uint64_t last_activity_frames = display_get_frames_received(&display);
 
+        bool was_dragging = false;
         while (renderer_frame_begin(&layout) && !atomic_load(&g_quit)) {
             if (!native_app && hotkey(KEY_Q)) break;
             bool resize_done = false;
+            bool now_dragging = false;
             if (!renderer_handle_resize(&layout, &resize_done)) {
-                renderer_handle_drag(&layout);
+                now_dragging = renderer_handle_drag(&layout);
             }
+#ifdef __APPLE__
+            if (was_dragging && !now_dragging && snap_to_edges) {
+                macos_ui_snap_to_edges(layout.body_x, layout.body_y, layout.body_w, layout.body_h);
+            }
+#endif
+            was_dragging = now_dragging;
             if (resize_done) {
                 printf("zoom = %.2f\n", layout.zoom);
                 fflush(stdout);
@@ -1288,7 +1389,17 @@ int main(int argc, char **argv) {
 
             uint8_t brightness = 100;
             display_snapshot(&display, frame_buf, display.frame_bytes, &brightness);
-
+#ifdef __APPLE__
+            if (dark_mode_brightness > 0 && macos_ui_is_dark_mode() && brightness > dark_mode_brightness) {
+                brightness = dark_mode_brightness;
+            }
+            if (macos_ui_is_power_saving()) {
+                PollInputEvents();
+                struct timespec idle_ts = {.tv_sec = 0, .tv_nsec = 50000000L}; /* 20 Hz poll while occluded/locked */
+                nanosleep(&idle_ts, NULL);
+                continue;
+            }
+#endif
             renderer_frame_draw(&layout, frame_buf, brightness);
         }
 

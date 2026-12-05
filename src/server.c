@@ -1782,10 +1782,11 @@ static bool handle_alert(MarkeeServer *srv, int fd, const HttpRequest *req) {
         const char *seg = alert_path_segment(req->path);
         if (seg) {
             int sound_id = audio_parse_alert_id(seg);
-            if (sound_id <= 0) {
+            const char *sys_snd = (sound_id <= 0) ? audio_parse_system_sound(seg) : NULL;
+            if (sound_id <= 0 && !sys_snd) {
                 char msg[256];
                 snprintf(msg, sizeof(msg),
-                         "unknown alert sound '%s' (valid: 1/ding, 2/chime, 3/bell)", seg);
+                         "unknown alert sound '%s' (valid: 1/ding, 2/chime, 3/bell, or macOS system sound)", seg);
                 send_error(fd, 404, "Not Found", msg, ka);
                 return true;
             }
@@ -1812,12 +1813,20 @@ static bool handle_alert(MarkeeServer *srv, int fd, const HttpRequest *req) {
                           "{\"error\":\"volume must be an integer 0..100\"}", ka);
                 return true;
             }
-            const MarkeeAlertInfo *info = audio_get_alert_info(sound_id);
-            bool played = audio_trigger(srv->audio, sound_id, (uint8_t)volume);
             char json[160];
-            snprintf(json, sizeof(json),
-                     "{\"ok\":true,\"id\":%d,\"name\":\"%s\",\"volume\":%d,\"played\":%s}",
-                     info->id, info->name, volume, played ? "true" : "false");
+            if (sys_snd) {
+                bool played = false;
+                (void)audio_trigger_system(srv->audio, sys_snd, (uint8_t)volume, &played);
+                snprintf(json, sizeof(json),
+                         "{\"ok\":true,\"system_sound\":\"%s\",\"volume\":%d,\"played\":%s}",
+                         sys_snd, volume, played ? "true" : "false");
+            } else {
+                const MarkeeAlertInfo *info = audio_get_alert_info(sound_id);
+                bool played = audio_trigger(srv->audio, sound_id, (uint8_t)volume);
+                snprintf(json, sizeof(json),
+                         "{\"ok\":true,\"id\":%d,\"name\":\"%s\",\"volume\":%d,\"played\":%s}",
+                         info->id, info->name, volume, played ? "true" : "false");
+            }
             send_json(fd, 200, "OK", json, ka);
             return true;
         }
@@ -1864,10 +1873,12 @@ static bool handle_alert(MarkeeServer *srv, int fd, const HttpRequest *req) {
             return true;
         }
 
+        const char *sys_snd = NULL;
         if (query_get(req->query, "sound", val, sizeof(val)) ||
             query_get(req->query, "id", val, sizeof(val))) {
             sound_id = audio_parse_alert_id(val);
-            sound_ok = (sound_id > 0);
+            if (sound_id <= 0) sys_snd = audio_parse_system_sound(val);
+            sound_ok = (sound_id > 0 || sys_snd != NULL);
         } else if (req->body && req->body_len > 0) {
             const char *s = (const char *)req->body;
             while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
@@ -1878,17 +1889,24 @@ static bool handle_alert(MarkeeServer *srv, int fd, const HttpRequest *req) {
                         if (!js) js = json_obj_get(bj, "id");
                         if (js) {
                             sound_id = parse_alert_json_value(js);
-                            sound_ok = (sound_id > 0);
+                            if (sound_id <= 0 && js->type == JSON_STRING) {
+                                sys_snd = audio_parse_system_sound(js->u.sval);
+                            }
+                            sound_ok = (sound_id > 0 || sys_snd != NULL);
                         }
                     } else if (bj->type == JSON_NUMBER || bj->type == JSON_STRING) {
                         sound_id = parse_alert_json_value(bj);
-                        sound_ok = (sound_id > 0);
+                        if (sound_id <= 0 && bj->type == JSON_STRING) {
+                            sys_snd = audio_parse_system_sound(bj->u.sval);
+                        }
+                        sound_ok = (sound_id > 0 || sys_snd != NULL);
                     } else {
                         sound_ok = false;
                     }
                 } else {
                     sound_id = audio_parse_alert_id(s);
-                    sound_ok = (sound_id > 0);
+                    if (sound_id <= 0) sys_snd = audio_parse_system_sound(s);
+                    sound_ok = (sound_id > 0 || sys_snd != NULL);
                 }
             }
         }
@@ -1896,16 +1914,24 @@ static bool handle_alert(MarkeeServer *srv, int fd, const HttpRequest *req) {
 
         if (!sound_ok) {
             send_json(fd, 400, "Bad Request",
-                      "{\"error\":\"sound must be 1..3 or one of: ding, chime, bell\"}", ka);
+                      "{\"error\":\"sound must be 1..3, ding/chime/bell, or a macOS system sound\"}", ka);
             return true;
         }
 
-        const MarkeeAlertInfo *info = audio_get_alert_info(sound_id);
-        bool played = audio_trigger(srv->audio, sound_id, (uint8_t)volume);
         char json[160];
-        snprintf(json, sizeof(json),
-                 "{\"ok\":true,\"id\":%d,\"name\":\"%s\",\"volume\":%d,\"played\":%s}",
-                 info->id, info->name, volume, played ? "true" : "false");
+        if (sys_snd) {
+            bool played = false;
+            (void)audio_trigger_system(srv->audio, sys_snd, (uint8_t)volume, &played);
+            snprintf(json, sizeof(json),
+                     "{\"ok\":true,\"system_sound\":\"%s\",\"volume\":%d,\"played\":%s}",
+                     sys_snd, volume, played ? "true" : "false");
+        } else {
+            const MarkeeAlertInfo *info = audio_get_alert_info(sound_id);
+            bool played = audio_trigger(srv->audio, sound_id, (uint8_t)volume);
+            snprintf(json, sizeof(json),
+                     "{\"ok\":true,\"id\":%d,\"name\":\"%s\",\"volume\":%d,\"played\":%s}",
+                     info->id, info->name, volume, played ? "true" : "false");
+        }
         send_json(fd, 200, "OK", json, ka);
         return true;
     }

@@ -4,17 +4,28 @@ set -euo pipefail
 # Build a native macOS Markee.app bundle in build/Markee.app
 #
 # Usage:
-#   ./packaging/build-macos-app.sh [--version 1.0.0] [--agent] [--standalone]
+#   ./packaging/build-macos-app.sh [--version 1.1.1] [--agent] [--standalone]
+#                                  [--universal] [--sign "Developer ID Application: ..."]
+#                                  [--notarize <keychain-profile>] [--dmg]
 #
 # Options:
-#   --version <ver>  Bundle version string (default: 1.0.0)
-#   --agent          Set LSUIElement=true (hide Dock icon; ideal for borderless widget mode)
-#   --standalone     Copy libraylib dylib into Contents/Frameworks and rewrite install name
+#   --version <ver>        Bundle version string (default: 1.1.1)
+#   --agent                Set LSUIElement=true (hide Dock icon by default)
+#   --standalone           Copy libraylib dylib into Contents/Frameworks and rewrite install name
+#   --universal            Build arm64 + x86_64 universal binary via lipo
+#                          (set RAYLIB_ARM64_PREFIX and RAYLIB_X86_64_PREFIX if not universal)
+#   --sign <identity>      Code-sign with hardened runtime (--options runtime --timestamp)
+#   --notarize <profile>   Notarize & staple via xcrun notarytool (requires --sign)
+#   --dmg                  Package Markee.app + /Applications symlink into build/Markee-<ver>.dmg
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="1.0.0"
+VERSION="1.1.1"
 LSUI_ELEMENT="false"
 STANDALONE="false"
+UNIVERSAL="false"
+SIGN_ID=""
+NOTARIZE_PROFILE=""
+MAKE_DMG="false"
 OUT_APP="${ROOT_DIR}/build/Markee.app"
 
 while [[ $# -gt 0 ]]; do
@@ -22,16 +33,44 @@ while [[ $# -gt 0 ]]; do
     --version) VERSION="$2"; shift 2 ;;
     --agent) LSUI_ELEMENT="true"; shift ;;
     --standalone) STANDALONE="true"; shift ;;
+    --universal) UNIVERSAL="true"; shift ;;
+    --sign) SIGN_ID="$2"; shift 2 ;;
+    --notarize) NOTARIZE_PROFILE="$2"; shift 2 ;;
+    --dmg) MAKE_DMG="true"; shift ;;
     --out) OUT_APP="$2"; shift 2 ;;
     -h|--help)
-      sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
 
-if [[ ! -x "${ROOT_DIR}/markee" ]]; then
+if [[ -n "${NOTARIZE_PROFILE}" && -z "${SIGN_ID}" ]]; then
+  echo "error: --notarize requires --sign <Developer ID identity>" >&2
+  exit 1
+fi
+
+if [[ "${UNIVERSAL}" == "true" ]]; then
+  UNI_TMP="$(mktemp -d)"
+  trap 'rm -rf "${UNI_TMP}"' EXIT
+  ARM_PREFIX="${RAYLIB_ARM64_PREFIX:-$(brew --prefix raylib 2>/dev/null || echo /opt/homebrew/opt/raylib)}"
+  X86_PREFIX="${RAYLIB_X86_64_PREFIX:-/usr/local/opt/raylib}"
+  echo "Building arm64 slice..."
+  make -C "${ROOT_DIR}" clean >/dev/null
+  make -C "${ROOT_DIR}" release OPT_FLAGS="-O3 -DNDEBUG -arch arm64" \
+    RAYLIB_CFLAGS="-I${ARM_PREFIX}/include" \
+    RAYLIB_LIBS="-L${ARM_PREFIX}/lib -lraylib -framework OpenGL -framework Cocoa -framework IOKit -framework CoreVideo -framework CoreAudio -framework AudioToolbox"
+  cp "${ROOT_DIR}/markee" "${UNI_TMP}/markee-arm64"
+  echo "Building x86_64 slice..."
+  make -C "${ROOT_DIR}" clean >/dev/null
+  make -C "${ROOT_DIR}" release OPT_FLAGS="-O3 -DNDEBUG -arch x86_64" \
+    RAYLIB_CFLAGS="-I${X86_PREFIX}/include" \
+    RAYLIB_LIBS="-L${X86_PREFIX}/lib -lraylib -framework OpenGL -framework Cocoa -framework IOKit -framework CoreVideo -framework CoreAudio -framework AudioToolbox"
+  cp "${ROOT_DIR}/markee" "${UNI_TMP}/markee-x86_64"
+  lipo -create -output "${ROOT_DIR}/markee" "${UNI_TMP}/markee-arm64" "${UNI_TMP}/markee-x86_64"
+  echo "Created universal binary: $(lipo -info "${ROOT_DIR}/markee")"
+elif [[ ! -x "${ROOT_DIR}/markee" ]]; then
   echo "Building markee..."
   make -C "${ROOT_DIR}" release
 fi
@@ -166,4 +205,44 @@ cat > "${OUT_APP}/Contents/Info.plist" <<EOF
 EOF
 
 cp "${ROOT_DIR}/packaging/com.markee.display.plist" "${OUT_APP}/Contents/Resources/"
+
+if [[ -n "${SIGN_ID}" ]]; then
+  echo "Signing ${OUT_APP} with hardened runtime (${SIGN_ID})..."
+  for fw in "${OUT_APP}/Contents/Frameworks/"*.dylib; do
+    [[ -e "$fw" ]] || continue
+    codesign --force --options runtime --timestamp --sign "${SIGN_ID}" "$fw"
+  done
+  codesign --force --options runtime --timestamp --sign "${SIGN_ID}" "${OUT_APP}/Contents/MacOS/markee"
+  codesign --force --options runtime --timestamp --sign "${SIGN_ID}" "${OUT_APP}"
+  codesign --verify --deep --strict --verbose=2 "${OUT_APP}"
+fi
+
+if [[ -n "${NOTARIZE_PROFILE}" ]]; then
+  NOTARY_ZIP="$(mktemp -d)/Markee-${VERSION}.zip"
+  echo "Submitting ${OUT_APP} for notarization (profile: ${NOTARIZE_PROFILE})..."
+  ditto -c -k --keepParent "${OUT_APP}" "${NOTARY_ZIP}"
+  xcrun notarytool submit "${NOTARY_ZIP}" --keychain-profile "${NOTARIZE_PROFILE}" --wait
+  rm -rf "$(dirname "${NOTARY_ZIP}")"
+  xcrun stapler staple "${OUT_APP}"
+fi
+
 echo "Built ${OUT_APP} (version ${VERSION}, LSUIElement=${LSUI_ELEMENT})"
+
+if [[ "${MAKE_DMG}" == "true" ]]; then
+  DMG_PATH="${ROOT_DIR}/build/Markee-${VERSION}.dmg"
+  DMG_STAGE="$(mktemp -d)"
+  cp -R "${OUT_APP}" "${DMG_STAGE}/Markee.app"
+  ln -s /Applications "${DMG_STAGE}/Applications"
+  rm -f "${DMG_PATH}"
+  hdiutil create -volname "Markee ${VERSION}" -srcfolder "${DMG_STAGE}" \
+    -ov -format UDZO "${DMG_PATH}" >/dev/null
+  rm -rf "${DMG_STAGE}"
+  if [[ -n "${SIGN_ID}" ]]; then
+    codesign --force --timestamp --sign "${SIGN_ID}" "${DMG_PATH}"
+  fi
+  if [[ -n "${NOTARIZE_PROFILE}" ]]; then
+    xcrun notarytool submit "${DMG_PATH}" --keychain-profile "${NOTARIZE_PROFILE}" --wait
+    xcrun stapler staple "${DMG_PATH}"
+  fi
+  echo "Built ${DMG_PATH}"
+fi

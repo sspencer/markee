@@ -47,6 +47,11 @@ typedef struct {
     bool dock_icon_set;     /* True if dock_icon was explicitly specified in config.ini */
     bool all_spaces;        /* macOS: show window on all Spaces & over full-screen apps; default false */
     bool pin_to_desktop;    /* macOS: pin display to desktop level behind normal windows; default false */
+    bool hide_from_capture; /* macOS: hide window from screen sharing and screenshots; default false */
+    bool click_through;     /* macOS: pass mouse clicks through the display (hold Option to interact); default false */
+    bool snap_to_edges;     /* macOS: snap borderless window to screen edges/corners after drag; default true */
+    bool global_hotkeys;    /* macOS: register global shortcuts (Ctrl+Opt+M/G/Space/C); default false */
+    uint8_t dark_mode_brightness; /* macOS: max brightness (1..100) in Dark Mode; 0 = disabled */
     MarkeeLayerShell layer_shell;  /* Wayland layer surface instead of a window; default off */
 } MarkeeConfig;
 

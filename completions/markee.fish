@@ -4,7 +4,7 @@ set -l __markee_subcommands say notify gif timer clock alert draw clear demo inf
 set -l __markee_positions nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right
 set -l __markee_colors white warmwhite red green blue cyan magenta yellow amber orange purple pink black
 set -l __markee_cases white charcoal orange retro auto
-set -l __markee_sounds ding chime bell
+set -l __markee_sounds ding chime bell glass hero ping pop purr tink
 set -l __markee_fonts 4x6 5x7 6x8 8x8 prop
 set -l __markee_fits crop contain stretch
 set -l __markee_transitions fade dip slide-left slide-right slide-up slide-down wipe wipe-left wipe-up wipe-down split center-out blinds dissolve
@@ -51,6 +51,15 @@ complete -c markee -n "$__markee_no_sub" -l all-spaces -d "macOS: show on all Sp
 complete -c markee -n "$__markee_no_sub" -l no-all-spaces -d "macOS: stay on the current Space"
 complete -c markee -n "$__markee_no_sub" -l pin-to-desktop -d "macOS: pin to desktop level behind normal windows"
 complete -c markee -n "$__markee_no_sub" -l no-pin-to-desktop -d "macOS: do not pin to desktop"
+complete -c markee -n "$__markee_no_sub" -l hide-from-capture -d "macOS: hide from screen sharing and screenshots"
+complete -c markee -n "$__markee_no_sub" -l no-hide-from-capture -d "macOS: allow screen sharing and screenshots"
+complete -c markee -n "$__markee_no_sub" -l click-through -d "macOS: click-through ghost mode (hold Option to interact)"
+complete -c markee -n "$__markee_no_sub" -l no-click-through -d "macOS: disable click-through mode"
+complete -c markee -n "$__markee_no_sub" -l snap-to-edges -d "macOS: magnetically snap borderless window to screen edges"
+complete -c markee -n "$__markee_no_sub" -l no-snap-to-edges -d "macOS: disable screen-edge snapping"
+complete -c markee -n "$__markee_no_sub" -l dark-mode-brightness -x -d "macOS: max LED brightness in Dark Mode (0=off)"
+complete -c markee -n "$__markee_no_sub" -l global-hotkeys -d "macOS: enable global shortcuts (Ctrl+Opt+M/G/Space/C)"
+complete -c markee -n "$__markee_no_sub" -l no-global-hotkeys -d "macOS: disable global shortcuts"
 complete -c markee -n "$__markee_no_sub" -l borderless -l frameless -d "Floating borderless widget mode"
 complete -c markee -n "$__markee_no_sub" -l no-borderless -d "Disable borderless mode"
 complete -c markee -n "$__markee_no_sub" -l position -l pos -x -a "$__markee_positions" -d "Window placement (compass, anchor, or X,Y)"

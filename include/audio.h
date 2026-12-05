@@ -49,6 +49,24 @@ MarkeeAudio *audio_create(bool open_device);
 /* Destroy the audio engine and release any loaded sounds / audio device. */
 void audio_destroy(MarkeeAudio *audio);
 
+/* Parse a macOS system alert sound name (e.g. "glass", "ping", "tink", "hero", case-insensitive).
+ * Returns the canonical Capitalized name on success, or NULL if unrecognized. */
+const char *audio_parse_system_sound(const char *s);
+
+/* Callback invoked on the main thread from audio_tick() to play a native OS system sound. */
+typedef void (*MarkeeSystemSoundFn)(const char *name, uint8_t volume, void *user);
+
+/* Register a native OS system sound playback handler (e.g. NSSound on macOS). */
+void audio_set_system_sound_handler(MarkeeAudio *audio, MarkeeSystemSoundFn fn, void *user);
+
+/* Thread-safe: temporarily mute/unmute audio playback (e.g. while the OS screen is locked). */
+void audio_set_temp_muted(MarkeeAudio *audio, bool muted);
+
+/* Thread-safe: validate and queue playback of a native OS system sound (e.g. "Glass").
+ * Returns false if name is not a recognized system sound. */
+bool audio_trigger_system(MarkeeAudio *audio, const char *name, uint8_t volume,
+                          bool *out_played);
+
 /* True when an audio output device is ready and alert sounds are loaded. */
 bool audio_is_ready(const MarkeeAudio *audio);
 

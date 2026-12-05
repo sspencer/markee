@@ -6,6 +6,7 @@
 //   - Open at Login via SMAppService (macOS 13+)
 //   - Drag-and-drop (GIF, PNG, images, JSON, text) onto window or Dock icon, plus Cmd-C / Cmd-V clipboard
 //   - Native NSSavePanel for snapshots and recorded GIFs
+#import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -36,6 +37,14 @@ static BOOL gStatusRecording;
 static BOOL gCurrentShowDock = YES;
 static BOOL gCurrentShowTray = YES;
 static BOOL gHooksInstalled;
+static BOOL gClickThrough;
+static BOOL gOptionKeyHeld;
+static BOOL gDisplayOccluded;
+static BOOL gScreenLocked;
+static id gGlobalFlagsMonitor;
+static id gLocalFlagsMonitor;
+static EventHandlerRef gHotKeyHandler;
+static EventHotKeyRef gHotKeys[4];
 static NSMutableArray<NSString *> *gPendingURLs;
 static NSMutableArray<NSString *> *gPendingFiles;
 
@@ -378,6 +387,7 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
     NSMutableDictionary<NSString *, NSString *> *_sectionOfKey;
     NSString *_buildingSection;
     NSTextField *_brightnessLabel;
+    NSTextField *_darkBrightnessLabel;
     NSButton *_alwaysOnTopCheck;
     NSButton *_pinToDesktopCheck;
     NSButton *_trayCheck;
@@ -427,10 +437,10 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
     sideItem.maximumThickness = 180;
     [split addSplitViewItem:sideItem];
     [split addSplitViewItem:[NSSplitViewItem splitViewItemWithViewController:_detail]];
-    split.view.frame = NSMakeRect(0, 0, 720, 560);
+    split.view.frame = NSMakeRect(0, 0, 720, 620);
 
     _window = [[MarkeeSettingsWindow alloc]
-        initWithContentRect:NSMakeRect(0, 0, 720, 560)
+        initWithContentRect:NSMakeRect(0, 0, 720, 620)
                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView
                     backing:NSBackingStoreBuffered
@@ -440,7 +450,7 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
     _window.toolbarStyle = NSWindowToolbarStyleUnified;
     _window.releasedWhenClosed = NO;
     _window.delegate = self;
-    [_window setContentSize:NSMakeSize(720, 560)];
+    [_window setContentSize:NSMakeSize(720, 620)];
     [_window center];
 }
 
@@ -563,6 +573,9 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
     NSString *key = sender.identifier;
     if ([key isEqualToString:@"idle_brightness"]) {
         _brightnessLabel.stringValue = [NSString stringWithFormat:@"%ld%%", (long)sender.integerValue];
+    } else if ([key isEqualToString:@"dark_mode_brightness"] && _darkBrightnessLabel) {
+        long v = (long)sender.integerValue;
+        _darkBrightnessLabel.stringValue = v > 0 ? [NSString stringWithFormat:@"%ld%%", v] : @"Off";
     }
     if ([key isEqualToString:@"monochrome"] && _monoTintCheck && _monoAccentCheck && _monoWell) {
         BOOL tintOn = (_monoTintCheck.state == NSControlStateValueOn);
@@ -898,6 +911,17 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
                                           clampByte(c.greenComponent), clampByte(c.blueComponent)];
     }];
 
+    NSSlider *darkSlider = [NSSlider sliderWithValue:_cfg.dark_mode_brightness minValue:0 maxValue:100
+                                              target:self action:@selector(changed:)];
+    darkSlider.identifier = @"dark_mode_brightness";
+    darkSlider.continuous = NO;
+    [darkSlider.widthAnchor constraintEqualToConstant:160].active = YES;
+    _darkBrightnessLabel = [self label:_cfg.dark_mode_brightness > 0
+                                           ? [NSString stringWithFormat:@"%u%%", _cfg.dark_mode_brightness]
+                                           : @"Off"];
+    __weak NSSlider *wds = darkSlider;
+    [self track:@"dark_mode_brightness" value:^NSString * { return [NSString stringWithFormat:@"%ld", (long)wds.integerValue]; }];
+
     return [self paneWithRows:@[
         @[[self label:@"Resolution:"], [self row:@[w, [self label:@"×"], h, [self label:@"LEDs"]]]],
         @[[self label:@"Zoom:"], [self row:@[[self field:@(_cfg.zoom) key:@"zoom" width:56 placeholder:nil
@@ -907,10 +931,12 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
                                            selected:@(renderer_pixel_shape_name(_cfg.pixel_shape)) key:@"shape"]],
         @[[self label:@"Monochrome:"], [self row:@[tint, well]]],
         [self checkRow:accent],
+        @[[self label:@"Dark Mode cap:"], [self row:@[darkSlider, _darkBrightnessLabel]]],
+        @[NSGridCell.emptyContentView, [self note:@"Caps LED brightness while macOS is in Dark Mode (0 = Off)."]],
         @[[self label:@"DPI:"], [self field:@((int)_cfg.override_dpi) key:@"dpi" width:56 placeholder:nil
                                    formatter:[self numberMin:0 max:10000 digits:0] secure:NO track:YES]],
         @[NSGridCell.emptyContentView, [self note:@"0 detects the monitor's DPI automatically."]],
-    ] footnote:@"Pixel style and monochrome apply immediately. Resolution, zoom and DPI apply the next time Markee starts."];
+    ] footnote:@"Pixel style, monochrome, and Dark Mode cap apply immediately. Resolution, zoom and DPI apply next launch."];
 }
 
 - (NSView *)windowPane {
@@ -949,6 +975,9 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
         [self checkRow:_alwaysOnTopCheck],
         [self checkRow:_pinToDesktopCheck],
         [self checkRow:[self check:@"Show on all Spaces and full-screen apps" key:@"all_spaces" on:_cfg.all_spaces]],
+        [self checkRow:[self check:@"Hide from screen sharing and screenshots" key:@"hide_from_capture" on:_cfg.hide_from_capture]],
+        [self checkRow:[self check:@"Click-through ghost mode (hold ⌥ Option to interact)" key:@"click_through" on:_cfg.click_through]],
+        [self checkRow:[self check:@"Snap to screen edges when dragging" key:@"snap_to_edges" on:_cfg.snap_to_edges]],
         [self checkRow:[self check:@"Borderless floating widget" key:@"borderless" on:_cfg.borderless]],
         @[[self label:@"Position:"], [self popup:titles values:values selected:selected key:@"corner"]],
         [self checkRow:[self check:@"Remember window position on quit" key:@"save_position" on:_cfg.save_position]],
@@ -1014,7 +1043,9 @@ static BOOL saveDataWithPanel(NSData *data, NSString *title, NSString *defaultNa
         @[NSGridCell.emptyContentView, [self note:@"At least one of Menu Bar or Dock stays enabled so Settings and Quit stay reachable."]],
         @[[self label:@"At startup:"], [self check:@"Play the demo animation" key:@"demo" on:_cfg.start_demo]],
         [self checkRow:[self check:@"Mute alert sounds" key:@"mute" on:_cfg.mute]],
-    ] footnote:@"Open at login, Menu Bar icon, and Dock icon apply immediately. Demo and mute apply the next time Markee starts."];
+        @[[self label:@"Shortcuts:"], [self check:@"Enable global shortcuts (⌃⌥M, ⌃⌥G, ⌃⌥Space, ⌃⌥C)"
+                                              key:@"global_hotkeys" on:_cfg.global_hotkeys]],
+    ] footnote:@"Open at login, Menu Bar/Dock presence, and global shortcuts apply immediately. Demo and mute apply next launch."];
 }
 @end
 
@@ -1051,11 +1082,129 @@ static MarkeeSettingsController *gController;
 
 - (void)showDisplayWindow:(id)sender {
     (void)sender;
-    NSWindow *w = resolveDisplayWindow();
-    if (!w) return;
-    if (w.isMiniaturized) [w deminiaturize:nil];
+    macos_ui_toggle_display_visibility();
+}
+
+- (void)showAbout:(id)sender {
+    (void)sender;
+    NSString *ver = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.1.1";
+    NSMutableAttributedString *credits = [[NSMutableAttributedString alloc]
+        initWithString:@"Simulated 24-bit RGB LED matrix display with HTTP API, Bonjour, and macOS integration.\n\nhttps://github.com/sspencer/markee"
+            attributes:@{
+                NSFontAttributeName: [NSFont systemFontOfSize:NSFont.smallSystemFontSize],
+                NSForegroundColorAttributeName: NSColor.secondaryLabelColor,
+            }];
+    NSRange linkRange = [credits.string rangeOfString:@"https://github.com/sspencer/markee"];
+    if (linkRange.location != NSNotFound) {
+        [credits addAttribute:NSLinkAttributeName
+                        value:[NSURL URLWithString:@"https://github.com/sspencer/markee"]
+                        range:linkRange];
+    }
     [NSApp activateIgnoringOtherApps:YES];
-    [w makeKeyAndOrderFront:nil];
+    [NSApp orderFrontStandardAboutPanelWithOptions:@{
+        NSAboutPanelOptionApplicationName: @"Markee",
+        NSAboutPanelOptionApplicationVersion: ver,
+        NSAboutPanelOptionCredits: credits,
+    }];
+}
+
+- (void)installCLI:(id)sender {
+    (void)sender;
+    NSString *exe = NSBundle.mainBundle.executablePath;
+    if (!isAppBundle() || !exe.length) {
+        NSAlert *a = [NSAlert new];
+        a.messageText = @"Launch from Markee.app";
+        a.informativeText = @"Install Command-Line Tool is available when running Markee from Markee.app.";
+        [a runModal];
+        return;
+    }
+
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *targetDir = [fm isWritableFileAtPath:@"/usr/local/bin"]
+                              ? @"/usr/local/bin"
+                              : [NSHomeDirectory() stringByAppendingPathComponent:@".local/bin"];
+    NSError *err = nil;
+    if (![fm createDirectoryAtPath:targetDir withIntermediateDirectories:YES attributes:nil error:&err]) {
+        NSAlert *a = [NSAlert new];
+        a.messageText = @"Couldn't create CLI directory";
+        a.informativeText = err.localizedDescription ?: targetDir;
+        [a runModal];
+        return;
+    }
+
+    NSString *linkPath = [targetDir stringByAppendingPathComponent:@"markee"];
+    [fm removeItemAtPath:linkPath error:nil];
+    if (![fm createSymbolicLinkAtPath:linkPath withDestinationPath:exe error:&err]) {
+        NSAlert *a = [NSAlert new];
+        a.messageText = @"Couldn't install markee CLI";
+        a.informativeText = err.localizedDescription ?: linkPath;
+        [a runModal];
+        return;
+    }
+
+    const char *pathEnv = getenv("PATH");
+    BOOL inPath = pathEnv && strstr(pathEnv, targetDir.UTF8String) != NULL;
+    NSAlert *ok = [NSAlert new];
+    ok.messageText = @"Installed markee command-line tool";
+    ok.informativeText = inPath
+        ? [NSString stringWithFormat:@"Linked %@ → %@.\nYou can now run `markee say`, `markee notify`, and hooks from Terminal.", linkPath, exe]
+        : [NSString stringWithFormat:@"Linked %@ → %@.\nAdd %@ to your PATH to invoke `markee` from any shell.", linkPath, exe, targetDir];
+    [NSApp activateIgnoringOtherApps:YES];
+    [ok runModal];
+}
+
+- (void)checkForUpdates:(id)sender {
+    (void)sender;
+    NSURL *url = [NSURL URLWithString:@"https://api.github.com/repos/sspencer/markee/releases/latest"];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
+                                                       cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                   timeoutInterval:8.0];
+    [req setValue:@"Markee-macOS" forHTTPHeaderField:@"User-Agent"];
+    NSString *curVer = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.1.1";
+
+    [[NSURLSession.sharedSession dataTaskWithRequest:req
+                                   completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSApp activateIgnoringOtherApps:YES];
+            NSHTTPURLResponse *http = [resp isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)resp : nil;
+            if (err || !data.length || (http && http.statusCode != 200)) {
+                NSAlert *a = [NSAlert new];
+                a.messageText = @"Couldn't check for updates";
+                a.informativeText = err.localizedDescription ?: @"GitHub Releases did not respond.";
+                [a runModal];
+                return;
+            }
+            NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            NSString *tag = [obj isKindOfClass:NSDictionary.class] ? obj[@"tag_name"] : nil;
+            NSString *htmlUrl = [obj isKindOfClass:NSDictionary.class] ? obj[@"html_url"] : nil;
+            if (![tag isKindOfClass:NSString.class] || !tag.length) {
+                NSAlert *a = [NSAlert new];
+                a.messageText = @"You're up to date";
+                a.informativeText = [NSString stringWithFormat:@"Markee %@ is installed.", curVer];
+                [a runModal];
+                return;
+            }
+            NSString *latest = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
+            if ([latest compare:curVer options:NSNumericSearch] == NSOrderedDescending) {
+                NSAlert *a = [NSAlert new];
+                a.messageText = [NSString stringWithFormat:@"Markee %@ is available", latest];
+                a.informativeText = [NSString stringWithFormat:@"You currently have Markee %@ installed.", curVer];
+                [a addButtonWithTitle:@"Open Release Page"];
+                [a addButtonWithTitle:@"Later"];
+                if ([a runModal] == NSAlertFirstButtonReturn) {
+                    NSURL *dest = [NSURL URLWithString:([htmlUrl isKindOfClass:NSString.class] && htmlUrl.length)
+                                                           ? htmlUrl
+                                                           : @"https://github.com/sspencer/markee/releases"];
+                    if (dest) [NSWorkspace.sharedWorkspace openURL:dest];
+                }
+            } else {
+                NSAlert *a = [NSAlert new];
+                a.messageText = @"You're up to date";
+                a.informativeText = [NSString stringWithFormat:@"Markee %@ is the latest version.", curVer];
+                [a runModal];
+            }
+        });
+    }] resume];
 }
 
 - (void)openSettings:(id)sender {
@@ -1097,6 +1246,14 @@ static MarkeeSettingsController *gController;
     if (item.action == @selector(pasteClipboardAction:)) {
         return gUI.display != NULL && pasteboardHasSupportedContent(NSPasteboard.generalPasteboard);
     }
+    if (item.action == @selector(showDisplayWindow:)) {
+        NSWindow *w = resolveDisplayWindow();
+        item.title = (w && w.isVisible && !w.isMiniaturized) ? @"Hide Display" : @"Show Display";
+        return w != nil;
+    }
+    if (item.action == @selector(installCLI:)) {
+        return isAppBundle();
+    }
     if (item.action != @selector(runCommand:)) return YES;
     MarkeeAppState s = {0};
     gUI.state(&s, gUI.user);
@@ -1109,6 +1266,8 @@ static MarkeeSettingsController *gController;
         case MARKEE_CMD_ON_TOP: on = s.on_top; break;
         case MARKEE_CMD_ALL_SPACES: on = s.all_spaces; break;
         case MARKEE_CMD_PIN_TO_DESKTOP: on = s.pin_to_desktop; break;
+        case MARKEE_CMD_HIDE_CAPTURE: on = s.hide_from_capture; break;
+        case MARKEE_CMD_CLICK_THROUGH: on = s.click_through; break;
         case MARKEE_CMD_DEMO: on = s.demo; break;
         case MARKEE_CMD_RECORD:
             item.title = s.recording ? @"Stop Recording…" : @"Start Recording";
@@ -1327,6 +1486,8 @@ static NSString *esc(NSString *s) {
     [self add:m title:@"Keep on Top" cmd:MARKEE_CMD_ON_TOP arg:0 key:@"t"];
     [self add:m title:@"Pin to Desktop" cmd:MARKEE_CMD_PIN_TO_DESKTOP arg:0 key:nil];
     [self add:m title:@"Show on All Spaces" cmd:MARKEE_CMD_ALL_SPACES arg:0 key:nil];
+    [self add:m title:@"Hide from Screen Sharing" cmd:MARKEE_CMD_HIDE_CAPTURE arg:0 key:nil];
+    [self add:m title:@"Click-Through (Hold ⌥)" cmd:MARKEE_CMD_CLICK_THROUGH arg:0 key:nil];
     [m addItem:NSMenuItem.separatorItem];
     [self add:m title:@"Brighter" cmd:MARKEE_CMD_BRIGHTER arg:0 key:@"+"];
     [self add:m title:@"Dimmer" cmd:MARKEE_CMD_DIMMER arg:0 key:@"-"];
@@ -1389,6 +1550,8 @@ static NSString *esc(NSString *s) {
     [self add:m title:@"Keep on Top" cmd:MARKEE_CMD_ON_TOP arg:0 key:nil];
     [self add:m title:@"Pin to Desktop" cmd:MARKEE_CMD_PIN_TO_DESKTOP arg:0 key:nil];
     [self add:m title:@"Show on All Spaces" cmd:MARKEE_CMD_ALL_SPACES arg:0 key:nil];
+    [self add:m title:@"Hide from Screen Sharing" cmd:MARKEE_CMD_HIDE_CAPTURE arg:0 key:nil];
+    [self add:m title:@"Click-Through (Hold ⌥)" cmd:MARKEE_CMD_CLICK_THROUGH arg:0 key:nil];
     [m addItem:NSMenuItem.separatorItem];
     [m addItemWithTitle:@"Copy Frame" action:@selector(copyFrameAction:) keyEquivalent:@""].target = self;
     [m addItemWithTitle:@"Paste to Display" action:@selector(pasteClipboardAction:) keyEquivalent:@""].target = self;
@@ -1701,11 +1864,22 @@ static void clampDisplayWindowToVisibleScreens(void) {
                name:NSSystemColorsDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(screensDidChange:)
                name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    NSWindow *dw = resolveDisplayWindow();
+    if (dw) {
+        [nc addObserver:self selector:@selector(occlusionDidChange:)
+                   name:NSWindowDidChangeOcclusionStateNotification object:dw];
+        gDisplayOccluded = (dw.occlusionState & NSWindowOcclusionStateVisible) == 0;
+    }
     NSNotificationCenter *wc = NSWorkspace.sharedWorkspace.notificationCenter;
     [wc addObserver:self selector:@selector(systemDidWake:)
                name:NSWorkspaceDidWakeNotification object:nil];
     [wc addObserver:self selector:@selector(systemDidWake:)
                name:NSWorkspaceScreensDidWakeNotification object:nil];
+    NSDistributedNotificationCenter *dc = NSDistributedNotificationCenter.defaultCenter;
+    [dc addObserver:self selector:@selector(screenDidLock:)
+               name:@"com.apple.screenIsLocked" object:nil];
+    [dc addObserver:self selector:@selector(screenDidUnlock:)
+               name:@"com.apple.screenIsUnlocked" object:nil];
 }
 
 - (void)stop {
@@ -1718,6 +1892,7 @@ static void clampDisplayWindowToVisibleScreens(void) {
     }
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
@@ -1748,6 +1923,25 @@ static void clampDisplayWindowToVisibleScreens(void) {
     (void)note;
     if (gUI.display) display_touch_activity(gUI.display);
 }
+
+- (void)occlusionDidChange:(NSNotification *)note {
+    NSWindow *w = [note.object isKindOfClass:NSWindow.class] ? (NSWindow *)note.object : resolveDisplayWindow();
+    if (!w) return;
+    gDisplayOccluded = (w.occlusionState & NSWindowOcclusionStateVisible) == 0;
+}
+
+- (void)screenDidLock:(NSNotification *)note {
+    (void)note;
+    gScreenLocked = YES;
+    if (gUI.audio) audio_set_temp_muted(gUI.audio, true);
+}
+
+- (void)screenDidUnlock:(NSNotification *)note {
+    (void)note;
+    gScreenLocked = NO;
+    if (gUI.audio) audio_set_temp_muted(gUI.audio, false);
+    if (gUI.display) display_touch_activity(gUI.display);
+}
 @end
 
 static MarkeeSystemObserver *gSysObserver;
@@ -1776,6 +1970,163 @@ void macos_ui_haptic_tap(void) {
     [[NSHapticFeedbackManager defaultPerformer]
         performFeedbackPattern:NSHapticFeedbackPatternGeneric
                performanceTime:NSHapticFeedbackPerformanceTimeNow];
+}
+
+static void syncMouseIgnoreState(void) {
+    NSWindow *w = resolveDisplayWindow();
+    if (!w) return;
+    w.ignoresMouseEvents = (gClickThrough && !gOptionKeyHeld);
+}
+
+static void stopOptionKeyMonitors(void) {
+    if (gGlobalFlagsMonitor) {
+        [NSEvent removeMonitor:gGlobalFlagsMonitor];
+        gGlobalFlagsMonitor = nil;
+    }
+    if (gLocalFlagsMonitor) {
+        [NSEvent removeMonitor:gLocalFlagsMonitor];
+        gLocalFlagsMonitor = nil;
+    }
+    gOptionKeyHeld = NO;
+}
+
+void macos_ui_apply_privacy_and_input(bool hide_from_capture, bool click_through) {
+    NSWindow *w = resolveDisplayWindow();
+    if (w) {
+        w.sharingType = hide_from_capture ? NSWindowSharingNone : NSWindowSharingReadOnly;
+    }
+    gClickThrough = click_through ? YES : NO;
+    if (gClickThrough) {
+        gOptionKeyHeld = (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0;
+        if (!gGlobalFlagsMonitor) {
+            gGlobalFlagsMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged
+                                                                         handler:^(NSEvent *ev) {
+                gOptionKeyHeld = (ev.modifierFlags & NSEventModifierFlagOption) != 0;
+                syncMouseIgnoreState();
+            }];
+        }
+        if (!gLocalFlagsMonitor) {
+            gLocalFlagsMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged
+                                                                       handler:^NSEvent *(NSEvent *ev) {
+                gOptionKeyHeld = (ev.modifierFlags & NSEventModifierFlagOption) != 0;
+                syncMouseIgnoreState();
+                return ev;
+            }];
+        }
+    } else {
+        stopOptionKeyMonitors();
+    }
+    syncMouseIgnoreState();
+}
+
+static OSStatus markeeHotKeyCallback(EventHandlerCallRef nextHandler, EventRef event, void *userData) {
+    (void)nextHandler;
+    (void)userData;
+    EventHotKeyID hkID;
+    if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
+                          sizeof(hkID), NULL, &hkID) != noErr) {
+        return noErr;
+    }
+    if (hkID.signature != 'MRKE' || !gUI.run) return noErr;
+    switch (hkID.id) {
+        case 1: gUI.run(MARKEE_CMD_TOGGLE_VISIBILITY, 0, gUI.user); break;
+        case 2: gUI.run(MARKEE_CMD_CLICK_THROUGH, 0, gUI.user); break;
+        case 3: gUI.run(MARKEE_CMD_ACTION, 0, gUI.user); break;
+        case 4: gUI.run(MARKEE_CMD_CLEAR, 0, gUI.user); break;
+        default: break;
+    }
+    return noErr;
+}
+
+static void unregisterAllHotKeys(void) {
+    for (size_t i = 0; i < 4; i++) {
+        if (gHotKeys[i]) {
+            UnregisterEventHotKey(gHotKeys[i]);
+            gHotKeys[i] = NULL;
+        }
+    }
+}
+
+void macos_ui_set_global_hotkeys(bool enabled) {
+    unregisterAllHotKeys();
+    if (!enabled) return;
+
+    if (!gHotKeyHandler) {
+        EventTypeSpec spec = {kEventClassKeyboard, kEventHotKeyPressed};
+        InstallApplicationEventHandler(&markeeHotKeyCallback, 1, &spec, NULL, &gHotKeyHandler);
+    }
+    static const UInt32 codes[4] = {kVK_ANSI_M, kVK_ANSI_G, kVK_Space, kVK_ANSI_C};
+    for (UInt32 i = 0; i < 4; i++) {
+        EventHotKeyID hkID = {.signature = 'MRKE', .id = i + 1};
+        RegisterEventHotKey(codes[i], controlKey | optionKey, hkID,
+                            GetApplicationEventTarget(), 0, &gHotKeys[i]);
+    }
+}
+
+void macos_ui_toggle_display_visibility(void) {
+    NSWindow *w = resolveDisplayWindow();
+    if (!w) return;
+    if (w.isVisible && !w.isMiniaturized) {
+        [w orderOut:nil];
+        gDisplayOccluded = YES;
+    } else {
+        if (w.isMiniaturized) [w deminiaturize:nil];
+        gDisplayOccluded = NO;
+        [NSApp activateIgnoringOtherApps:YES];
+        [w makeKeyAndOrderFront:nil];
+    }
+}
+
+bool macos_ui_is_power_saving(void) {
+    return (gScreenLocked || gDisplayOccluded) ? true : false;
+}
+
+void macos_ui_snap_to_edges(float body_x, float body_y, float body_w, float body_h) {
+    NSWindow *w = resolveDisplayWindow();
+    if (!w || !w.isVisible) return;
+    NSScreen *scr = w.screen ?: NSScreen.mainScreen;
+    if (!scr) return;
+
+    NSRect f = w.frame;
+    NSRect vf = scr.visibleFrame;
+    const CGFloat inset = 12.0;
+    const CGFloat thresh = 24.0;
+
+    // Visible enclosure bounds in AppKit screen coordinates (bottom-left origin).
+    CGFloat left = f.origin.x + (CGFloat)body_x;
+    CGFloat right = left + (CGFloat)body_w;
+    CGFloat top = NSMaxY(f) - (CGFloat)body_y;
+    CGFloat bottom = top - (CGFloat)body_h;
+
+    CGFloat dx = 0.0, dy = 0.0;
+    if (fabs(left - (NSMinX(vf) + inset)) <= thresh) {
+        dx = (NSMinX(vf) + inset) - left;
+    } else if (fabs(right - (NSMaxX(vf) - inset)) <= thresh) {
+        dx = (NSMaxX(vf) - inset) - right;
+    }
+    if (fabs(top - (NSMaxY(vf) - inset)) <= thresh) {
+        dy = (NSMaxY(vf) - inset) - top;
+    } else if (fabs(bottom - (NSMinY(vf) + inset)) <= thresh) {
+        dy = (NSMinY(vf) + inset) - bottom;
+    }
+
+    if (fabs(dx) > 0.5 || fabs(dy) > 0.5) {
+        [w setFrame:NSOffsetRect(f, dx, dy) display:YES animate:YES];
+        [[NSHapticFeedbackManager defaultPerformer]
+            performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                   performanceTime:NSHapticFeedbackPerformanceTimeNow];
+    }
+}
+
+void macos_ui_play_system_sound(const char *name, uint8_t volume, void *user) {
+    (void)user;
+    if (!name || !*name) return;
+    NSSound *base = [NSSound soundNamed:@(name)];
+    if (!base) return;
+    NSSound *snd = [base copy];
+    if (!snd) snd = base;
+    snd.volume = (float)volume / 100.0f;
+    [snd play];
 }
 
 #pragma mark - URL Scheme Apple Event Handler
@@ -1964,14 +2315,39 @@ void macos_ui_install(const MarkeeMacUI *ui) {
         for (NSString *path in queued) (void)loadFilePathToDisplay(path);
     }
 
+    // Wire About Markee to our rich About panel and add Check for Updates / Install CLI.
+    if (appMenu.numberOfItems > 0) {
+        NSMenuItem *aboutItem = [appMenu itemAtIndex:0];
+        aboutItem.title = @"About Markee";
+        aboutItem.target = gMenus;
+        aboutItem.action = @selector(showAbout:);
+    }
+    NSInteger insertAt = appMenu.numberOfItems >= 1 ? 1 : 0;
+    NSMenuItem *checkUpd = [[NSMenuItem alloc] initWithTitle:@"Check for Updates…"
+                                                      action:@selector(checkForUpdates:)
+                                               keyEquivalent:@""];
+    checkUpd.target = gMenus;
+    [appMenu insertItem:checkUpd atIndex:insertAt++];
+    if (isAppBundle()) {
+        NSMenuItem *cliItem = [[NSMenuItem alloc] initWithTitle:@"Install Command-Line Tool…"
+                                                         action:@selector(installCLI:)
+                                                  keyEquivalent:@""];
+        cliItem.target = gMenus;
+        [appMenu insertItem:cliItem atIndex:insertAt++];
+    }
+
     if (gConfigPath.length) {
         gController = [MarkeeSettingsController new];
         NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Settings…" action:@selector(show:) keyEquivalent:@","];
         item.target = gController;
-        // GLFW's app menu starts "About Markee", separator; Settings goes right after, as in every Mac app.
-        NSInteger at = appMenu.numberOfItems >= 2 ? 2 : appMenu.numberOfItems;
-        [appMenu insertItem:item atIndex:at];
-        [appMenu insertItem:NSMenuItem.separatorItem atIndex:at + 1];
+        // Skip the separator after About/Check for Updates/Install CLI if present.
+        if (insertAt < appMenu.numberOfItems && [appMenu itemAtIndex:insertAt].isSeparatorItem) {
+            insertAt++;
+        } else {
+            [appMenu insertItem:NSMenuItem.separatorItem atIndex:insertAt++];
+        }
+        [appMenu insertItem:item atIndex:insertAt++];
+        [appMenu insertItem:NSMenuItem.separatorItem atIndex:insertAt];
     }
 
     // Standard Mac order: App, Edit, View, Controls, Window, Help.
@@ -1989,13 +2365,25 @@ void macos_ui_install(const MarkeeMacUI *ui) {
     if (!gSysObserver) gSysObserver = [MarkeeSystemObserver new];
     [gSysObserver start];
 
+    if (gUI.audio) {
+        audio_set_system_sound_handler(gUI.audio, macos_ui_play_system_sound, NULL);
+    }
+
     bool effective_dock = ui->show_dock;
     if (!ui->dock_explicit && bundleHasLSUIElement()) effective_dock = false;
     macos_ui_apply_app_mode(effective_dock, ui->show_tray);
     macos_ui_apply_window_behavior(ui->always_on_top, ui->all_spaces, ui->pin_to_desktop, ui->borderless);
+    macos_ui_apply_privacy_and_input(ui->hide_from_capture, ui->click_through);
+    macos_ui_set_global_hotkeys(ui->global_hotkeys);
 }
 
 void macos_ui_shutdown(void) {
+    macos_ui_set_global_hotkeys(false);
+    if (gHotKeyHandler) {
+        RemoveEventHandler(gHotKeyHandler);
+        gHotKeyHandler = NULL;
+    }
+    stopOptionKeyMonitors();
     if (gSysObserver) {
         [gSysObserver stop];
         gSysObserver = nil;

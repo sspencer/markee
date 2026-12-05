@@ -13,13 +13,13 @@ _markee() {
     fi
 
     local subcommands="say notify gif timer clock alert draw clear demo info discover claude-hook antigravity-hook"
-    local server_opts="-r --resolution -z --zoom --square --circle -s --shape -m --monochrome --mono -H --host -p --port --token --label --no-label --advertise --advertise-name --bonjour --mdns --no-advertise --dpi --always-on-top --topmost --no-always-on-top --all-spaces --no-all-spaces --pin-to-desktop --no-pin-to-desktop --borderless --frameless --no-borderless --position --pos --corner --case --idle-dim --idle-brightness --wake-on-draw --no-wake-on-draw --demo --blank --mute --no-audio --headless --layer-shell --layer-shell=background --layer-shell=bottom --layer-shell=top --layer-shell=overlay --no-layer-shell --tray --no-tray --dock --no-dock --config --no-config --save-position -h --help"
+    local server_opts="-r --resolution -z --zoom --square --circle -s --shape -m --monochrome --mono -H --host -p --port --token --label --no-label --advertise --advertise-name --bonjour --mdns --no-advertise --dpi --always-on-top --topmost --no-always-on-top --all-spaces --no-all-spaces --pin-to-desktop --no-pin-to-desktop --hide-from-capture --no-hide-from-capture --click-through --no-click-through --snap-to-edges --no-snap-to-edges --dark-mode-brightness --global-hotkeys --no-global-hotkeys --borderless --frameless --no-borderless --position --pos --corner --case --idle-dim --idle-brightness --wake-on-draw --no-wake-on-draw --demo --blank --mute --no-audio --headless --layer-shell --layer-shell=background --layer-shell=bottom --layer-shell=top --layer-shell=overlay --no-layer-shell --tray --no-tray --dock --no-dock --config --no-config --save-position -h --help"
 
     local positions="nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right"
     local colors="white warmwhite red green blue cyan magenta yellow amber orange purple pink black"
     local shapes="square circle smd bulb lcd vfd incandescent plasma crt flipdot"
     local cases="white charcoal orange retro auto"
-    local sounds="ding chime bell"
+    local sounds="ding chime bell glass hero ping pop purr tink"
     local fonts="4x6 5x7 6x8 8x8 prop"
     local fits="crop contain stretch"
     local transitions="fade dip slide-left slide-right slide-up slide-down wipe wipe-left wipe-up wipe-down split center-out blinds dissolve"

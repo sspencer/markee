@@ -8,8 +8,12 @@ Build `build/Markee.app`, a double-clickable app with its own icon (requires `ra
 
 ```bash
 make app
-# Or with Dock icon hidden (LSUIElement) and bundled libraylib:
-./packaging/build-macos-app.sh --agent --standalone --version 1.0.0
+# Standalone bundle + drag-to-Applications .dmg:
+./packaging/build-macos-app.sh --standalone --dmg --version 1.1.1
+# Signed, notarized universal release .dmg:
+./packaging/build-macos-app.sh --universal --standalone --dmg \
+  --sign "Developer ID Application: Your Name (TEAMID)" \
+  --notarize "markee-notary" --version 1.1.1
 ```
 
 Install into `/Applications`:
@@ -27,16 +31,19 @@ launchctl load -w ~/Library/LaunchAgents/com.markee.display.plist
 
 Customize window defaults (zoom, case theme, corner, idle dimming, auth token) in `~/.config/markee/config.ini`.
 
-## Homebrew Formula
+## Homebrew Formula & Cask
 
-[`packaging/markee.rb`](markee.rb) is a Homebrew formula with a built-in `brew services` definition:
+[`packaging/markee.rb`](markee.rb) is a Homebrew formula with a built-in `brew services` definition, and [`packaging/markee-cask.rb`](markee-cask.rb) installs `Markee.app` plus the `markee` CLI binary from a release `.dmg`:
 
 ```bash
 brew install --HEAD ./packaging/markee.rb
 brew services start markee
+
+# Or install the native macOS app bundle via Cask:
+brew install --cask ./packaging/markee-cask.rb
 ```
 
-For tagged releases, update `url` and `sha256` in `packaging/markee.rb`.
+For tagged releases, update `url`, `version`, and `sha256` in `packaging/markee.rb` and `packaging/markee-cask.rb`.
 
 ## Arch Linux
 

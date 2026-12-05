@@ -1118,6 +1118,14 @@ static void test_alert_audio_synthesis(void) {
     assert(audio_parse_alert_id("") == 0);
     assert(audio_parse_alert_id(NULL) == 0);
 
+    /* macOS system alert sound name parsing */
+    assert(strcmp(audio_parse_system_sound("glass"), "Glass") == 0);
+    assert(strcmp(audio_parse_system_sound("PING"), "Ping") == 0);
+    assert(strcmp(audio_parse_system_sound(" tink "), "Tink") == 0);
+    assert(audio_parse_system_sound("siren") == NULL);
+    assert(audio_parse_system_sound("") == NULL);
+    assert(audio_parse_system_sound(NULL) == NULL);
+
     int16_t *pcms[MARKEE_ALERT_COUNT] = {0};
     size_t counts[MARKEE_ALERT_COUNT] = {0};
 
@@ -1332,6 +1340,22 @@ static void test_alert_http_api(void) {
     r = do_request(port, "POST", "/alert", "application/json", bad_mel, strlen(bad_mel));
     assert(r.status == 400);
     free(r.body);
+
+    /* 7. Native macOS system sound names via path and query */
+    r = do_request(port, "POST", "/alert/glass", NULL, NULL, 0);
+    assert(r.status == 200);
+    assert(strstr((char *)r.body, "\"system_sound\":\"Glass\"") != NULL);
+    free(r.body);
+
+    r = do_request(port, "POST", "/alert?sound=ping&volume=55", NULL, NULL, 0);
+    assert(r.status == 200);
+    assert(strstr((char *)r.body, "\"system_sound\":\"Ping\"") != NULL);
+    assert(strstr((char *)r.body, "\"volume\":55") != NULL);
+    free(r.body);
+
+    assert(audio_get_trigger_count(audio) == 10);
+    audio_set_temp_muted(audio, true);
+    audio_set_temp_muted(audio, false);
 
     server_stop(srv);
     audio_destroy(audio);
@@ -2907,6 +2931,20 @@ static void test_ini_config(void) {
     assert(cfg.all_spaces == false);
     assert(!markee_config_parse_string("pin_to_desktop = sideways\n", &cfg, err, sizeof(err)));
     assert(cfg.pin_to_desktop == false);
+    assert(!cfg.hide_from_capture && !cfg.click_through && cfg.snap_to_edges &&
+           !cfg.global_hotkeys && cfg.dark_mode_brightness == 0);
+    assert(markee_config_parse_string(
+        "hide_from_capture = true\nclick_through = yes\nsnap_to_edges = false\n"
+        "global_hotkeys = on\ndark_mode_brightness = 45\n", &cfg, err, sizeof(err)));
+    assert(cfg.hide_from_capture && cfg.click_through && !cfg.snap_to_edges &&
+           cfg.global_hotkeys && cfg.dark_mode_brightness == 45);
+    assert(markee_config_parse_string(
+        "privacy = off\nghost = false\nsnap = true\nhotkeys = off\ndark_brightness = 0\n",
+        &cfg, err, sizeof(err)));
+    assert(!cfg.hide_from_capture && !cfg.click_through && cfg.snap_to_edges &&
+           !cfg.global_hotkeys && cfg.dark_mode_brightness == 0);
+    assert(!markee_config_parse_string("dark_mode_brightness = 150\n", &cfg, err, sizeof(err)));
+    assert(cfg.dark_mode_brightness == 0);
     assert(markee_config_parse_string("case = auto\nmonochrome = accent\n", &cfg, err, sizeof(err)));
     assert(cfg.case_theme == MARKEE_CASE_AUTO && cfg.mono_enabled && cfg.mono_accent);
     assert(markee_config_parse_string("monochrome = amber\n", &cfg, err, sizeof(err)));

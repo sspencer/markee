@@ -52,6 +52,13 @@ struct MarkeeAudio {
     Sound active_melody_sound;
     bool has_active_melody;
 
+    /* Native OS system sound callback + pending request (drained on main thread in audio_tick) */
+    MarkeeSystemSoundFn sys_sound_fn;
+    void *sys_sound_user;
+    char pending_sys_sound[32];
+    uint8_t pending_sys_vol;
+    bool temp_muted;
+
     uint64_t trigger_count;
     int last_alert_id;
     uint8_t last_volume;
@@ -84,6 +91,28 @@ int audio_parse_alert_id(const char *s) {
         }
     }
     return 0;
+}
+
+const char *audio_parse_system_sound(const char *s) {
+    static const char *const SYS_SOUNDS[] = {
+        "Basso", "Blow", "Bottle", "Frog", "Funk", "Glass", "Hero",
+        "Morse", "Ping", "Pop", "Purr", "Sosumi", "Submarine", "Tink",
+    };
+    if (!s) return NULL;
+    while (*s && isspace((unsigned char)*s)) s++;
+    size_t len = strlen(s);
+    while (len > 0 && isspace((unsigned char)s[len - 1])) len--;
+    if (len == 0 || len >= 32) return NULL;
+
+    char tok[32];
+    memcpy(tok, s, len);
+    tok[len] = '\0';
+    for (size_t i = 0; i < sizeof(SYS_SOUNDS) / sizeof(SYS_SOUNDS[0]); i++) {
+        if (strcasecmp(tok, SYS_SOUNDS[i]) == 0) {
+            return SYS_SOUNDS[i];
+        }
+    }
+    return NULL;
 }
 
 /* --- Procedural synthesis of gentle, musical notification sounds --- */
@@ -433,6 +462,50 @@ void audio_destroy(MarkeeAudio *audio) {
     free(audio);
 }
 
+void audio_set_system_sound_handler(MarkeeAudio *audio, MarkeeSystemSoundFn fn, void *user) {
+    if (!audio) return;
+    pthread_mutex_lock(&audio->lock);
+    audio->sys_sound_fn = fn;
+    audio->sys_sound_user = user;
+    pthread_mutex_unlock(&audio->lock);
+}
+
+void audio_set_temp_muted(MarkeeAudio *audio, bool muted) {
+    if (!audio) return;
+    pthread_mutex_lock(&audio->lock);
+    audio->temp_muted = muted;
+    if (muted) {
+        audio->q_count = 0;
+        audio->q_head = audio->q_tail = 0;
+        audio->pending_sys_sound[0] = '\0';
+        free(audio->pending_melody_pcm);
+        audio->pending_melody_pcm = NULL;
+        audio->pending_melody_frames = 0;
+    }
+    pthread_mutex_unlock(&audio->lock);
+}
+
+bool audio_trigger_system(MarkeeAudio *audio, const char *name, uint8_t volume,
+                          bool *out_played) {
+    if (out_played) *out_played = false;
+    const char *canon = audio_parse_system_sound(name);
+    if (!canon) return false;
+    if (volume > 100) volume = 100;
+    if (!audio) return true;
+
+    pthread_mutex_lock(&audio->lock);
+    audio->trigger_count++;
+    audio->last_alert_id = 0;
+    audio->last_volume = volume;
+    if (audio->ready && !audio->temp_muted && audio->sys_sound_fn) {
+        snprintf(audio->pending_sys_sound, sizeof(audio->pending_sys_sound), "%s", canon);
+        audio->pending_sys_vol = volume;
+        if (out_played) *out_played = true;
+    }
+    pthread_mutex_unlock(&audio->lock);
+    return true;
+}
+
 bool audio_is_ready(const MarkeeAudio *audio) {
     if (!audio) return false;
     return audio->ready;
@@ -448,7 +521,7 @@ bool audio_trigger(MarkeeAudio *audio, int id, uint8_t volume) {
     audio->last_volume = volume;
 
     bool queued = false;
-    if (audio->ready) {
+    if (audio->ready && !audio->temp_muted) {
         if (audio->q_count == MARKEE_AUDIO_QUEUE_CAP) {
             /* Drop oldest pending trigger if flooded */
             audio->q_head = (audio->q_head + 1) % MARKEE_AUDIO_QUEUE_CAP;
@@ -485,7 +558,7 @@ bool audio_trigger_melody(MarkeeAudio *audio, const char *melody, uint8_t volume
     audio->trigger_count++;
     audio->last_alert_id = 0;
     audio->last_volume = volume;
-    if (audio->ready) {
+    if (audio->ready && !audio->temp_muted) {
         free(audio->pending_melody_pcm);
         audio->pending_melody_pcm = pcm;
         audio->pending_melody_frames = frames;
@@ -508,6 +581,10 @@ void audio_tick(MarkeeAudio *audio) {
     size_t mel_frames = 0;
     unsigned int mel_sr = 0;
     uint8_t mel_vol = 100;
+    char sys_name[32] = {0};
+    uint8_t sys_vol = 100;
+    MarkeeSystemSoundFn sys_fn = NULL;
+    void *sys_user = NULL;
 
     pthread_mutex_lock(&audio->lock);
     while (audio->q_count > 0 && count < MARKEE_AUDIO_QUEUE_CAP) {
@@ -523,7 +600,23 @@ void audio_tick(MarkeeAudio *audio) {
         audio->pending_melody_pcm = NULL;
         audio->pending_melody_frames = 0;
     }
+    if (audio->pending_sys_sound[0] && audio->sys_sound_fn) {
+        snprintf(sys_name, sizeof(sys_name), "%s", audio->pending_sys_sound);
+        sys_vol = audio->pending_sys_vol;
+        sys_fn = audio->sys_sound_fn;
+        sys_user = audio->sys_sound_user;
+        audio->pending_sys_sound[0] = '\0';
+    }
+    bool muted = audio->temp_muted;
     pthread_mutex_unlock(&audio->lock);
+
+    if (muted) {
+        free(mel_pcm);
+        return;
+    }
+    if (sys_name[0] && sys_fn) {
+        sys_fn(sys_name, sys_vol, sys_user);
+    }
 
     if (mel_pcm) {
         if (audio->has_active_melody) {

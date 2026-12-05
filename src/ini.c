@@ -57,6 +57,11 @@ void markee_config_defaults(MarkeeConfig *cfg) {
     cfg->dock_icon_set = false;
     cfg->all_spaces = false;
     cfg->pin_to_desktop = false;
+    cfg->hide_from_capture = false;
+    cfg->click_through = false;
+    cfg->snap_to_edges = true;
+    cfg->global_hotkeys = false;
+    cfg->dark_mode_brightness = 0;
     cfg->layer_shell = MARKEE_LAYER_OFF;
 }
 
@@ -529,6 +534,50 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                            line_no, key, val, def.pin_to_desktop ? "true" : "false");
                 ok = false;
             }
+        } else if (strcasecmp(key, "hide_from_capture") == 0 || strcasecmp(key, "privacy") == 0) {
+            if (!parse_bool_val(val, &cfg->hide_from_capture)) {
+                cfg->hide_from_capture = def.hide_from_capture;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.hide_from_capture ? "true" : "false");
+                ok = false;
+            }
+        } else if (strcasecmp(key, "click_through") == 0 || strcasecmp(key, "ghost") == 0) {
+            if (!parse_bool_val(val, &cfg->click_through)) {
+                cfg->click_through = def.click_through;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.click_through ? "true" : "false");
+                ok = false;
+            }
+        } else if (strcasecmp(key, "snap_to_edges") == 0 || strcasecmp(key, "snap") == 0) {
+            if (!parse_bool_val(val, &cfg->snap_to_edges)) {
+                cfg->snap_to_edges = def.snap_to_edges;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.snap_to_edges ? "true" : "false");
+                ok = false;
+            }
+        } else if (strcasecmp(key, "global_hotkeys") == 0 || strcasecmp(key, "hotkeys") == 0) {
+            if (!parse_bool_val(val, &cfg->global_hotkeys)) {
+                cfg->global_hotkeys = def.global_hotkeys;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default '%s'",
+                           line_no, key, val, def.global_hotkeys ? "true" : "false");
+                ok = false;
+            }
+        } else if (strcasecmp(key, "dark_mode_brightness") == 0 || strcasecmp(key, "dark_brightness") == 0) {
+            char *end = NULL;
+            long b = strtol(val, &end, 10);
+            if (end == val || *end != '\0' || b < 0 || b > 100) {
+                cfg->dark_mode_brightness = def.dark_mode_brightness;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid dark_mode_brightness '%s', using default 0",
+                           line_no, val);
+                ok = false;
+            } else {
+                cfg->dark_mode_brightness = (uint8_t)b;
+            }
         } else if (strcasecmp(key, "save_position") == 0) {
             if (!parse_bool_val(val, &cfg->save_position)) {
                 cfg->save_position = def.save_position;
@@ -610,7 +659,9 @@ static const char *canonical_key(const char *k) {
         {"frameless", "borderless"}, {"pos", "position"}, {"case_theme", "case"},
         {"bonjour", "advertise"}, {"mdns", "advertise"}, {"bonjour_name", "advertise_name"},
         {"layer", "layer_shell"}, {"dock", "dock_icon"}, {"sticky", "all_spaces"},
-        {"desktop_widget", "pin_to_desktop"},
+        {"desktop_widget", "pin_to_desktop"}, {"privacy", "hide_from_capture"},
+        {"ghost", "click_through"}, {"snap", "snap_to_edges"}, {"hotkeys", "global_hotkeys"},
+        {"dark_brightness", "dark_mode_brightness"},
     };
     for (size_t i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++) {
         if (strcasecmp(k, aliases[i][0]) == 0) return aliases[i][1];

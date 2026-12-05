@@ -20,6 +20,9 @@ typedef enum {
     MARKEE_CMD_ON_TOP,        /* toggle */
     MARKEE_CMD_ALL_SPACES,    /* toggle: show on all Spaces & over full-screen apps (macOS) */
     MARKEE_CMD_PIN_TO_DESKTOP,/* toggle: pin behind normal windows at desktop level (macOS) */
+    MARKEE_CMD_HIDE_CAPTURE,  /* toggle: hide from screen sharing & screenshots (macOS) */
+    MARKEE_CMD_CLICK_THROUGH, /* toggle: click-through ghost mode (macOS) */
+    MARKEE_CMD_TOGGLE_VISIBILITY, /* show/hide display window (macOS) */
     MARKEE_CMD_BRIGHTER,
     MARKEE_CMD_DIMMER,
     MARKEE_CMD_SAVE_DEFAULTS, /* write the live look to config.ini */
@@ -36,6 +39,8 @@ typedef struct {
     bool on_top;
     bool all_spaces;
     bool pin_to_desktop;
+    bool hide_from_capture;
+    bool click_through;
     bool demo;
     bool recording;
 } MarkeeAppState;

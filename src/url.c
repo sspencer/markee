@@ -90,6 +90,10 @@ static bool trigger_sound_param(MarkeeAudio *audio, const char *sound, uint8_t v
         if (audio) audio_trigger(audio, id, volume);
         return true;
     }
+    if (audio_parse_system_sound(sound) != NULL) {
+        if (audio) (void)audio_trigger_system(audio, sound, volume, NULL);
+        return true;
+    }
     if (audio) {
         if (!audio_trigger_melody(audio, sound, volume, NULL)) {
             set_err(err_buf, err_size, "invalid sound or melody");
