@@ -48,6 +48,10 @@ jobs:
           ./test_api
           python3 -m unittest discover -s tests -p "test_*.py" -v
 
+      - name: Metal shader self-test (macOS)
+        if: runner.os == 'macOS'
+        run: make CC="$CC" WARN_FLAGS="$WARN_FLAGS" build/test_metal && ./build/test_metal
+
       - name: ASan + UBSan
         run: make CC="$CC" WARN_FLAGS="$WARN_FLAGS" sanitize
 

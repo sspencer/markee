@@ -19,5 +19,5 @@ body:
     id: env
     attributes:
       label: Environment
-      description: OS, markee version or commit, raylib version
-      placeholder: macOS 15.2, v1.0.0, raylib 6.2
+      description: OS, markee version or commit, and raylib version (Linux only; macOS uses native Metal)
+      placeholder: macOS 15.2, v1.0.0 (or Ubuntu 24.04, v1.0.0, raylib 6.2)

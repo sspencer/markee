@@ -1,4 +1,4 @@
-// Native macOS windowing, input, and Metal (4x MSAA) 2D canvas backend.
+// Native macOS windowing, input, and Metal (SDF-antialiased instanced 2D) canvas backend.
 // Replaces Raylib/GLFW/OpenGL on macOS with direct AppKit + Metal + CoreAnimation.
 
 #import <Carbon/Carbon.h>
@@ -21,8 +21,6 @@
 
 #define MK_KEY_TABLE_SIZE 512
 #define MK_METAL_FRAMES_IN_FLIGHT 3
-#define MK_CIRCLE_SEGS 24
-#define MK_PI_F 3.14159265358979323846f
 
 static double monotonic_now(void) {
     struct timespec ts;
@@ -78,84 +76,149 @@ static NSCursor *gCursorNWSE;
 static NSCursor *gCursorNESW;
 static int gCurrentCursor = MK_CURSOR_DEFAULT;
 
-/* ---- Metal 2D batched renderer state ---- */
+/* ---- Metal 2D instanced SDF renderer state ---- */
+
+typedef enum {
+    MK_SHAPE_RRECT   = 0, /* filled rounded rect or circle (hx==hy==radius) */
+    MK_SHAPE_STROKE  = 1, /* inner-stroked rect (radius=0), rounded rect, or circle */
+    MK_SHAPE_ELLIPSE = 2, /* filled ellipse with semi-axes (hx, hy) */
+    MK_SHAPE_GRAD_H  = 3, /* flat rect (col0==col1) or horizontal gradient rect (col0 left -> col1 right) */
+    MK_SHAPE_GRAD_V  = 4, /* vertical gradient rect (col0 top -> col1 bottom) */
+    MK_SHAPE_LINE    = 5, /* oriented line segment: center=(cx,cy), half-delta=(hx,hy), half-thick=radius */
+} MkShapeKind;
 
 typedef struct {
-    float x;
-    float y;
-    uint8_t r;
-    uint8_t g;
-    uint8_t b;
-    uint8_t a;
-} MkVertex;
+    float cx;
+    float cy;
+    float hx;
+    float hy;
+    float radius;
+    float stroke;
+    uint8_t r0, g0, b0, a0;
+    uint8_t r1, g1, b1, a1;
+    uint32_t kind;
+} MkShape;
+
+_Static_assert(sizeof(MkShape) == 36, "MkShape layout must match Metal shader struct");
 
 static id<MTLDevice> gMTLDevice;
 static id<MTLCommandQueue> gMTLQueue;
 static id<MTLRenderPipelineState> gMTLPipeline;
 static CAMetalLayer *gMetalLayer;
-static id<MTLTexture> gMSAATex;
-static NSUInteger gSampleCount = 4;
 
-static id<MTLBuffer> gVertBuffers[MK_METAL_FRAMES_IN_FLIGHT];
-static size_t gVertCaps[MK_METAL_FRAMES_IN_FLIGHT];
+static id<MTLBuffer> gShapeBuffers[MK_METAL_FRAMES_IN_FLIGHT];
+static size_t gShapeCaps[MK_METAL_FRAMES_IN_FLIGHT];
 static dispatch_semaphore_t gFrameSem;
 static int gFrameSlot = 0;
 static BOOL gSlotAcquired = NO;
 
-static MkVertex *gActiveVerts = NULL;
-static size_t gActiveVertCount = 0;
-static size_t gActiveVertCap = 0;
+static MkShape *gActiveShapes = NULL;
+static size_t gActiveShapeCount = 0;
+static size_t gActiveShapeCap = 0;
 static MTLClearColor gClearColor;
-
-static float gUnitCos[MK_CIRCLE_SEGS + 1];
-static float gUnitSin[MK_CIRCLE_SEGS + 1];
-static BOOL gTrigReady = NO;
-
-static void initTrigTable(void) {
-    if (gTrigReady) return;
-    for (int i = 0; i <= MK_CIRCLE_SEGS; i++) {
-        float ang = (2.0f * MK_PI_F * (float)i) / (float)MK_CIRCLE_SEGS;
-        gUnitCos[i] = cosf(ang);
-        gUnitSin[i] = sinf(ang);
-    }
-    gTrigReady = YES;
-}
 
 static NSString *const kMetalShaderSource =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
-     "struct MkVertex {\n"
-     "    packed_float2 pos;\n"
-     "    uchar4 col;\n"
+     "struct MkShape {\n"
+     "    packed_float2 center;\n"
+     "    packed_float2 half_size;\n"
+     "    float radius;\n"
+     "    float stroke;\n"
+     "    uchar4 col0;\n"
+     "    uchar4 col1;\n"
+     "    uint kind;\n"
      "};\n"
      "struct VOut {\n"
      "    float4 pos [[position]];\n"
      "    float4 col;\n"
+     "    float2 local;\n"
+     "    float2 half_size [[flat]];\n"
+     "    float radius [[flat]];\n"
+     "    float stroke [[flat]];\n"
+     "    float half_px [[flat]];\n"
+     "    uint kind [[flat]];\n"
      "};\n"
-     "vertex VOut mk_vs(const device MkVertex *verts [[buffer(0)]],\n"
-     "                  constant float2 &viewport [[buffer(1)]],\n"
-     "                  uint vid [[vertex_id]]) {\n"
-     "    MkVertex v = verts[vid];\n"
+     "static inline float sdRoundedBox(float2 p, float2 b, float r) {\n"
+     "    float2 q = abs(p) - (b - r);\n"
+     "    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
+     "}\n"
+     "vertex VOut mk_vs(const device MkShape *shapes [[buffer(0)]],\n"
+     "                  constant float4 &uniforms [[buffer(1)]],\n"
+     "                  uint vid [[vertex_id]],\n"
+     "                  uint iid [[instance_id]]) {\n"
+     "    MkShape s = shapes[iid];\n"
+     "    float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
+     "    float4 c0 = float4(s.col0) * (1.0 / 255.0);\n"
+     "    float4 c1 = float4(s.col1) * (1.0 / 255.0);\n"
      "    VOut o;\n"
-     "    o.pos = float4((v.pos.x / viewport.x) * 2.0 - 1.0,\n"
-     "                   1.0 - (v.pos.y / viewport.y) * 2.0,\n"
+     "    float2 pos;\n"
+     "    if (s.kind == 5u) {\n"
+     "        float len = length(float2(s.half_size));\n"
+     "        float2 dir = float2(s.half_size) / max(len, 1e-6);\n"
+     "        float2 perp = float2(-dir.y, dir.x);\n"
+     "        float2 bh = float2(len, s.radius);\n"
+     "        float2 loc = corner * (bh + 1.0);\n"
+     "        pos = float2(s.center) + dir * loc.x + perp * loc.y;\n"
+     "        o.col = c0;\n"
+     "        o.local = loc;\n"
+     "        o.half_size = bh;\n"
+     "        o.radius = 0.0;\n"
+     "        o.stroke = 0.0;\n"
+     "        o.kind = 0u;\n"
+     "    } else {\n"
+     "        float pad = (s.kind == 3u || s.kind == 4u) ? 0.0 : 1.0;\n"
+     "        float2 hs = float2(s.half_size);\n"
+     "        float2 loc = corner * (hs + pad);\n"
+     "        pos = float2(s.center) + loc;\n"
+     "        if (s.kind == 3u)      o.col = (vid & 1u) ? c1 : c0;\n"
+     "        else if (s.kind == 4u) o.col = (vid & 2u) ? c1 : c0;\n"
+     "        else                   o.col = c0;\n"
+     "        o.local = loc;\n"
+     "        o.half_size = hs;\n"
+     "        o.radius = s.radius;\n"
+     "        o.stroke = s.stroke;\n"
+     "        o.kind = s.kind;\n"
+     "    }\n"
+     "    o.half_px = uniforms.z;\n"
+     "    o.pos = float4((pos.x / uniforms.x) * 2.0 - 1.0,\n"
+     "                   1.0 - (pos.y / uniforms.y) * 2.0,\n"
      "                   0.0, 1.0);\n"
-     "    o.col = float4(v.col) * (1.0 / 255.0);\n"
      "    return o;\n"
      "}\n"
      "fragment float4 mk_fs(VOut in [[stage_in]]) {\n"
-     "    return in.col;\n"
+     "    if (in.kind == 3u || in.kind == 4u) {\n"
+     "        return in.col;\n"
+     "    }\n"
+     "    float cov;\n"
+     "    if (in.kind == 2u) {\n"
+     "        float2 r = max(in.half_size, float2(1e-4));\n"
+     "        float2 q = in.local / r;\n"
+     "        float k = length(q);\n"
+     "        float gk = length(q / r);\n"
+     "        float d = (k > 1e-4) ? (k * (k - 1.0) / max(gk, 1e-4)) : -min(r.x, r.y);\n"
+     "        cov = 1.0 - smoothstep(-in.half_px, in.half_px, d);\n"
+     "    } else {\n"
+     "        float d = sdRoundedBox(in.local, in.half_size, in.radius);\n"
+     "        if (in.kind == 1u) {\n"
+     "            float d_in = sdRoundedBox(in.local,\n"
+     "                                      max(in.half_size - in.stroke, 0.0),\n"
+     "                                      max(in.radius - in.stroke, 0.0));\n"
+     "            d = max(d, -d_in);\n"
+     "        }\n"
+     "        cov = 1.0 - smoothstep(-in.half_px, in.half_px, d);\n"
+     "    }\n"
+     "    if (cov <= 0.0) discard_fragment();\n"
+     "    return float4(in.col.rgb, in.col.a * cov);\n"
      "}\n";
 
 static BOOL initMetal(void) {
-    initTrigTable();
     gMTLDevice = MTLCreateSystemDefaultDevice();
     if (!gMTLDevice) {
         fprintf(stderr, "markee: failed to create Metal device\n");
         return NO;
     }
 
-    gSampleCount = [gMTLDevice supportsTextureSampleCount:4] ? 4 : 1;
     gMTLQueue = [gMTLDevice newCommandQueue];
     if (!gMTLQueue) return NO;
 
@@ -174,7 +237,7 @@ static BOOL initMetal(void) {
     MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
     desc.vertexFunction = vs;
     desc.fragmentFunction = fs;
-    desc.rasterSampleCount = gSampleCount;
+    desc.rasterSampleCount = 1;
 
     MTLRenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[0];
     att.pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -211,8 +274,7 @@ static void ensureMetalSurface(void) {
     if (pw < 1) pw = 1;
     if (ph < 1) ph = 1;
 
-    if (pw == gBackingW && ph == gBackingH && fabs(scale - gBackingScale) < 0.001 &&
-        (gSampleCount == 1 || gMSAATex != nil)) {
+    if (pw == gBackingW && ph == gBackingH && fabs(scale - gBackingScale) < 0.001) {
         return;
     }
 
@@ -222,74 +284,45 @@ static void ensureMetalSurface(void) {
 
     gMetalLayer.contentsScale = scale;
     gMetalLayer.drawableSize = CGSizeMake((CGFloat)pw, (CGFloat)ph);
-
-    if (gSampleCount > 1) {
-        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                      width:(NSUInteger)pw
-                                                                                     height:(NSUInteger)ph
-                                                                                  mipmapped:NO];
-        td.textureType = MTLTextureType2DMultisample;
-        td.sampleCount = gSampleCount;
-        td.storageMode = MTLStorageModePrivate;
-        td.usage = MTLTextureUsageRenderTarget;
-        gMSAATex = [gMTLDevice newTextureWithDescriptor:td];
-    } else {
-        gMSAATex = nil;
-    }
     gSurfaceDirty = YES;
 }
 
-static void ensureVertCapacity(size_t extra) {
+static void ensureShapeCapacity(void) {
     if (!gMTLDevice) return;
-    size_t need = gActiveVertCount + extra;
-    if (need <= gActiveVertCap && gActiveVerts) return;
+    size_t need = gActiveShapeCount + 1U;
+    if (need <= gActiveShapeCap && gActiveShapes) return;
 
-    size_t nextCap = gActiveVertCap ? gActiveVertCap : 131072U;
+    size_t nextCap = gActiveShapeCap ? gActiveShapeCap : 8192U;
     while (nextCap < need) {
         nextCap *= 2U;
     }
 
-    id<MTLBuffer> newBuf = [gMTLDevice newBufferWithLength:nextCap * sizeof(MkVertex)
+    id<MTLBuffer> newBuf = [gMTLDevice newBufferWithLength:nextCap * sizeof(MkShape)
                                                    options:MTLResourceStorageModeShared];
     if (!newBuf) return;
 
-    MkVertex *newPtr = (MkVertex *)newBuf.contents;
-    if (gActiveVerts && gActiveVertCount > 0) {
-        memcpy(newPtr, gActiveVerts, gActiveVertCount * sizeof(MkVertex));
+    MkShape *newPtr = (MkShape *)newBuf.contents;
+    if (gActiveShapes && gActiveShapeCount > 0) {
+        memcpy(newPtr, gActiveShapes, gActiveShapeCount * sizeof(MkShape));
     }
 
-    gVertBuffers[gFrameSlot] = newBuf;
-    gVertCaps[gFrameSlot] = nextCap;
-    gActiveVerts = newPtr;
-    gActiveVertCap = nextCap;
+    gShapeBuffers[gFrameSlot] = newBuf;
+    gShapeCaps[gFrameSlot] = nextCap;
+    gActiveShapes = newPtr;
+    gActiveShapeCap = nextCap;
 }
 
-static inline void emitTri(float x0, float y0, MkColor c0,
-                           float x1, float y1, MkColor c1,
-                           float x2, float y2, MkColor c2) {
-    if (gActiveVertCount + 3 > gActiveVertCap) ensureVertCapacity(3);
-    if (!gActiveVerts || gActiveVertCount + 3 > gActiveVertCap) return;
-    MkVertex *v = &gActiveVerts[gActiveVertCount];
-    v[0] = (MkVertex){x0, y0, c0.r, c0.g, c0.b, c0.a};
-    v[1] = (MkVertex){x1, y1, c1.r, c1.g, c1.b, c1.a};
-    v[2] = (MkVertex){x2, y2, c2.r, c2.g, c2.b, c2.a};
-    gActiveVertCount += 3;
-}
-
-static inline void emitQuad(float x0, float y0, MkColor c0,
-                            float x1, float y1, MkColor c1,
-                            float x2, float y2, MkColor c2,
-                            float x3, float y3, MkColor c3) {
-    if (gActiveVertCount + 6 > gActiveVertCap) ensureVertCapacity(6);
-    if (!gActiveVerts || gActiveVertCount + 6 > gActiveVertCap) return;
-    MkVertex *v = &gActiveVerts[gActiveVertCount];
-    v[0] = (MkVertex){x0, y0, c0.r, c0.g, c0.b, c0.a};
-    v[1] = (MkVertex){x1, y1, c1.r, c1.g, c1.b, c1.a};
-    v[2] = (MkVertex){x2, y2, c2.r, c2.g, c2.b, c2.a};
-    v[3] = (MkVertex){x0, y0, c0.r, c0.g, c0.b, c0.a};
-    v[4] = (MkVertex){x2, y2, c2.r, c2.g, c2.b, c2.a};
-    v[5] = (MkVertex){x3, y3, c3.r, c3.g, c3.b, c3.a};
-    gActiveVertCount += 6;
+static inline void emitShape(float cx, float cy, float hx, float hy,
+                             float radius, float stroke,
+                             MkColor c0, MkColor c1, MkShapeKind kind) {
+    if (gActiveShapeCount + 1 > gActiveShapeCap) ensureShapeCapacity();
+    if (!gActiveShapes || gActiveShapeCount + 1 > gActiveShapeCap) return;
+    gActiveShapes[gActiveShapeCount++] = (MkShape){
+        cx, cy, hx, hy, radius, stroke,
+        c0.r, c0.g, c0.b, c0.a,
+        c1.r, c1.g, c1.b, c1.a,
+        (uint32_t)kind
+    };
 }
 
 /* ---- Metal MkCanvas implementation ---- */
@@ -300,7 +333,7 @@ static float roundedRadiusF(float w, float h, float roundness) {
     float maxR = shortSide * 0.5f;
     float r = roundness * maxR;
     if (r > maxR) r = maxR;
-    return r;
+    return r <= 0.01f ? 0.0f : r; /* same plain-rect cutoff as the raylib backend */
 }
 
 static void mtl_clear(void *ctx, MkColor color) {
@@ -310,209 +343,90 @@ static void mtl_clear(void *ctx, MkColor color) {
                                     ((double)color.g / 255.0) * a,
                                     ((double)color.b / 255.0) * a,
                                     a);
-    gActiveVertCount = 0;
+    gActiveShapeCount = 0;
 }
 
+/* Flat rects and gradients are deliberately not antialiased: adjacent cells (e.g. CRT scanlines) tile at
+ * fractional edges, and per-edge coverage would leave a seam between them. Integer-aligned edges stay exact. */
 static void mtl_fill_rect(void *ctx, MkRect r, MkColor color) {
     (void)ctx;
     if (r.w <= 0.0f || r.h <= 0.0f || color.a == 0) return;
-    emitQuad(r.x, r.y, color,
-             r.x + r.w, r.y, color,
-             r.x + r.w, r.y + r.h, color,
-             r.x, r.y + r.h, color);
+    emitShape(r.x + r.w * 0.5f, r.y + r.h * 0.5f, r.w * 0.5f, r.h * 0.5f,
+              0.0f, 0.0f, color, color, MK_SHAPE_GRAD_H);
 }
 
 static void mtl_stroke_rect(void *ctx, MkRect r, float thick, MkColor color) {
     (void)ctx;
     if (r.w <= 0.0f || r.h <= 0.0f || thick <= 0.0f || color.a == 0) return;
-    float t = thick;
-    if (t * 2.0f >= r.w || t * 2.0f >= r.h) {
+    if (thick * 2.0f >= r.w || thick * 2.0f >= r.h) {
         mtl_fill_rect(ctx, r, color);
         return;
     }
-    // Top, bottom, left, right inner borders matching Raylib DrawRectangleLinesEx.
-    mtl_fill_rect(ctx, (MkRect){r.x, r.y, r.w, t}, color);
-    mtl_fill_rect(ctx, (MkRect){r.x, r.y + r.h - t, r.w, t}, color);
-    mtl_fill_rect(ctx, (MkRect){r.x, r.y + t, t, r.h - t * 2.0f}, color);
-    mtl_fill_rect(ctx, (MkRect){r.x + r.w - t, r.y + t, t, r.h - t * 2.0f}, color);
+    emitShape(r.x + r.w * 0.5f, r.y + r.h * 0.5f, r.w * 0.5f, r.h * 0.5f,
+              0.0f, thick, color, color, MK_SHAPE_STROKE);
 }
 
 static void mtl_fill_rounded_rect(void *ctx, MkRect r, float roundness, int segments, MkColor color) {
     (void)ctx;
+    (void)segments;
     if (r.w <= 0.0f || r.h <= 0.0f || color.a == 0) return;
     float rad = roundedRadiusF(r.w, r.h, roundness);
-    if (rad <= 0.01f) {
+    if (rad <= 0.0f) {
         mtl_fill_rect(ctx, r, color);
         return;
     }
-    int seg = segments < 4 ? 4 : (segments > 24 ? 24 : segments);
-    float cx = r.x + r.w * 0.5f;
-    float cy = r.y + r.h * 0.5f;
-
-    // 4 corner centers: TR, BR, BL, TL in clockwise screen order (Y down).
-    float ccx[4] = {r.x + r.w - rad, r.x + r.w - rad, r.x + rad, r.x + rad};
-    float ccy[4] = {r.y + rad, r.y + r.h - rad, r.y + r.h - rad, r.y + rad};
-    float a0[4]  = {-MK_PI_F * 0.5f, 0.0f, MK_PI_F * 0.5f, MK_PI_F};
-    float step   = (MK_PI_F * 0.5f) / (float)seg;
-
-    int totalPts = 4 * (seg + 1);
-    ensureVertCapacity((size_t)totalPts * 3U);
-
-    float firstX = 0.0f, firstY = 0.0f;
-    float prevX = 0.0f, prevY = 0.0f;
-    bool havePrev = false;
-
-    for (int corner = 0; corner < 4; corner++) {
-        for (int i = 0; i <= seg; i++) {
-            float ang = a0[corner] + step * (float)i;
-            float px = ccx[corner] + cosf(ang) * rad;
-            float py = ccy[corner] + sinf(ang) * rad;
-            if (!havePrev) {
-                firstX = px;
-                firstY = py;
-                havePrev = true;
-            } else {
-                emitTri(cx, cy, color, prevX, prevY, color, px, py, color);
-            }
-            prevX = px;
-            prevY = py;
-        }
-    }
-    if (havePrev) {
-        emitTri(cx, cy, color, prevX, prevY, color, firstX, firstY, color);
-    }
+    emitShape(r.x + r.w * 0.5f, r.y + r.h * 0.5f, r.w * 0.5f, r.h * 0.5f,
+              rad, 0.0f, color, color, MK_SHAPE_RRECT);
 }
 
 static void mtl_stroke_rounded_rect(void *ctx, MkRect r, float roundness, int segments, float thick, MkColor color) {
-    (void)ctx;
     if (r.w <= 0.0f || r.h <= 0.0f || thick <= 0.0f || color.a == 0) return;
-    float rad = roundedRadiusF(r.w, r.h, roundness);
-    if (rad <= 0.01f) {
-        mtl_stroke_rect(ctx, r, thick, color);
-        return;
-    }
     if (thick * 2.0f >= r.w || thick * 2.0f >= r.h) {
         mtl_fill_rounded_rect(ctx, r, roundness, segments, color);
         return;
     }
-
-    int seg = segments < 4 ? 4 : (segments > 24 ? 24 : segments);
-    float innerRad = rad - thick;
-    if (innerRad < 0.0f) innerRad = 0.0f;
-
-    float occx[4] = {r.x + r.w - rad, r.x + r.w - rad, r.x + rad, r.x + rad};
-    float occy[4] = {r.y + rad, r.y + r.h - rad, r.y + r.h - rad, r.y + rad};
-    float iccx[4] = {r.x + r.w - thick - innerRad, r.x + r.w - thick - innerRad,
-                     r.x + thick + innerRad, r.x + thick + innerRad};
-    float iccy[4] = {r.y + thick + innerRad, r.y + r.h - thick - innerRad,
-                     r.y + r.h - thick - innerRad, r.y + thick + innerRad};
-    float a0[4]   = {-MK_PI_F * 0.5f, 0.0f, MK_PI_F * 0.5f, MK_PI_F};
-    float step    = (MK_PI_F * 0.5f) / (float)seg;
-
-    int totalSteps = 4 * (seg + 1);
-    ensureVertCapacity((size_t)totalSteps * 6U);
-
-    float firstOX = 0.0f, firstOY = 0.0f, firstIX = 0.0f, firstIY = 0.0f;
-    float prevOX = 0.0f, prevOY = 0.0f, prevIX = 0.0f, prevIY = 0.0f;
-    bool havePrev = false;
-
-    for (int corner = 0; corner < 4; corner++) {
-        for (int i = 0; i <= seg; i++) {
-            float ang = a0[corner] + step * (float)i;
-            float ca = cosf(ang);
-            float sa = sinf(ang);
-            float ox = occx[corner] + ca * rad;
-            float oy = occy[corner] + sa * rad;
-            float ix = iccx[corner] + ca * innerRad;
-            float iy = iccy[corner] + sa * innerRad;
-            if (!havePrev) {
-                firstOX = ox; firstOY = oy;
-                firstIX = ix; firstIY = iy;
-                havePrev = true;
-            } else {
-                emitQuad(prevOX, prevOY, color, ox, oy, color, ix, iy, color, prevIX, prevIY, color);
-            }
-            prevOX = ox; prevOY = oy;
-            prevIX = ix; prevIY = iy;
-        }
-    }
-    if (havePrev) {
-        emitQuad(prevOX, prevOY, color, firstOX, firstOY, color, firstIX, firstIY, color, prevIX, prevIY, color);
-    }
+    float rad = roundedRadiusF(r.w, r.h, roundness);
+    emitShape(r.x + r.w * 0.5f, r.y + r.h * 0.5f, r.w * 0.5f, r.h * 0.5f,
+              rad, thick, color, color, MK_SHAPE_STROKE);
 }
 
 static void mtl_fill_gradient_h(void *ctx, int x, int y, int w, int h, MkColor left, MkColor right) {
     (void)ctx;
-    if (w <= 0 || h <= 0) return;
-    float fx = (float)x, fy = (float)y, fw = (float)w, fh = (float)h;
-    emitQuad(fx, fy, left,
-             fx + fw, fy, right,
-             fx + fw, fy + fh, right,
-             fx, fy + fh, left);
+    if (w <= 0 || h <= 0 || (left.a == 0 && right.a == 0)) return;
+    float hw = (float)w * 0.5f;
+    float hh = (float)h * 0.5f;
+    emitShape((float)x + hw, (float)y + hh, hw, hh, 0.0f, 0.0f, left, right, MK_SHAPE_GRAD_H);
 }
 
 static void mtl_fill_gradient_v(void *ctx, int x, int y, int w, int h, MkColor top, MkColor bottom) {
     (void)ctx;
-    if (w <= 0 || h <= 0) return;
-    float fx = (float)x, fy = (float)y, fw = (float)w, fh = (float)h;
-    emitQuad(fx, fy, top,
-             fx + fw, fy, top,
-             fx + fw, fy + fh, bottom,
-             fx, fy + fh, bottom);
+    if (w <= 0 || h <= 0 || (top.a == 0 && bottom.a == 0)) return;
+    float hw = (float)w * 0.5f;
+    float hh = (float)h * 0.5f;
+    emitShape((float)x + hw, (float)y + hh, hw, hh, 0.0f, 0.0f, top, bottom, MK_SHAPE_GRAD_V);
 }
 
 static void mtl_fill_circle(void *ctx, float cx, float cy, float radius, MkColor color) {
     (void)ctx;
     if (radius <= 0.0f || color.a == 0) return;
-    ensureVertCapacity(MK_CIRCLE_SEGS * 3U);
-    float px = cx + gUnitCos[0] * radius;
-    float py = cy + gUnitSin[0] * radius;
-    for (int i = 1; i <= MK_CIRCLE_SEGS; i++) {
-        float nx = cx + gUnitCos[i] * radius;
-        float ny = cy + gUnitSin[i] * radius;
-        emitTri(cx, cy, color, px, py, color, nx, ny, color);
-        px = nx;
-        py = ny;
-    }
+    emitShape(cx, cy, radius, radius, radius, 0.0f, color, color, MK_SHAPE_RRECT);
 }
 
 static void mtl_stroke_circle(void *ctx, float cx, float cy, float radius, MkColor color) {
     (void)ctx;
     if (radius <= 0.0f || color.a == 0) return;
     float rOut = radius + 0.5f;
-    float rIn = radius - 0.5f;
-    if (rIn < 0.0f) rIn = 0.0f;
-    ensureVertCapacity(MK_CIRCLE_SEGS * 6U);
-    float pox = cx + gUnitCos[0] * rOut;
-    float poy = cy + gUnitSin[0] * rOut;
-    float pix = cx + gUnitCos[0] * rIn;
-    float piy = cy + gUnitSin[0] * rIn;
-    for (int i = 1; i <= MK_CIRCLE_SEGS; i++) {
-        float nox = cx + gUnitCos[i] * rOut;
-        float noy = cy + gUnitSin[i] * rOut;
-        float nix = cx + gUnitCos[i] * rIn;
-        float niy = cy + gUnitSin[i] * rIn;
-        emitQuad(pox, poy, color, nox, noy, color, nix, niy, color, pix, piy, color);
-        pox = nox; poy = noy;
-        pix = nix; piy = niy;
+    if (radius <= 0.5f) {
+        emitShape(cx, cy, rOut, rOut, rOut, 0.0f, color, color, MK_SHAPE_RRECT);
+        return;
     }
+    emitShape(cx, cy, rOut, rOut, rOut, 1.0f, color, color, MK_SHAPE_STROKE);
 }
 
 static void mtl_fill_ellipse(void *ctx, int cx, int cy, float rx, float ry, MkColor color) {
     (void)ctx;
     if (rx <= 0.0f || ry <= 0.0f || color.a == 0) return;
-    float fcx = (float)cx;
-    float fcy = (float)cy;
-    ensureVertCapacity(MK_CIRCLE_SEGS * 3U);
-    float px = fcx + gUnitCos[0] * rx;
-    float py = fcy + gUnitSin[0] * ry;
-    for (int i = 1; i <= MK_CIRCLE_SEGS; i++) {
-        float nx = fcx + gUnitCos[i] * rx;
-        float ny = fcy + gUnitSin[i] * ry;
-        emitTri(fcx, fcy, color, px, py, color, nx, ny, color);
-        px = nx;
-        py = ny;
-    }
+    emitShape((float)cx, (float)cy, rx, ry, 0.0f, 0.0f, color, color, MK_SHAPE_ELLIPSE);
 }
 
 static void mtl_draw_line(void *ctx, float x1, float y1, float x2, float y2, float thick, MkColor color) {
@@ -520,15 +434,9 @@ static void mtl_draw_line(void *ctx, float x1, float y1, float x2, float y2, flo
     if (thick <= 0.0f || color.a == 0) return;
     float dx = x2 - x1;
     float dy = y2 - y1;
-    float len = hypotf(dx, dy);
-    if (len <= 1e-6f) return;
-    float hw = thick * 0.5f;
-    float nx = (-dy / len) * hw;
-    float ny = (dx / len) * hw;
-    emitQuad(x1 + nx, y1 + ny, color,
-             x2 + nx, y2 + ny, color,
-             x2 - nx, y2 - ny, color,
-             x1 - nx, y1 - ny, color);
+    if (dx * dx + dy * dy <= 1e-12f) return;
+    emitShape((x1 + x2) * 0.5f, (y1 + y2) * 0.5f, dx * 0.5f, dy * 0.5f,
+              thick * 0.5f, 0.0f, color, color, MK_SHAPE_LINE);
 }
 
 static const MkCanvas gMetalCanvas = {
@@ -987,13 +895,12 @@ void mk_win_close(void) {
             }
         }
         for (int i = 0; i < MK_METAL_FRAMES_IN_FLIGHT; i++) {
-            gVertBuffers[i] = nil;
-            gVertCaps[i] = 0;
+            gShapeBuffers[i] = nil;
+            gShapeCaps[i] = 0;
         }
-        gActiveVerts = NULL;
-        gActiveVertCount = 0;
-        gActiveVertCap = 0;
-        gMSAATex = nil;
+        gActiveShapes = NULL;
+        gActiveShapeCount = 0;
+        gActiveShapeCap = 0;
         gMetalLayer = nil;
         gMTLPipeline = nil;
         gMTLQueue = nil;
@@ -1196,9 +1103,9 @@ void mk_win_begin_frame(void) {
             dispatch_semaphore_wait(gFrameSem, DISPATCH_TIME_FOREVER);
             gSlotAcquired = YES;
         }
-        gActiveVertCount = 0;
-        gActiveVertCap = gVertCaps[gFrameSlot];
-        gActiveVerts = gVertBuffers[gFrameSlot] ? (MkVertex *)gVertBuffers[gFrameSlot].contents : NULL;
+        gActiveShapeCount = 0;
+        gActiveShapeCap = gShapeCaps[gFrameSlot];
+        gActiveShapes = gShapeBuffers[gFrameSlot] ? (MkShape *)gShapeBuffers[gFrameSlot].contents : NULL;
         gClearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
         gFrameDrawn = YES;
     }
@@ -1235,27 +1142,21 @@ static void submitMetalFrame(void) {
     MTLRenderPassColorAttachmentDescriptor *att = pass.colorAttachments[0];
     att.clearColor = gClearColor;
     att.loadAction = MTLLoadActionClear;
-    if (gSampleCount > 1 && gMSAATex &&
-        gMSAATex.width == drawable.texture.width &&
-        gMSAATex.height == drawable.texture.height) {
-        att.texture = gMSAATex;
-        att.resolveTexture = drawable.texture;
-        att.storeAction = MTLStoreActionMultisampleResolve;
-    } else {
-        att.texture = drawable.texture;
-        att.storeAction = MTLStoreActionStore;
-    }
+    att.texture = drawable.texture;
+    att.storeAction = MTLStoreActionStore;
 
     id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
     if (enc) {
-        if (gActiveVertCount > 0 && gVertBuffers[gFrameSlot] && gLogicalW > 0 && gLogicalH > 0) {
-            float viewport[2] = {(float)gLogicalW, (float)gLogicalH};
+        if (gActiveShapeCount > 0 && gShapeBuffers[gFrameSlot] && gLogicalW > 0 && gLogicalH > 0) {
+            float scale = gBackingScale > 0.0 ? (float)gBackingScale : 1.0f;
+            float uniforms[4] = {(float)gLogicalW, (float)gLogicalH, 0.5f / scale, 0.0f};
             [enc setRenderPipelineState:gMTLPipeline];
-            [enc setVertexBuffer:gVertBuffers[gFrameSlot] offset:0 atIndex:0];
-            [enc setVertexBytes:viewport length:sizeof(viewport) atIndex:1];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangle
+            [enc setVertexBuffer:gShapeBuffers[gFrameSlot] offset:0 atIndex:0];
+            [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
                     vertexStart:0
-                    vertexCount:(NSUInteger)gActiveVertCount];
+                    vertexCount:4
+                  instanceCount:(NSUInteger)gActiveShapeCount];
         }
         [enc endEncoding];
     }
@@ -1351,3 +1252,106 @@ uint8_t *mk_win_offscreen_end_readback(MkOffscreenTarget *rt, int *out_w, int *o
 void mk_win_offscreen_free_pixels(uint8_t *pixels) {
     free(pixels);
 }
+
+#ifdef MK_METAL_SELFTEST
+/* Headless Metal shader & SDF rendering self-test (tests/test_metal.m only; tears down global Metal state). */
+int mk_macos_metal_selftest(void) {
+    @autoreleasepool {
+        if (!MTLCreateSystemDefaultDevice()) {
+            printf("[SKIP] Metal SDF shader & offscreen render (no Metal device)\n");
+            return 0;
+        }
+        if (!initMetal()) return 1;
+
+        const int W = 256, H = 64;
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                      width:W height:H mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget;
+        td.storageMode = MTLStorageModeShared;
+        id<MTLTexture> tex = [gMTLDevice newTextureWithDescriptor:td];
+        if (!tex) return 1;
+
+        gActiveShapeCount = 0;
+        gActiveShapeCap = gShapeCaps[0];
+        gActiveShapes = gShapeBuffers[0] ? (MkShape *)gShapeBuffers[0].contents : NULL;
+        gFrameSlot = 0;
+
+        const MkCanvas *C = &gMetalCanvas;
+        C->clear(NULL, MK_COLOR_BLANK);
+        /* 0: circle; 1: stroked circle; 2: 1x edge-on flipdot ellipse (rx=0.6, ry=14);
+         * 3: two touching flat rects at fractional x=129.5 (no seam);
+         * 4: horizontal & vertical gradients; 5: diagonal line. */
+        C->fill_circle(NULL, 24.0f, 32.0f, 12.0f, (MkColor){255, 0, 0, 255});
+        C->stroke_circle(NULL, 64.5f, 32.5f, 12.0f, (MkColor){0, 255, 0, 255});
+        C->fill_ellipse(NULL, 104, 32, 0.6f, 14.0f, (MkColor){230, 220, 40, 255});
+        C->fill_rect(NULL, (MkRect){119.5f, 20.0f, 10.0f, 24.0f}, (MkColor){255, 255, 255, 255});
+        C->fill_rect(NULL, (MkRect){129.5f, 20.0f, 10.0f, 24.0f}, (MkColor){255, 255, 255, 255});
+        C->fill_gradient_h(NULL, 148, 20, 32, 24, (MkColor){0, 0, 255, 255}, (MkColor){255, 255, 255, 255});
+        C->fill_gradient_v(NULL, 188, 16, 20, 32, (MkColor){255, 0, 0, 255}, (MkColor){255, 0, 0, 0});
+        C->draw_line(NULL, 220.0f, 16.0f, 244.0f, 48.0f, 3.0f, (MkColor){0, 255, 255, 255});
+
+        id<MTLCommandBuffer> cb = [gMTLQueue commandBuffer];
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = tex;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = gClearColor;
+
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+        float uniforms[4] = {(float)W, (float)H, 0.5f, 0.0f}; /* 1x backing scale */
+        [enc setRenderPipelineState:gMTLPipeline];
+        [enc setVertexBuffer:gShapeBuffers[0] offset:0 atIndex:0];
+        [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:gActiveShapeCount];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+
+        uint8_t *px = malloc((size_t)W * (size_t)H * 4U);
+        int ok = (px != NULL);
+        if (ok) {
+            [tex getBytes:px bytesPerRow:(NSUInteger)W * 4U fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+            #define SELFTEST_PX(x, y) (&px[((y) * W + (x)) * 4]) /* BGRA */
+            if (!(SELFTEST_PX(24, 32)[2] == 255 && SELFTEST_PX(12, 20)[3] == 0)) {
+                fprintf(stderr, "[FAIL] Metal circle\n"); ok = 0;
+            }
+            if (!(SELFTEST_PX(64, 32)[3] == 0 && SELFTEST_PX(76, 32)[1] == 255)) {
+                fprintf(stderr, "[FAIL] Metal stroke_circle\n"); ok = 0;
+            }
+            if (!(SELFTEST_PX(103, 32)[3] > 120 && SELFTEST_PX(104, 32)[3] > 120 &&
+                  SELFTEST_PX(104, 32)[2] > 120 && SELFTEST_PX(100, 32)[3] == 0)) {
+                fprintf(stderr, "[FAIL] Metal 1x edge-on flipdot ellipse\n"); ok = 0;
+            }
+            if (!(SELFTEST_PX(129, 32)[2] == 255 && SELFTEST_PX(130, 32)[2] == 255)) {
+                fprintf(stderr, "[FAIL] Metal touching flat rects seam\n"); ok = 0;
+            }
+            if (!(SELFTEST_PX(149, 32)[0] == 255 && SELFTEST_PX(179, 32)[2] > 230)) {
+                fprintf(stderr, "[FAIL] Metal fill_gradient_h\n"); ok = 0;
+            }
+            if (!(SELFTEST_PX(198, 17)[3] > 230 && SELFTEST_PX(198, 47)[3] < 20)) {
+                fprintf(stderr, "[FAIL] Metal fill_gradient_v\n"); ok = 0;
+            }
+            if (!(SELFTEST_PX(232, 32)[0] == 255 && SELFTEST_PX(232, 32)[1] == 255 && SELFTEST_PX(220, 48)[3] == 0)) {
+                fprintf(stderr, "[FAIL] Metal draw_line\n"); ok = 0;
+            }
+            #undef SELFTEST_PX
+            free(px);
+        }
+
+        for (int i = 0; i < MK_METAL_FRAMES_IN_FLIGHT; i++) {
+            gShapeBuffers[i] = nil;
+            gShapeCaps[i] = 0;
+        }
+        gActiveShapes = NULL;
+        gActiveShapeCount = 0;
+        gActiveShapeCap = 0;
+        gMTLPipeline = nil;
+        gMTLQueue = nil;
+        gMTLDevice = nil;
+        gFrameSem = nil;
+
+        if (ok) printf("[PASS] Metal SDF shader compilation & offscreen shape rendering\n");
+        return ok ? 0 : 1;
+    }
+}
+#endif /* MK_METAL_SELFTEST */

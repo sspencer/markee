@@ -31,8 +31,10 @@ typedef struct {
 typedef struct MkCanvas {
     void *ctx;
     void (*clear)(void *ctx, MkColor color);
+    /* Flat rects and gradients may have hard (non-antialiased) edges, so adjacent cells tile without seams. */
     void (*fill_rect)(void *ctx, MkRect r, MkColor color);
     void (*stroke_rect)(void *ctx, MkRect r, float thick, MkColor color);
+    /* segments is advisory: tessellating backends use it per corner; SDF backends (Metal) ignore it. */
     void (*fill_rounded_rect)(void *ctx, MkRect r, float roundness, int segments, MkColor color);
     void (*stroke_rounded_rect)(void *ctx, MkRect r, float roundness, int segments, float thick, MkColor color);
     void (*fill_gradient_h)(void *ctx, int x, int y, int w, int h, MkColor left, MkColor right);

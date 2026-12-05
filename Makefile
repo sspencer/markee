@@ -142,9 +142,20 @@ $(BUILD_DIR):
 run: $(TARGET)
 	./$(TARGET)
 
+ifeq ($(UNAME_S),Darwin)
+# Recompiles the backend with MK_METAL_SELFTEST so the selftest never ships in the markee binary.
+$(BUILD_DIR)/test_metal: $(CORE_OBJS) $(BUILD_DIR)/macos_ui.o $(SRC_DIR)/backend_macos.m $(TEST_DIR)/test_metal.m | $(BUILD_DIR)
+	$(CC) $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -fobjc-arc -DMK_METAL_SELFTEST -o $@ $(TEST_DIR)/test_metal.m $(SRC_DIR)/backend_macos.m $(CORE_OBJS) $(BUILD_DIR)/macos_ui.o $(CORE_LDLIBS)
+
+test: $(TEST_TARGET) $(BUILD_DIR)/test_metal
+	./$(TEST_TARGET)
+	./$(BUILD_DIR)/test_metal
+	python3 -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
+else
 test: $(TEST_TARGET)
 	./$(TEST_TARGET)
 	python3 -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
+endif
 
 $(SAN_TARGET): $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c
 	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR) -o $@ $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(CORE_LDLIBS)
