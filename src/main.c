@@ -1288,6 +1288,8 @@ int main(int argc, char **argv) {
             if (was_dragging && !now_dragging && snap_to_edges) {
                 macos_ui_snap_to_edges(layout.body_x, layout.body_y, layout.body_w, layout.body_h);
             }
+#else
+            (void)was_dragging; /* edge snapping is macOS-only */
 #endif
             was_dragging = now_dragging;
             if (resize_done) {

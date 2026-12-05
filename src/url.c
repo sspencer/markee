@@ -13,6 +13,14 @@ static void set_err(char *buf, size_t size, const char *msg) {
     if (buf && size > 0) snprintf(buf, size, "%s", msg ? msg : "invalid URL");
 }
 
+/* Truncating copy; snprintf("%s") here trips gcc -Wformat-truncation under -Werror. */
+static void copy_trunc(char *dst, size_t size, const char *src) {
+    size_t n = strlen(src);
+    if (n >= size) n = size - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 static int hex_val(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -175,7 +183,7 @@ bool markee_url_dispatch(const char *url, const MarkeeUrlTarget *target,
     if (strcasecmp(action, "brightness") == 0) {
         char val[16] = {0};
         if (!query_param(query, qlen, "value", val, sizeof(val))) {
-            snprintf(val, sizeof(val), "%s", path_arg);
+            copy_trunc(val, sizeof(val), path_arg);
         }
         char *ep = NULL;
         long b = strtol(val, &ep, 10);
@@ -194,7 +202,7 @@ bool markee_url_dispatch(const char *url, const MarkeeUrlTarget *target,
         }
         char val[32] = {0};
         if (!query_param(query, qlen, "value", val, sizeof(val))) {
-            snprintf(val, sizeof(val), "%s", path_arg);
+            copy_trunc(val, sizeof(val), path_arg);
         }
         MarkeePixelShape shape;
         if (!val[0] || !renderer_parse_pixel_shape(val, &shape)) {
@@ -212,7 +220,7 @@ bool markee_url_dispatch(const char *url, const MarkeeUrlTarget *target,
         }
         char val[32] = {0};
         if (!query_param(query, qlen, "value", val, sizeof(val))) {
-            snprintf(val, sizeof(val), "%s", path_arg);
+            copy_trunc(val, sizeof(val), path_arg);
         }
         MarkeeCaseTheme theme;
         if (!val[0] || !renderer_parse_case_theme(val, &theme)) {
@@ -227,7 +235,7 @@ bool markee_url_dispatch(const char *url, const MarkeeUrlTarget *target,
         char val[32] = {0};
         if (!query_param(query, qlen, "value", val, sizeof(val)) &&
             !query_param(query, qlen, "color", val, sizeof(val))) {
-            snprintf(val, sizeof(val), "%s", path_arg);
+            copy_trunc(val, sizeof(val), path_arg);
         }
         if (!val[0] || strcasecmp(val, "toggle") == 0) {
             bool en = false;
@@ -312,7 +320,7 @@ bool markee_url_dispatch(const char *url, const MarkeeUrlTarget *target,
         char dur[64] = {0};
         if (!query_param(query, qlen, "duration", dur, sizeof(dur)) &&
             !query_param(query, qlen, "seconds", dur, sizeof(dur))) {
-            snprintf(dur, sizeof(dur), "%s", path_arg);
+            copy_trunc(dur, sizeof(dur), path_arg);
         }
         double secs = 0.0;
         if (!dur[0] || !cli_parse_duration_sec(dur, &secs)) {
