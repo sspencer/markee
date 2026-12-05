@@ -40,7 +40,7 @@ bool audio_trigger_melody(MarkeeAudio *audio, const char *melody, uint8_t volume
                           bool *out_played);
 
 /* Create the alert audio engine.
- * When open_device is true, initializes raylib audio and loads the synthesized sounds.
+ * When open_device is true, initializes the audio output device and loads the synthesized sounds.
  * When open_device is false (e.g. --mute or unit tests), creates a silent engine that still
  * validates and counts alert triggers without touching system audio hardware.
  * Returns NULL only on allocation failure. */
@@ -75,7 +75,7 @@ bool audio_is_ready(const MarkeeAudio *audio);
  * (valid triggers are still counted) or if id is invalid. */
 bool audio_trigger(MarkeeAudio *audio, int id, uint8_t volume);
 
-/* Main-thread tick (60 Hz): drains queued alert triggers and plays them via raylib. */
+/* Main-thread tick (60 Hz): drains queued alert triggers and dispatches playback. */
 void audio_tick(MarkeeAudio *audio);
 
 /* Thread-safe telemetry for /alert status and unit testing. */

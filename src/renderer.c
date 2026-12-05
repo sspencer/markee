@@ -8,221 +8,14 @@
 #include <string.h>
 #include <strings.h>
 
-#if defined(__linux__)
-#include <dlfcn.h>
-#include <errno.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <sys/un.h>
-#include <unistd.h>
-#endif
-
-#include "raylib.h"
-#include "rlgl.h"
+#include "platform_win.h"
 #include "wlayer.h"
 
-#if defined(__linux__)
-/* ISO C11 -Wpedantic-safe dlsym loader (avoids direct void* -> fn ptr cast). */
-static bool linux_load_sym(void *lib, const char *name, void *out_ptr, size_t sz) {
-    void *sym = dlsym(lib, name);
-    if (!sym) return false;
-    memcpy(out_ptr, &sym, sz);
-    return true;
+#define MARKEE_PI 3.14159265358979323846f
+
+static bool point_in_rect(MkVec2 p, MkRect r) {
+    return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 }
-
-typedef struct {
-    char *res_name;
-    char *res_class;
-} MkXClassHint;
-
-typedef int (*fn_x11_error_handler)(void *dpy, void *ev);
-typedef void *(*fn_XOpenDisplay)(const char *name);
-typedef int (*fn_XCloseDisplay)(void *dpy);
-typedef int (*fn_XSetClassHint)(void *dpy, unsigned long win, MkXClassHint *hints);
-typedef int (*fn_XSync)(void *dpy, int discard);
-typedef fn_x11_error_handler (*fn_XSetErrorHandler)(fn_x11_error_handler handler);
-
-static int linux_x11_ignore_error(void *dpy, void *ev) {
-    (void)dpy;
-    (void)ev;
-    return 0;
-}
-
-/* Give X11/XWayland windows a stable WM_CLASS ("markee" / "markee-borderless")
- * instead of GLFW's default of copying the dynamic window title. */
-static void linux_set_x11_wm_class(bool borderless) {
-    const char *disp = getenv("DISPLAY");
-    if (!disp || !*disp) return;
-
-    void *raw = GetWindowHandle();
-    if (!raw) return;
-
-    unsigned long xid = 0;
-    uintptr_t ptr_val = (uintptr_t)raw;
-    if (ptr_val <= 0x1fffffffUL) {
-        /* Older raylib builds returned the X11 Window XID directly as void*. */
-        xid = (unsigned long)ptr_val;
-    } else {
-        /* raylib 5.5+/6.x returns &static_x11_window on X11. */
-        memcpy(&xid, raw, sizeof(xid));
-    }
-    /* X11 Resource IDs are 29-bit non-zero integers; reject non-X11 handles (e.g. wl_surface*). */
-    if (xid == 0 || xid > 0x1fffffffUL) return;
-
-    void *lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
-    if (!lib) return;
-
-    fn_XOpenDisplay p_open = NULL;
-    fn_XCloseDisplay p_close = NULL;
-    fn_XSetClassHint p_set_class = NULL;
-    fn_XSync p_sync = NULL;
-    fn_XSetErrorHandler p_set_err = NULL;
-
-    if (linux_load_sym(lib, "XOpenDisplay", &p_open, sizeof(p_open)) &&
-        linux_load_sym(lib, "XCloseDisplay", &p_close, sizeof(p_close)) &&
-        linux_load_sym(lib, "XSetClassHint", &p_set_class, sizeof(p_set_class)) &&
-        linux_load_sym(lib, "XSync", &p_sync, sizeof(p_sync)) &&
-        linux_load_sym(lib, "XSetErrorHandler", &p_set_err, sizeof(p_set_err))) {
-        void *dpy = p_open(NULL);
-        if (dpy) {
-            char res_name[] = "markee";
-            char res_class_normal[] = "markee";
-            char res_class_borderless[] = "markee-borderless";
-            MkXClassHint hint = {
-                .res_name = res_name,
-                .res_class = borderless ? res_class_borderless : res_class_normal,
-            };
-            fn_x11_error_handler prev_err = p_set_err(linux_x11_ignore_error);
-            (void)p_set_class(dpy, xid, &hint);
-            (void)p_sync(dpy, 0);
-            (void)p_set_err(prev_err);
-            (void)p_close(dpy);
-        }
-    }
-
-    (void)dlclose(lib);
-}
-
-static bool linux_hyprland_ipc_once(const char *sock_path, const char *cmd,
-                                    char *resp, size_t resp_cap) {
-    if (!sock_path || !*sock_path || !cmd || !*cmd) return false;
-
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    if (strlen(sock_path) >= sizeof(addr.sun_path)) return false;
-    addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
-
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return false;
-
-    struct timeval tv = {.tv_sec = 0, .tv_usec = 200000};
-    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        close(fd);
-        return false;
-    }
-
-    size_t len = strlen(cmd);
-    size_t off = 0;
-    while (off < len) {
-        ssize_t nw = write(fd, cmd + off, len - off);
-        if (nw < 0) {
-            if (errno == EINTR) continue;
-            close(fd);
-            return false;
-        }
-        off += (size_t)nw;
-    }
-
-    size_t total = 0;
-    if (resp && resp_cap > 0) {
-        while (total + 1 < resp_cap) {
-            ssize_t nr = read(fd, resp + total, resp_cap - 1 - total);
-            if (nr < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            if (nr == 0) break;
-            total += (size_t)nr;
-        }
-        resp[total] = '\0';
-    }
-    close(fd);
-    return total > 0;
-}
-
-static bool linux_hyprland_ipc(const char *cmd, char *resp, size_t resp_cap) {
-    const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
-    if (!sig || !*sig) return false;
-
-    char path[256];
-    const char *xdg = getenv("XDG_RUNTIME_DIR");
-    if (xdg && *xdg) {
-        int n = snprintf(path, sizeof(path), "%s/hypr/%s/.socket.sock", xdg, sig);
-        if (n > 0 && (size_t)n < sizeof(path) &&
-            linux_hyprland_ipc_once(path, cmd, resp, resp_cap)) {
-            return true;
-        }
-    }
-
-    int n = snprintf(path, sizeof(path), "/tmp/hypr/%s/.socket.sock", sig);
-    if (n > 0 && (size_t)n < sizeof(path)) {
-        return linux_hyprland_ipc_once(path, cmd, resp, resp_cap);
-    }
-    return false;
-}
-
-static int g_hypr_borderless_retries = 0;
-
-/* Hyprland/Omarchy titlebar plugins (e.g. hyprbars) ignore X11 _MOTIF_WM_HINTS on
- * floating XWayland windows. Ask Hyprland directly via IPC to disable decorations,
- * borders, shadows, blur, and inactive dimming for our borderless window.
- * Supports both Hyprland >= 0.57 (Lua dispatchers) and older Hyprland (/setprop). */
-static bool linux_hyprland_apply_borderless(void) {
-    const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
-    if (!sig || !*sig) return true; /* not running under Hyprland */
-
-    long pid = (long)getpid();
-    char cmd[1024];
-    char resp[256];
-
-    /* Hyprland >= 0.57 Lua dispatcher API */
-    int n = snprintf(
-        cmd, sizeof(cmd),
-        "[[BATCH]]"
-        "/dispatch hl.dsp.window.set_prop({ prop = \"decorate\", value = \"0\", window = \"pid:%ld\" });"
-        "/dispatch hl.dsp.window.set_prop({ prop = \"border_size\", value = \"0\", window = \"pid:%ld\" });"
-        "/dispatch hl.dsp.window.set_prop({ prop = \"no_shadow\", value = \"1\", window = \"pid:%ld\" });"
-        "/dispatch hl.dsp.window.set_prop({ prop = \"no_blur\", value = \"1\", window = \"pid:%ld\" });"
-        "/dispatch hl.dsp.window.set_prop({ prop = \"no_dim\", value = \"1\", window = \"pid:%ld\" })",
-        pid, pid, pid, pid, pid);
-    if (n > 0 && (size_t)n < sizeof(cmd) &&
-        linux_hyprland_ipc(cmd, resp, sizeof(resp)) &&
-        strncmp(resp, "ok", 2) == 0) {
-        return true;
-    }
-
-    /* Hyprland < 0.57 legacy IPC */
-    n = snprintf(cmd, sizeof(cmd),
-                 "[[BATCH]]"
-                 "/setprop pid:%ld decorate 0 lock;"
-                 "/setprop pid:%ld border_size 0 lock;"
-                 "/setprop pid:%ld no_shadow 1 lock;"
-                 "/setprop pid:%ld no_blur 1 lock;"
-                 "/setprop pid:%ld no_dim 1 lock",
-                 pid, pid, pid, pid, pid);
-    if (n > 0 && (size_t)n < sizeof(cmd) &&
-        linux_hyprland_ipc(cmd, resp, sizeof(resp)) &&
-        strncmp(resp, "ok", 2) == 0) {
-        return true;
-    }
-
-    return false;
-}
-#endif
 
 static bool g_system_dark_mode = false;
 
@@ -557,7 +350,7 @@ void renderer_apply_borderless_margins(MarkeeLayout *L) {
 /* ---- Wayland layer-shell mode (--layer-shell) ---- */
 
 static MarkeeWLayer *g_layer = NULL;
-static RenderTexture2D g_layer_rt;
+static MkOffscreenTarget *g_layer_rt = NULL;
 static int g_layer_scale = 1;
 static float g_layer_dpi = 0.0f;
 static MarkeeLayerShell g_layer_kind = MARKEE_LAYER_OFF;
@@ -663,8 +456,8 @@ static int layer_protocol_value(MarkeeLayerShell k) {
 }
 
 static void layer_load_target(int lw, int lh) {
-    if (g_layer_rt.id) UnloadRenderTexture(g_layer_rt);
-    g_layer_rt = LoadRenderTexture(lw * g_layer_scale, lh * g_layer_scale);
+    if (g_layer_rt) mk_win_offscreen_destroy(g_layer_rt);
+    g_layer_rt = mk_win_offscreen_create(lw * g_layer_scale, lh * g_layer_scale);
 }
 
 /* Try to open the GUI on a layer surface. False (after a warning) to fall back to a window. */
@@ -699,10 +492,8 @@ static bool layer_init(int width, int height, float zoom, MarkeePixelShape shape
     }
     layer_input_rect(&L, g_layer_scale);
 
-    /* raylib still needs a GL context: a hidden window, never mapped. */
-    SetConfigFlags(FLAG_WINDOW_HIDDEN);
-    InitWindow(64, 64, title);
-    SetTargetFPS(MARKEE_REFRESH_HZ);
+    /* The current offscreen backend still needs a hidden context window, never mapped. */
+    mk_win_init(64, 64, title, MK_WIN_FLAG_HIDDEN, MARKEE_REFRESH_HZ);
 
     /* The scale may have been settled by the surface's first configure/enter events. */
     wlayer_dispatch(wl);
@@ -725,9 +516,9 @@ static bool layer_init(int width, int height, float zoom, MarkeePixelShape shape
 }
 
 bool renderer_frame_begin(MarkeeLayout *L) {
-    if (!g_layer) return !WindowShouldClose();
+    if (!g_layer) return !mk_win_should_close();
     if (!wlayer_dispatch(g_layer)) return false;
-    if (wlayer_key_pressed(g_layer, KEY_ESCAPE)) return false;  /* raylib's exit key, as in a window */
+    if (wlayer_key_pressed(g_layer, MK_KEY_ESCAPE)) return false;  /* exit key, as in a window */
     int s = wlayer_scale(g_layer);
     if (s != g_layer_scale && L) {
         float logical_zoom = L->zoom / (float)g_layer_scale;
@@ -742,52 +533,51 @@ bool renderer_frame_begin(MarkeeLayout *L) {
 }
 
 void renderer_frame_draw(const MarkeeLayout *L, const uint8_t *pixels, uint8_t brightness) {
-    BeginDrawing();
-    if (g_layer && g_layer_rt.id) {
-        BeginTextureMode(g_layer_rt);
-        /* Keep the target premultiplied: color = src*a + dst*(1-a), alpha = a + dst_a*(1-a). */
-        rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA, RL_ONE, RL_ONE_MINUS_SRC_ALPHA,
-                                  RL_FUNC_ADD, RL_FUNC_ADD);
-        BeginBlendMode(BLEND_CUSTOM_SEPARATE);
-        renderer_draw(L, pixels, brightness);
-        EndBlendMode();
-        EndTextureMode();
-        int w = g_layer_rt.texture.width, h = g_layer_rt.texture.height;
-        unsigned char *px = rlReadTexturePixels(g_layer_rt.texture.id, w, h, g_layer_rt.texture.format);
-        if (px) {
-            wlayer_present(g_layer, px, w, h, true);
-            MemFree(px);
+    mk_win_begin_frame();
+    if (g_layer && g_layer_rt) {
+        const MkCanvas *canvas = mk_win_offscreen_begin(g_layer_rt);
+        if (canvas) {
+            renderer_draw_canvas(canvas, L, pixels, brightness, mk_win_get_frame_time(), mk_win_get_time());
+            int w = 0, h = 0;
+            bool bottom_up = true;
+            uint8_t *px = mk_win_offscreen_end_readback(g_layer_rt, &w, &h, &bottom_up);
+            if (px) {
+                wlayer_present(g_layer, px, w, h, bottom_up);
+                mk_win_offscreen_free_pixels(px);
+            }
         }
     } else {
         renderer_draw(L, pixels, brightness);
     }
-    EndDrawing();
+    mk_win_end_frame();
 }
 
 void renderer_close_window(void) {
     if (g_layer) {
-        if (g_layer_rt.id) UnloadRenderTexture(g_layer_rt);
-        memset(&g_layer_rt, 0, sizeof(g_layer_rt));
+        if (g_layer_rt) {
+            mk_win_offscreen_destroy(g_layer_rt);
+            g_layer_rt = NULL;
+        }
         wlayer_destroy(g_layer);
         g_layer = NULL;
     }
-    CloseWindow();
+    mk_win_close();
 }
 
-/* Pointer input from raylib, or from the layer surface (scaled to buffer pixels). */
-static Vector2 in_mouse(void) {
+/* Pointer input from the platform window, or from the layer surface (scaled to buffer pixels). */
+static MkVec2 in_mouse(void) {
     if (g_layer) {
         float x = -1.0f, y = -1.0f;
         wlayer_pointer(g_layer, &x, &y);
-        return (Vector2){x * (float)g_layer_scale, y * (float)g_layer_scale};
+        return (MkVec2){x * (float)g_layer_scale, y * (float)g_layer_scale};
     }
-    return GetMousePosition();
+    return mk_win_mouse_pos();
 }
-static bool in_pressed(int b) { return g_layer ? wlayer_button_pressed(g_layer, b) : IsMouseButtonPressed(b); }
-static bool in_released(int b) { return g_layer ? wlayer_button_released(g_layer, b) : IsMouseButtonReleased(b); }
-bool renderer_key_pressed(int key) { return g_layer ? wlayer_key_pressed(g_layer, key) : IsKeyPressed(key); }
-bool renderer_key_down(int key) { return g_layer ? wlayer_key_down(g_layer, key) : IsKeyDown(key); }
-static Vector2 in_window_pos(void) { return g_layer ? (Vector2){0.0f, 0.0f} : GetWindowPosition(); }
+static bool in_pressed(int b) { return g_layer ? wlayer_button_pressed(g_layer, b) : mk_win_mouse_pressed(b); }
+static bool in_released(int b) { return g_layer ? wlayer_button_released(g_layer, b) : mk_win_mouse_released(b); }
+bool renderer_key_pressed(int key) { return g_layer ? wlayer_key_pressed(g_layer, key) : mk_win_key_pressed(key); }
+bool renderer_key_down(int key) { return g_layer ? wlayer_key_down(g_layer, key) : mk_win_key_down(key); }
+static MkVec2 in_window_pos(void) { return g_layer ? (MkVec2){0.0f, 0.0f} : mk_win_get_position(); }
 
 MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
                                      MarkeePixelShape pixel_shape,
@@ -797,23 +587,21 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
     MarkeeWindowOpts def = {0};
     if (!opts) opts = &def;
 
-    SetTraceLogLevel(LOG_WARNING);
     if (opts->layer_shell != MARKEE_LAYER_OFF) {
         char ltitle[160];
         snprintf(ltitle, sizeof(ltitle), "markee — %dx%d LED Display", width, height);
         MarkeeLayout layered;
         if (layer_init(width, height, zoom, pixel_shape, override_dpi, opts, ltitle, &layered)) return layered;
     }
-    unsigned int flags = FLAG_WINDOW_HIGHDPI | FLAG_MSAA_4X_HINT;
+    unsigned int flags = MK_WIN_FLAG_HIGHDPI | MK_WIN_FLAG_MSAA_4X;
     if (opts->always_on_top) {
-        flags |= FLAG_WINDOW_TOPMOST;
+        flags |= MK_WIN_FLAG_TOPMOST;
     }
     if (opts->borderless) {
-        flags |= FLAG_WINDOW_UNDECORATED | FLAG_WINDOW_TRANSPARENT;
+        flags |= MK_WIN_FLAG_BORDERLESS;
     }
-    SetConfigFlags(flags);
 
-    /* Initial window using fallback DPI so GLFW initializes monitor metrics cleanly */
+    /* Initial window using fallback DPI so the platform initializes monitor metrics cleanly */
     MarkeeLayout initial = renderer_compute_layout(width, height, zoom, pixel_shape, override_dpi, 0, 0);
     initial.borderless = opts->borderless;
     renderer_apply_borderless_margins(&initial);
@@ -822,33 +610,17 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
     snprintf(title, sizeof(title), "markee — %dx%d LED Display (http://%s:%u)",
              width, height, host ? host : MARKEE_DEFAULT_HOST, (unsigned)port);
 
-#if defined(__linux__)
-    /* GLFW's X11 backend only finds the diagonal resize cursors through an Xcursor theme, and it looks one
-     * up only when XCURSOR_THEME (or the Xcursor.theme resource) names it. Hyprland/XWayland sessions
-     * often leave it unset, so SetMouseCursor(MOUSE_CURSOR_RESIZE_NWSE/NESW) fails with GLFW error 65547
-     * "Standard cursor shape unavailable". Fall back to the system "default" theme. */
-    const char *xcursor_theme = getenv("XCURSOR_THEME");
-    if (!xcursor_theme || !*xcursor_theme) {
-        setenv("XCURSOR_THEME", "default", 1);
-    }
-#endif
-    InitWindow(initial.window_w, initial.window_h, title);
-#if defined(__linux__)
-    linux_set_x11_wm_class(opts->borderless);
-#endif
-    SetTargetFPS(MARKEE_REFRESH_HZ);
+    mk_win_init(initial.window_w, initial.window_h, title, flags, MARKEE_REFRESH_HZ);
 
-    int monitor = GetCurrentMonitor();
-    int mon_w = GetMonitorWidth(monitor);
-    int mon_h = GetMonitorHeight(monitor);
-    int phys_w_mm = GetMonitorPhysicalWidth(monitor);
+    int mon_w = 0, mon_h = 0, phys_w_mm = 0;
+    mk_win_get_monitor_info(&mon_w, &mon_h, &phys_w_mm);
 
     MarkeeLayout layout = renderer_compute_layout(width, height, zoom, pixel_shape, override_dpi, mon_w, phys_w_mm);
     layout.borderless = opts->borderless;
     layout.case_theme = opts->case_theme;
     renderer_apply_borderless_margins(&layout);
     if (layout.window_w != initial.window_w || layout.window_h != initial.window_h) {
-        SetWindowSize(layout.window_w, layout.window_h);
+        mk_win_set_size(layout.window_w, layout.window_h);
     }
 
     if (opts->has_position || (mon_w > 0 && mon_h > 0)) {
@@ -869,21 +641,8 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
             renderer_compute_window_position(mon_w, mon_h, layout.window_w, layout.window_h,
                                              opts, &px, &py);
         }
-        SetWindowPosition(px, py);
+        mk_win_set_position(px, py);
     }
-
-#if defined(__linux__)
-    if (opts->borderless) {
-        if (!linux_hyprland_apply_borderless()) {
-            /* XWayland may finish mapping the window a few frames after InitWindow(). */
-            g_hypr_borderless_retries = 60;
-        } else {
-            g_hypr_borderless_retries = 0;
-        }
-    } else {
-        g_hypr_borderless_retries = 0;
-    }
-#endif
 
     printf("Display calibrated: %dx%d LEDs, zoom=%.2fx, pixels=%s, case=%s, monitor=%dx%d (%d mm physical), "
            "logical DPI=%.1f, LED matrix=%.1fx%.1f pts (%.2f\" wide), refresh=%d Hz%s%s\n",
@@ -908,11 +667,7 @@ void renderer_set_always_on_top(bool enabled) {
         wlayer_set_layer(g_layer, layer_protocol_value(k));
         return;
     }
-    if (enabled) {
-        SetWindowState(FLAG_WINDOW_TOPMOST);
-    } else {
-        ClearWindowState(FLAG_WINDOW_TOPMOST);
-    }
+    mk_win_set_topmost(enabled);
 }
 
 bool renderer_set_zoom(MarkeeLayout *L, float new_zoom) {
@@ -922,7 +677,7 @@ bool renderer_set_zoom(MarkeeLayout *L, float new_zoom) {
     if (z > MARKEE_MAX_ZOOM) z = MARKEE_MAX_ZOOM;
     if (fabsf(z - L->zoom) < 0.005f) return false;
 
-    Vector2 wp = GetWindowPosition();
+    MkVec2 wp = mk_win_get_position();
     float cx = wp.x + L->body_x + L->body_w * 0.5f;
     float cy = wp.y + L->body_y + L->body_h * 0.5f;
 
@@ -935,10 +690,10 @@ bool renderer_set_zoom(MarkeeLayout *L, float new_zoom) {
     int nx = (int)roundf(cx - (next.body_x + next.body_w * 0.5f));
     int ny = (int)roundf(cy - (next.body_y + next.body_h * 0.5f));
     if (next.window_w != L->window_w || next.window_h != L->window_h) {
-        SetWindowSize(next.window_w, next.window_h);
+        mk_win_set_size(next.window_w, next.window_h);
     }
     if (nx != (int)roundf(wp.x) || ny != (int)roundf(wp.y)) {
-        SetWindowPosition(nx, ny);
+        mk_win_set_position(nx, ny);
     }
     *L = next;
     return true;
@@ -954,7 +709,7 @@ typedef enum {
     RESIZE_BR
 } ResizeCorner;
 
-static ResizeCorner hit_resize_corner(const MarkeeLayout *L, Vector2 mp) {
+static ResizeCorner hit_resize_corner(const MarkeeLayout *L, MkVec2 mp) {
     if (!L || mp.x < 0.0f || mp.y < 0.0f ||
         mp.x > (float)L->window_w || mp.y > (float)L->window_h) {
         return RESIZE_NONE;
@@ -992,7 +747,7 @@ bool renderer_handle_resize(MarkeeLayout *L, bool *out_finished) {
     static float grab_dx = 0.0f, grab_dy = 0.0f;
     static float unit_body_w = 0.0f, unit_body_h = 0.0f;
     static float start_zoom = 1.0f;
-    static int cur_cursor = MOUSE_CURSOR_DEFAULT;
+    static int cur_cursor = MK_CURSOR_DEFAULT;
 
     if (out_finished) *out_finished = false;
     if (!L || g_layer) {  /* a layer surface is placed by anchors and has no resize handles */
@@ -1000,21 +755,21 @@ bool renderer_handle_resize(MarkeeLayout *L, bool *out_finished) {
         return false;
     }
 
-    Vector2 mp = GetMousePosition();
+    MkVec2 mp = mk_win_mouse_pos();
     ResizeCorner corner = (active != RESIZE_NONE) ? active : hit_resize_corner(L, mp);
-    int want_cursor = MOUSE_CURSOR_DEFAULT;
+    int want_cursor = MK_CURSOR_DEFAULT;
     if (corner == RESIZE_TL || corner == RESIZE_BR) {
-        want_cursor = MOUSE_CURSOR_RESIZE_NWSE;
+        want_cursor = MK_CURSOR_RESIZE_NWSE;
     } else if (corner == RESIZE_TR || corner == RESIZE_BL) {
-        want_cursor = MOUSE_CURSOR_RESIZE_NESW;
+        want_cursor = MK_CURSOR_RESIZE_NESW;
     }
     if (want_cursor != cur_cursor) {
-        SetMouseCursor(want_cursor);
+        mk_win_set_cursor(want_cursor);
         cur_cursor = want_cursor;
     }
 
-    if (active == RESIZE_NONE && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && corner != RESIZE_NONE) {
-        Vector2 wp = GetWindowPosition();
+    if (active == RESIZE_NONE && mk_win_mouse_pressed(MK_MOUSE_LEFT) && corner != RESIZE_NONE) {
+        MkVec2 wp = mk_win_get_position();
         float sx = wp.x + mp.x;
         float sy = wp.y + mp.y;
         float b_left   = wp.x + L->body_x;
@@ -1052,8 +807,8 @@ bool renderer_handle_resize(MarkeeLayout *L, bool *out_finished) {
     }
 
     if (active != RESIZE_NONE) {
-        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-            Vector2 wp = GetWindowPosition();
+        if (mk_win_mouse_down(MK_MOUSE_LEFT)) {
+            MkVec2 wp = mk_win_get_position();
             float cx = wp.x + mp.x - grab_dx;
             float cy = wp.y + mp.y - grab_dy;
             float want_w = (active == RESIZE_BR || active == RESIZE_TR) ? (cx - anchor_x) : (anchor_x - cx);
@@ -1075,10 +830,10 @@ bool renderer_handle_resize(MarkeeLayout *L, bool *out_finished) {
                                          : (anchor_y - (next.body_y + next.body_h)));
 
                 if (next.window_w != L->window_w || next.window_h != L->window_h) {
-                    SetWindowSize(next.window_w, next.window_h);
+                    mk_win_set_size(next.window_w, next.window_h);
                 }
                 if (nx != (int)roundf(wp.x) || ny != (int)roundf(wp.y)) {
-                    SetWindowPosition(nx, ny);
+                    mk_win_set_position(nx, ny);
                 }
                 *L = next;
             }
@@ -1096,7 +851,7 @@ bool renderer_handle_resize(MarkeeLayout *L, bool *out_finished) {
 
 bool renderer_handle_drag(const MarkeeLayout *L) {
     static bool dragging = false;
-    static Vector2 grab_offset = {0.0f, 0.0f};
+    static MkVec2 grab_offset = {0.0f, 0.0f};
 
     if (!L || !L->borderless || g_layer) {
         dragging = false;
@@ -1104,24 +859,24 @@ bool renderer_handle_drag(const MarkeeLayout *L) {
         return false;
     }
 
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    if (mk_win_mouse_pressed(MK_MOUSE_LEFT)) {
         g_borderless_drag_moved = false;
-        Vector2 mp = GetMousePosition();
-        Rectangle body = {L->body_x, L->body_y, L->body_w, L->body_h};
-        if (CheckCollisionPointRec(mp, body)) {
+        MkVec2 mp = mk_win_mouse_pos();
+        MkRect body = {L->body_x, L->body_y, L->body_w, L->body_h};
+        if (point_in_rect(mp, body)) {
             dragging = true;
             grab_offset = mp;
         }
     }
 
     if (dragging) {
-        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-            Vector2 wp = GetWindowPosition();
-            Vector2 mp = GetMousePosition();
+        if (mk_win_mouse_down(MK_MOUSE_LEFT)) {
+            MkVec2 wp = mk_win_get_position();
+            MkVec2 mp = mk_win_mouse_pos();
             int nx = (int)roundf(wp.x + mp.x - grab_offset.x);
             int ny = (int)roundf(wp.y + mp.y - grab_offset.y);
             if (nx != (int)roundf(wp.x) || ny != (int)roundf(wp.y)) {
-                SetWindowPosition(nx, ny);
+                mk_win_set_position(nx, ny);
                 g_borderless_drag_moved = true;
             }
         } else {
@@ -1134,32 +889,32 @@ bool renderer_handle_drag(const MarkeeLayout *L) {
 
 int renderer_poll_click(const MarkeeLayout *L, int *out_x, int *out_y, const char **out_btn) {
     static bool left_down = false;
-    static Vector2 left_start = {0.0f, 0.0f};
+    static MkVec2 left_start = {0.0f, 0.0f};
     static bool right_down = false;
-    static Vector2 right_start = {0.0f, 0.0f};
+    static MkVec2 right_start = {0.0f, 0.0f};
 
     if (out_x) *out_x = -1;
     if (out_y) *out_y = -1;
     if (out_btn) *out_btn = "";
     if (!L) return 0;
 
-    Vector2 wp = in_window_pos();
-    if (in_pressed(MOUSE_BUTTON_LEFT)) {
+    MkVec2 wp = in_window_pos();
+    if (in_pressed(MK_MOUSE_LEFT)) {
         left_down = true;
-        Vector2 p = in_mouse();
-        left_start = (Vector2){wp.x + p.x, wp.y + p.y};
+        MkVec2 p = in_mouse();
+        left_start = (MkVec2){wp.x + p.x, wp.y + p.y};
     }
-    if (in_pressed(MOUSE_BUTTON_RIGHT)) {
+    if (in_pressed(MK_MOUSE_RIGHT)) {
         right_down = true;
-        Vector2 p = in_mouse();
-        right_start = (Vector2){wp.x + p.x, wp.y + p.y};
+        MkVec2 p = in_mouse();
+        right_start = (MkVec2){wp.x + p.x, wp.y + p.y};
     }
 
     bool clicked = false;
-    Vector2 mp = {0.0f, 0.0f};
+    MkVec2 mp = {0.0f, 0.0f};
     const char *btn = "left";
 
-    if (left_down && in_released(MOUSE_BUTTON_LEFT)) {
+    if (left_down && in_released(MK_MOUSE_LEFT)) {
         left_down = false;
         bool moved = g_borderless_drag_moved;
         g_borderless_drag_moved = false;
@@ -1170,7 +925,7 @@ int renderer_poll_click(const MarkeeLayout *L, int *out_x, int *out_y, const cha
             clicked = true;
             btn = "left";
         }
-    } else if (right_down && in_released(MOUSE_BUTTON_RIGHT)) {
+    } else if (right_down && in_released(MK_MOUSE_RIGHT)) {
         right_down = false;
         mp = in_mouse();
         float dx = (wp.x + mp.x) - right_start.x;
@@ -1184,8 +939,8 @@ int renderer_poll_click(const MarkeeLayout *L, int *out_x, int *out_y, const cha
     if (!clicked) return 0;
     if (out_btn) *out_btn = btn;
 
-    Rectangle matrix = {L->matrix_x, L->matrix_y, L->matrix_w, L->matrix_h};
-    if (CheckCollisionPointRec(mp, matrix) && L->cell_pitch > 0.0f) {
+    MkRect matrix = {L->matrix_x, L->matrix_y, L->matrix_w, L->matrix_h};
+    if (point_in_rect(mp, matrix) && L->cell_pitch > 0.0f) {
         int gx = (int)floorf((mp.x - L->matrix_x) / L->cell_pitch);
         int gy = (int)floorf((mp.y - L->matrix_y) / L->cell_pitch);
         if (gx < 0) gx = 0;
@@ -1197,8 +952,8 @@ int renderer_poll_click(const MarkeeLayout *L, int *out_x, int *out_y, const cha
         return 1;
     }
 
-    Rectangle body = {L->body_x, L->body_y, L->body_w, L->body_h};
-    if (CheckCollisionPointRec(mp, body)) {
+    MkRect body = {L->body_x, L->body_y, L->body_w, L->body_h};
+    if (point_in_rect(mp, body)) {
         return 2;
     }
     return 0;
@@ -1219,17 +974,21 @@ static float scale_roundness(float base_roundness, float ref_short_side, float a
     return r;
 }
 
-/* What each pixel-style painter gets: the layout, the frame, and the recessed cavity behind it. */
+/* What each pixel-style painter gets: the canvas, layout, frame, timing, and recessed cavity. */
 typedef struct {
+    const MkCanvas *C;
     const MarkeeLayout *L;
     const uint8_t *pixels;
     float bright; /* 0..1 */
-    Rectangle cavity;
+    float dt;
+    double now;
+    MkRect cavity;
     float cavity_r;
 } MatrixPaint;
 
 /* square and circle: LED dies behind a smoked diffuser */
 static void draw_leds(const MatrixPaint *p) {
+    const MkCanvas *C = p->C;
     const MarkeeLayout *L = p->L;
     const uint8_t *pixels = p->pixels;
     const float bright = p->bright;
@@ -1246,7 +1005,7 @@ static void draw_leds(const MatrixPaint *p) {
     const bool detailed = (pitch >= 3.0f);
 
     /* Pass A: Unlit diffuser cells */
-    const Color unlit = {20, 22, 26, 255};
+    const MkColor unlit = {20, 22, 26, 255};
     for (int y = 0; y < h; y++) {
         float cell_y = L->matrix_y + (float)y * pitch;
         float cy = cell_y + pitch * 0.5f;
@@ -1254,11 +1013,11 @@ static void draw_leds(const MatrixPaint *p) {
         for (int x = 0; x < w; x++) {
             float cell_x = L->matrix_x + (float)x * pitch;
             if (is_circle) {
-                DrawCircleV((Vector2){cell_x + pitch * 0.5f, cy}, circle_r, unlit);
+                C->fill_circle(C->ctx, cell_x + pitch * 0.5f, cy, circle_r, unlit);
             } else if (detailed) {
-                DrawRectangleRounded((Rectangle){cell_x + led_inset, py, led_size, led_size}, 0.28f, 4, unlit);
+                C->fill_rounded_rect(C->ctx, (MkRect){cell_x + led_inset, py, led_size, led_size}, 0.28f, 4, unlit);
             } else {
-                DrawRectangleRec((Rectangle){cell_x + led_inset, py, fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)}, unlit);
+                C->fill_rect(C->ctx, (MkRect){cell_x + led_inset, py, fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)}, unlit);
             }
         }
     }
@@ -1277,8 +1036,8 @@ static void draw_leds(const MatrixPaint *p) {
                 if (maxc < 10) continue;
 
                 float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
-                unsigned char halo_alpha = (unsigned char)(18 + (maxc * 52) / 255);
-                DrawCircleV((Vector2){cx, cy}, pitch * 0.88f, (Color){r, g, b, halo_alpha});
+                uint8_t halo_alpha = (uint8_t)(18 + (maxc * 52) / 255);
+                C->fill_circle(C->ctx, cx, cy, pitch * 0.88f, (MkColor){r, g, b, halo_alpha});
             }
         }
     }
@@ -1298,7 +1057,7 @@ static void draw_leds(const MatrixPaint *p) {
 
                 float cell_x = L->matrix_x + (float)x * pitch;
 
-                Color led_col = {
+                MkColor led_col = {
                     clamp_u8(r + (20 * (255 - r)) / 2550),
                     clamp_u8(g + (22 * (255 - g)) / 2550),
                     clamp_u8(b + (26 * (255 - b)) / 2550),
@@ -1306,50 +1065,52 @@ static void draw_leds(const MatrixPaint *p) {
                 };
 
                 if (is_circle) {
-                    Vector2 center = {cell_x + pitch * 0.5f, cy};
-                    DrawCircleV(center, circle_r, led_col);
+                    float cx = cell_x + pitch * 0.5f;
+                    C->fill_circle(C->ctx, cx, cy, circle_r, led_col);
 
                     if (detailed) {
                         int lum = (r * 3 + g * 6 + b) / 10;
                         if (lum > 70) {
                             int boost = (lum - 70) / 5;
-                            Color core_col = {
+                            MkColor core_col = {
                                 clamp_u8(r + boost),
                                 clamp_u8(g + boost),
                                 clamp_u8(b + boost),
                                 160
                             };
-                            DrawCircleV(center, circle_core_r, core_col);
+                            C->fill_circle(C->ctx, cx, cy, circle_core_r, core_col);
                         }
                     }
                 } else if (detailed) {
-                    DrawRectangleRounded(
-                        (Rectangle){cell_x + led_inset, cell_y + led_inset, led_size, led_size},
+                    C->fill_rounded_rect(
+                        C->ctx,
+                        (MkRect){cell_x + led_inset, cell_y + led_inset, led_size, led_size},
                         0.28f, 4, led_col);
 
                     int lum = (r * 3 + g * 6 + b) / 10;
                     if (lum > 70) {
                         int boost = (lum - 70) / 5;
-                        Color core_col = {
+                        MkColor core_col = {
                             clamp_u8(r + boost),
                             clamp_u8(g + boost),
                             clamp_u8(b + boost),
                             160
                         };
-                        DrawRectangleRounded(
-                            (Rectangle){cell_x + core_inset, cell_y + core_inset, core_size, core_size},
+                        C->fill_rounded_rect(
+                            C->ctx,
+                            (MkRect){cell_x + core_inset, cell_y + core_inset, core_size, core_size},
                             0.45f, 4, core_col);
                     }
                 } else {
-                    DrawRectangleRec(
-                        (Rectangle){cell_x + led_inset, cell_y + led_inset,
-                                    fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)},
+                    C->fill_rect(
+                        C->ctx,
+                        (MkRect){cell_x + led_inset, cell_y + led_inset,
+                                 fmaxf(1.0f, led_size), fmaxf(1.0f, led_size)},
                         led_col);
                 }
             }
         }
     }
-
 }
 
 /* Pixel (x, y) scaled by the brightness setting. */
@@ -1362,30 +1123,32 @@ static void lit_rgb(const MatrixPaint *p, int x, int y, uint8_t *r, uint8_t *g, 
 
 /* smd: bare 3-in-1 SMD chips on a black LED-wall tile; no diffuser, so no glow */
 static void draw_smd(const MatrixPaint *p) {
+    const MkCanvas *C = p->C;
     const MarkeeLayout *L = p->L;
     const float pitch = L->cell_pitch;
     const float chip = fmaxf(1.0f, pitch * 0.56f);
     const float inset = (pitch - chip) * 0.5f;
     const float edge = fmaxf(1.0f, pitch * 0.06f);
 
-    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){4, 4, 5, 255});
+    C->fill_rounded_rect(C->ctx, p->cavity, p->cavity_r, 8, (MkColor){4, 4, 5, 255});
     for (int y = 0; y < L->height; y++) {
         for (int x = 0; x < L->width; x++) {
-            Rectangle c = {L->matrix_x + (float)x * pitch + inset, L->matrix_y + (float)y * pitch + inset, chip, chip};
+            MkRect c = {L->matrix_x + (float)x * pitch + inset, L->matrix_y + (float)y * pitch + inset, chip, chip};
             uint8_t r, g, b;
             lit_rgb(p, x, y, &r, &g, &b);
             if ((r | g | b) == 0) {
-                DrawRectangleRec(c, (Color){26, 26, 28, 255});
+                C->fill_rect(C->ctx, c, (MkColor){26, 26, 28, 255});
                 continue;
             }
-            DrawRectangleRec(c, (Color){r, g, b, 255});
-            if (pitch >= 6.0f) DrawRectangleLinesEx(c, edge, (Color){0, 0, 0, 90}); /* package edge */
+            C->fill_rect(C->ctx, c, (MkColor){r, g, b, 255});
+            if (pitch >= 6.0f) C->stroke_rect(C->ctx, c, edge, (MkColor){0, 0, 0, 90}); /* package edge */
         }
     }
 }
 
 /* bulb: big diffused round LEDs, like a marquee sign: a milky lens and a wide glow */
 static void draw_bulb(const MatrixPaint *p) {
+    const MkCanvas *C = p->C;
     const MarkeeLayout *L = p->L;
     const float pitch = L->cell_pitch;
     const float lens_r = fmaxf(0.5f, pitch * 0.44f);
@@ -1394,27 +1157,31 @@ static void draw_bulb(const MatrixPaint *p) {
     for (int pass = 0; pass < 2; pass++) { /* 0: glows, 1: lenses on top */
         for (int y = 0; y < L->height; y++) {
             for (int x = 0; x < L->width; x++) {
-                Vector2 c = {L->matrix_x + ((float)x + 0.5f) * pitch, L->matrix_y + ((float)y + 0.5f) * pitch};
+                float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
+                float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
                 uint8_t r, g, b;
                 lit_rgb(p, x, y, &r, &g, &b);
                 int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
                 if (pass == 0) {
                     if (detailed && maxc >= 10) {
-                        DrawCircleV(c, pitch * 1.25f, (Color){r, g, b, (unsigned char)(24 + maxc * 56 / 255)});
+                        C->fill_circle(C->ctx, cx, cy, pitch * 1.25f,
+                                       (MkColor){r, g, b, (uint8_t)(24 + maxc * 56 / 255)});
                     }
                     continue;
                 }
                 if (maxc == 0) {
-                    DrawCircleV(c, lens_r, (Color){34, 32, 30, 255});
-                    if (detailed) DrawCircleLinesV(c, lens_r, (Color){54, 52, 48, 255});
+                    C->fill_circle(C->ctx, cx, cy, lens_r, (MkColor){34, 32, 30, 255});
+                    if (detailed) C->stroke_circle(C->ctx, cx, cy, lens_r, (MkColor){54, 52, 48, 255});
                     continue;
                 }
                 /* the milky lens scatters some white into the colour */
                 int milk = maxc * 38 / 255;
-                DrawCircleV(c, lens_r, (Color){clamp_u8(r + milk), clamp_u8(g + milk), clamp_u8(b + milk), 255});
+                C->fill_circle(C->ctx, cx, cy, lens_r,
+                               (MkColor){clamp_u8(r + milk), clamp_u8(g + milk), clamp_u8(b + milk), 255});
                 if (detailed) {
                     int hot = maxc * 110 / 255;
-                    DrawCircleV(c, lens_r * 0.5f, (Color){clamp_u8(r + hot), clamp_u8(g + hot), clamp_u8(b + hot), 200});
+                    C->fill_circle(C->ctx, cx, cy, lens_r * 0.5f,
+                                   (MkColor){clamp_u8(r + hot), clamp_u8(g + hot), clamp_u8(b + hot), 200});
                 }
             }
         }
@@ -1428,6 +1195,7 @@ static int luma(uint8_t r, uint8_t g, uint8_t b) {
 /* lcd: a monochrome STN LCD. Brighter pixels are darker segments on a yellow-green backlight, each
  * casting a faint shadow on the reflector behind it; colour is ignored and brightness dims the backlight. */
 static void draw_lcd(const MatrixPaint *p) {
+    const MkCanvas *C = p->C;
     const MarkeeLayout *L = p->L;
     const float pitch = L->cell_pitch;
     const float seg = fmaxf(1.0f, pitch * 0.9f);
@@ -1435,24 +1203,24 @@ static void draw_lcd(const MatrixPaint *p) {
     const float shadow = pitch * 0.12f;
     const float k = 0.25f + 0.75f * p->bright;
 
-    DrawRectangleRounded(p->cavity, p->cavity_r, 8,
-                         (Color){(unsigned char)(150 * k), (unsigned char)(168 * k), (unsigned char)(120 * k), 255});
+    C->fill_rounded_rect(C->ctx, p->cavity, p->cavity_r, 8,
+                         (MkColor){(uint8_t)(150 * k), (uint8_t)(168 * k), (uint8_t)(120 * k), 255});
     for (int pass = 0; pass < 2; pass++) { /* 0: shadows, 1: segments */
         for (int y = 0; y < L->height; y++) {
             for (int x = 0; x < L->width; x++) {
                 const uint8_t *px = &p->pixels[((size_t)y * (size_t)L->width + (size_t)x) * 3];
                 int lum = luma(px[0], px[1], px[2]);
-                Rectangle c = {L->matrix_x + (float)x * pitch + inset, L->matrix_y + (float)y * pitch + inset, seg, seg};
+                MkRect c = {L->matrix_x + (float)x * pitch + inset, L->matrix_y + (float)y * pitch + inset, seg, seg};
                 if (pass == 0) {
                     if (lum > 0) {
                         c.x += shadow;
                         c.y += shadow;
-                        DrawRectangleRec(c, (Color){0, 0, 0, (unsigned char)(lum * 50 / 255)});
+                        C->fill_rect(C->ctx, c, (MkColor){0, 0, 0, (uint8_t)(lum * 50 / 255)});
                     }
                     continue;
                 }
                 /* off segments stay faintly visible, as on a real panel */
-                DrawRectangleRec(c, (Color){38, 46, 30, (unsigned char)(12 + lum * 218 / 255)});
+                C->fill_rect(C->ctx, c, (MkColor){38, 46, 30, (uint8_t)(12 + lum * 218 / 255)});
             }
         }
     }
@@ -1461,13 +1229,14 @@ static void draw_lcd(const MatrixPaint *p) {
 /* vfd: a vacuum-fluorescent dot matrix: teal-cyan phosphor dots glowing behind a fine wire mesh;
  * colour is ignored (luma only), as a VFD has a single phosphor */
 static void draw_vfd(const MatrixPaint *p) {
+    const MkCanvas *C = p->C;
     const MarkeeLayout *L = p->L;
     const float pitch = L->cell_pitch;
     const float dot = fmaxf(1.0f, pitch * 0.66f);
     const float inset = (pitch - dot) * 0.5f;
     const bool detailed = (pitch >= 4.0f);
 
-    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){6, 14, 14, 255});
+    C->fill_rounded_rect(C->ctx, p->cavity, p->cavity_r, 8, (MkColor){6, 14, 14, 255});
     for (int pass = 0; pass < 2; pass++) { /* 0: glows, 1: dots */
         for (int y = 0; y < L->height; y++) {
             for (int x = 0; x < L->width; x++) {
@@ -1477,23 +1246,25 @@ static void draw_vfd(const MatrixPaint *p) {
                 float cx = L->matrix_x + (float)x * pitch, cy = L->matrix_y + (float)y * pitch;
                 if (pass == 0) {
                     if (detailed && lum >= 10) {
-                        DrawCircleV((Vector2){cx + pitch * 0.5f, cy + pitch * 0.5f}, pitch * 0.8f,
-                                    (Color){60, 255, 210, (unsigned char)(10 + lum * 45 / 255)});
+                        C->fill_circle(C->ctx, cx + pitch * 0.5f, cy + pitch * 0.5f, pitch * 0.8f,
+                                       (MkColor){60, 255, 210, (uint8_t)(10 + lum * 45 / 255)});
                     }
                     continue;
                 }
-                Rectangle c = {cx + inset, cy + inset, dot, dot};
+                MkRect c = {cx + inset, cy + inset, dot, dot};
                 if (lum == 0) {
-                    DrawRectangleRounded(c, 0.3f, 4, (Color){14, 32, 30, 255});
+                    C->fill_rounded_rect(C->ctx, c, 0.3f, 4, (MkColor){14, 32, 30, 255});
                     continue;
                 }
                 float k = 0.1f + 0.9f * sqrtf((float)lum / 255.0f); /* phosphor is bright even when driven low */
-                DrawRectangleRounded(c, 0.3f, 4, (Color){(unsigned char)(60 * k), (unsigned char)(255 * k), (unsigned char)(210 * k), 255});
+                C->fill_rounded_rect(C->ctx, c, 0.3f, 4,
+                                     (MkColor){(uint8_t)(60 * k), (uint8_t)(255 * k), (uint8_t)(210 * k), 255});
                 if (detailed && lum > 140) { /* hot phosphor saturates toward white */
-                    unsigned char a = (unsigned char)((lum - 140) * 120 / 115);
+                    uint8_t a = (uint8_t)((lum - 140) * 120 / 115);
                     float core = dot * 0.5f;
-                    DrawRectangleRounded((Rectangle){c.x + (dot - core) * 0.5f, c.y + (dot - core) * 0.5f, core, core},
-                                         0.4f, 4, (Color){220, 255, 245, a});
+                    C->fill_rounded_rect(C->ctx,
+                                         (MkRect){c.x + (dot - core) * 0.5f, c.y + (dot - core) * 0.5f, core, core},
+                                         0.4f, 4, (MkColor){220, 255, 245, a});
                 }
             }
         }
@@ -1501,14 +1272,14 @@ static void draw_vfd(const MatrixPaint *p) {
     /* the control-grid mesh sits in front of the phosphor, two wires per cell */
     if (detailed) {
         const float t = fmaxf(1.0f, pitch * 0.05f);
-        const Color wire = {0, 0, 0, 34};
+        const MkColor wire = {0, 0, 0, 34};
         for (int i = 0; i <= L->width * 2; i++) {
             float x = L->matrix_x + (float)i * pitch * 0.5f;
-            DrawLineEx((Vector2){x, L->matrix_y}, (Vector2){x, L->matrix_y + L->matrix_h}, t, wire);
+            C->draw_line(C->ctx, x, L->matrix_y, x, L->matrix_y + L->matrix_h, t, wire);
         }
         for (int i = 0; i <= L->height * 2; i++) {
             float y = L->matrix_y + (float)i * pitch * 0.5f;
-            DrawLineEx((Vector2){L->matrix_x, y}, (Vector2){L->matrix_x + L->matrix_w, y}, t, wire);
+            C->draw_line(C->ctx, L->matrix_x, y, L->matrix_x + L->matrix_w, y, t, wire);
         }
     }
 }
@@ -1537,6 +1308,7 @@ static float *anim_buffer(float **buf, size_t *len, size_t n) {
 static void draw_incandescent(const MatrixPaint *p) {
     static float *heat;
     static size_t heat_len;
+    const MkCanvas *C = p->C;
     const MarkeeLayout *L = p->L;
     const float pitch = L->cell_pitch;
     const bool detailed = (pitch >= 3.0f);
@@ -1546,15 +1318,16 @@ static void draw_incandescent(const MatrixPaint *p) {
         draw_leds(p);
         return;
     }
-    const float dt = fminf(GetFrameTime(), 0.1f);
+    const float dt = fminf(p->dt, 0.1f);
 
     for (int pass = 0; pass < 3; pass++) { /* 0: sockets, 1: glows (and heat update), 2: bulbs */
         for (int y = 0; y < L->height; y++) {
             for (int x = 0; x < L->width; x++) {
-                Vector2 c = {L->matrix_x + ((float)x + 0.5f) * pitch, L->matrix_y + ((float)y + 0.5f) * pitch};
+                float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
+                float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
                 if (pass == 0) {
-                    DrawCircleV(c, pitch * 0.45f, (Color){44, 42, 40, 255});
-                    DrawCircleV(c, pitch * 0.37f, (Color){20, 19, 18, 255});
+                    C->fill_circle(C->ctx, cx, cy, pitch * 0.45f, (MkColor){44, 42, 40, 255});
+                    C->fill_circle(C->ctx, cx, cy, pitch * 0.37f, (MkColor){20, 19, 18, 255});
                     continue;
                 }
                 float *hp = &h[((size_t)y * (size_t)L->width + (size_t)x) * 3];
@@ -1568,19 +1341,19 @@ static void draw_incandescent(const MatrixPaint *p) {
                 float m = fmaxf(hp[0], fmaxf(hp[1], hp[2]));
                 if (m < 0.02f) continue;
                 /* warm filter: white comes out as a 2700 K-ish warm white */
-                unsigned char r = (unsigned char)(255.0f * hp[0]);
-                unsigned char g = (unsigned char)(219.0f * hp[1]);
-                unsigned char b = (unsigned char)(158.0f * hp[2]);
+                uint8_t r = (uint8_t)(255.0f * hp[0]);
+                uint8_t g = (uint8_t)(219.0f * hp[1]);
+                uint8_t b = (uint8_t)(158.0f * hp[2]);
                 if (pass == 1) {
-                    if (detailed) DrawCircleV(c, pitch * 1.05f, (Color){r, g, b, (unsigned char)(20 + 70 * m)});
+                    if (detailed) C->fill_circle(C->ctx, cx, cy, pitch * 1.05f, (MkColor){r, g, b, (uint8_t)(20 + 70 * m)});
                     continue;
                 }
-                DrawCircleV(c, pitch * 0.34f, (Color){r, g, b, 255});
+                C->fill_circle(C->ctx, cx, cy, pitch * 0.34f, (MkColor){r, g, b, 255});
                 if (detailed && m > 0.15f) { /* the glowing filament */
-                    unsigned char a = (unsigned char)(255 * m);
+                    uint8_t a = (uint8_t)(255 * m);
                     float fw = pitch * 0.14f;
-                    DrawLineEx((Vector2){c.x - fw, c.y}, (Vector2){c.x + fw, c.y}, fmaxf(1.0f, pitch * 0.07f),
-                               (Color){255, 246, 220, a});
+                    C->draw_line(C->ctx, cx - fw, cy, cx + fw, cy, fmaxf(1.0f, pitch * 0.07f),
+                                 (MkColor){255, 246, 220, a});
                 }
             }
         }
@@ -1599,14 +1372,15 @@ static float hash01(int x, int y, unsigned frame) {
 /* plasma: a neon-orange gas-plasma panel: round-cornered cells, a heavy glow, and a faint flicker;
  * colour is ignored (luma only), as neon gas has one colour */
 static void draw_plasma(const MatrixPaint *p) {
+    const MkCanvas *C = p->C;
     const MarkeeLayout *L = p->L;
     const float pitch = L->cell_pitch;
     const float cell = fmaxf(1.0f, pitch * 0.74f);
     const float inset = (pitch - cell) * 0.5f;
     const bool detailed = (pitch >= 3.0f);
-    const unsigned frame = (unsigned)(GetTime() * 30.0);
+    const unsigned frame = (unsigned)(p->now * 30.0);
 
-    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){10, 4, 3, 255});
+    C->fill_rounded_rect(C->ctx, p->cavity, p->cavity_r, 8, (MkColor){10, 4, 3, 255});
     for (int pass = 0; pass < 2; pass++) { /* 0: glows, 1: cells */
         for (int y = 0; y < L->height; y++) {
             for (int x = 0; x < L->width; x++) {
@@ -1616,22 +1390,24 @@ static void draw_plasma(const MatrixPaint *p) {
                 float cx = L->matrix_x + (float)x * pitch, cy = L->matrix_y + (float)y * pitch;
                 if (pass == 0) {
                     if (detailed && k > 0.04f) {
-                        DrawCircleV((Vector2){cx + pitch * 0.5f, cy + pitch * 0.5f}, pitch * 1.15f,
-                                    (Color){255, 90, 20, (unsigned char)(14 + 70 * k)});
+                        C->fill_circle(C->ctx, cx + pitch * 0.5f, cy + pitch * 0.5f, pitch * 1.15f,
+                                       (MkColor){255, 90, 20, (uint8_t)(14 + 70 * k)});
                     }
                     continue;
                 }
-                Rectangle c = {cx + inset, cy + inset, cell, cell};
+                MkRect c = {cx + inset, cy + inset, cell, cell};
                 if (k <= 0.0f) {
-                    DrawRectangleRounded(c, 0.5f, 4, (Color){28, 10, 7, 255});
+                    C->fill_rounded_rect(C->ctx, c, 0.5f, 4, (MkColor){28, 10, 7, 255});
                     continue;
                 }
                 float v = 0.12f + 0.88f * sqrtf(k);
-                DrawRectangleRounded(c, 0.5f, 4, (Color){(unsigned char)(255 * v), (unsigned char)(96 * v), (unsigned char)(28 * v), 255});
+                C->fill_rounded_rect(C->ctx, c, 0.5f, 4,
+                                     (MkColor){(uint8_t)(255 * v), (uint8_t)(96 * v), (uint8_t)(28 * v), 255});
                 if (detailed && k > 0.6f) { /* the hottest gas glows yellow-white at the core */
                     float core = cell * 0.5f;
-                    DrawRectangleRounded((Rectangle){c.x + (cell - core) * 0.5f, c.y + (cell - core) * 0.5f, core, core},
-                                         0.5f, 4, (Color){255, 196, 130, (unsigned char)(300 * (k - 0.6f))});
+                    C->fill_rounded_rect(C->ctx,
+                                         (MkRect){c.x + (cell - core) * 0.5f, c.y + (cell - core) * 0.5f, core, core},
+                                         0.5f, 4, (MkColor){255, 196, 130, (uint8_t)(300 * (k - 0.6f))});
                 }
             }
         }
@@ -1642,6 +1418,7 @@ static void draw_plasma(const MatrixPaint *p) {
  * a soft bloom around bright pixels, and a vignette toward the edges of the glass.
  * shortcut: flat glass and no afterglow; a fragment shader would add barrel distortion and phosphor decay. */
 static void draw_crt(const MatrixPaint *p) {
+    const MkCanvas *C = p->C;
     const MarkeeLayout *L = p->L;
     const float pitch = L->cell_pitch;
     const float line_h = fmaxf(1.0f, pitch * 0.78f);
@@ -1649,7 +1426,7 @@ static void draw_crt(const MatrixPaint *p) {
     const bool triads = (pitch >= 6.0f);
     const float stripe = pitch / 3.0f;
 
-    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){14, 16, 16, 255});
+    C->fill_rounded_rect(C->ctx, p->cavity, p->cavity_r, 8, (MkColor){14, 16, 16, 255});
     for (int pass = 0; pass < 2; pass++) { /* 0: bloom, 1: phosphor */
         for (int y = 0; y < L->height; y++) {
             for (int x = 0; x < L->width; x++) {
@@ -1661,29 +1438,30 @@ static void draw_crt(const MatrixPaint *p) {
                     int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
                     if (detailed) {
                         float s = pitch * 0.3f;
-                        DrawRectangleRec((Rectangle){cx - s, cy - s, pitch + 2 * s, pitch + 2 * s},
-                                         (Color){r, g, b, (unsigned char)(maxc * 40 / 255)});
+                        C->fill_rect(C->ctx, (MkRect){cx - s, cy - s, pitch + 2 * s, pitch + 2 * s},
+                                     (MkColor){r, g, b, (uint8_t)(maxc * 40 / 255)});
                     }
                     continue;
                 }
-                DrawRectangleRec((Rectangle){cx, cy, pitch, line_h}, (Color){r, g, b, 255});
+                C->fill_rect(C->ctx, (MkRect){cx, cy, pitch, line_h}, (MkColor){r, g, b, 255});
                 if (triads) { /* aperture-grille wires split each pixel into its three phosphor stripes */
                     const float wire = fmaxf(1.0f, pitch * 0.05f);
                     for (int s = 1; s <= 3; s++) {
-                        DrawRectangleRec((Rectangle){cx + (float)s * stripe - wire, cy, wire, line_h}, (Color){0, 0, 0, 80});
+                        C->fill_rect(C->ctx, (MkRect){cx + (float)s * stripe - wire, cy, wire, line_h},
+                                     (MkColor){0, 0, 0, 80});
                     }
                 }
             }
         }
     }
     /* vignette: the glass darkens toward its edges */
-    Rectangle v = p->cavity;
-    const Color dark = {0, 0, 0, 120};
-    int vw = (int)(v.width * 0.12f), vh = (int)(v.height * 0.2f);
-    DrawRectangleGradientH((int)v.x, (int)v.y, vw, (int)v.height, dark, BLANK);
-    DrawRectangleGradientH((int)(v.x + v.width) - vw, (int)v.y, vw, (int)v.height, BLANK, dark);
-    DrawRectangleGradientV((int)v.x, (int)v.y, (int)v.width, vh, dark, BLANK);
-    DrawRectangleGradientV((int)v.x, (int)(v.y + v.height) - vh, (int)v.width, vh, BLANK, dark);
+    MkRect v = p->cavity;
+    const MkColor dark = {0, 0, 0, 120};
+    int vw = (int)(v.w * 0.12f), vh = (int)(v.h * 0.2f);
+    C->fill_gradient_h(C->ctx, (int)v.x, (int)v.y, vw, (int)v.h, dark, MK_COLOR_BLANK);
+    C->fill_gradient_h(C->ctx, (int)(v.x + v.w) - vw, (int)v.y, vw, (int)v.h, MK_COLOR_BLANK, dark);
+    C->fill_gradient_v(C->ctx, (int)v.x, (int)v.y, (int)v.w, vh, dark, MK_COLOR_BLANK);
+    C->fill_gradient_v(C->ctx, (int)v.x, (int)(v.y + v.h) - vh, (int)v.w, vh, MK_COLOR_BLANK, dark);
 }
 
 /* flipdot: electromechanical flip discs, fluorescent yellow on one face and black on the other.
@@ -1692,6 +1470,7 @@ static void draw_crt(const MatrixPaint *p) {
 static void draw_flipdot(const MatrixPaint *p) {
     static float *face;
     static size_t face_len;
+    const MkCanvas *C = p->C;
     const MarkeeLayout *L = p->L;
     const float pitch = L->cell_pitch;
     const float disc_r = fmaxf(0.5f, pitch * 0.42f);
@@ -1703,10 +1482,10 @@ static void draw_flipdot(const MatrixPaint *p) {
         draw_leds(p);
         return;
     }
-    const float step = fminf(GetFrameTime(), 0.1f) / 0.08f;
+    const float step = fminf(p->dt, 0.1f) / 0.08f;
     const float amb = 0.35f + 0.65f * p->bright;
 
-    DrawRectangleRounded(p->cavity, p->cavity_r, 8, (Color){8, 8, 8, 255});
+    C->fill_rounded_rect(C->ctx, p->cavity, p->cavity_r, 8, (MkColor){8, 8, 8, 255});
     for (int y = 0; y < L->height; y++) {
         for (int x = 0; x < L->width; x++) {
             const uint8_t *px = &p->pixels[((size_t)y * (size_t)L->width + (size_t)x) * 3];
@@ -1715,149 +1494,143 @@ static void draw_flipdot(const MatrixPaint *p) {
             *t = target > *t ? fminf(target, *t + step) : fmaxf(target, *t - step);
 
             float cx0 = L->matrix_x + (float)x * pitch, cy0 = L->matrix_y + (float)y * pitch;
-            DrawRectangleRec((Rectangle){cx0 + hinset, cy0 + hinset, housing, housing},
-                             (Color){(unsigned char)(34 * amb), (unsigned char)(34 * amb), (unsigned char)(34 * amb), 255});
+            C->fill_rect(C->ctx, (MkRect){cx0 + hinset, cy0 + hinset, housing, housing},
+                         (MkColor){(uint8_t)(34 * amb), (uint8_t)(34 * amb), (uint8_t)(34 * amb), 255});
             /* rotating about a vertical axle: the disc narrows to edge-on, then shows its other face */
-            float rx = fmaxf(disc_r * 0.08f, disc_r * fabsf(cosf(*t * PI)));
-            Color c = *t >= 0.5f
-                ? (Color){(unsigned char)(228 * amb), (unsigned char)(218 * amb), (unsigned char)(40 * amb), 255}
-                : (Color){(unsigned char)(16 * amb), (unsigned char)(16 * amb), (unsigned char)(16 * amb), 255};
-            Vector2 c0 = {cx0 + pitch * 0.5f, cy0 + pitch * 0.5f};
-            DrawEllipse((int)roundf(c0.x), (int)roundf(c0.y), rx, disc_r, c);
+            float rx = fmaxf(disc_r * 0.08f, disc_r * fabsf(cosf(*t * MARKEE_PI)));
+            MkColor c = *t >= 0.5f
+                ? (MkColor){(uint8_t)(228 * amb), (uint8_t)(218 * amb), (uint8_t)(40 * amb), 255}
+                : (MkColor){(uint8_t)(16 * amb), (uint8_t)(16 * amb), (uint8_t)(16 * amb), 255};
+            float mx = cx0 + pitch * 0.5f;
+            float my = cy0 + pitch * 0.5f;
+            C->fill_ellipse(C->ctx, (int)roundf(mx), (int)roundf(my), rx, disc_r, c);
             if (detailed) {
-                DrawLineEx((Vector2){c0.x, c0.y - disc_r * 1.05f}, (Vector2){c0.x, c0.y + disc_r * 1.05f},
-                           fmaxf(1.0f, pitch * 0.04f), (Color){70, 70, 70, 160});
+                C->draw_line(C->ctx, mx, my - disc_r * 1.05f, mx, my + disc_r * 1.05f,
+                             fmaxf(1.0f, pitch * 0.04f), (MkColor){70, 70, 70, 160});
             }
         }
     }
 }
 
-void renderer_draw(const MarkeeLayout *L,
-                   const uint8_t *pixels,
-                   uint8_t brightness) {
-    if (!L || !pixels) return;
-
-#if defined(__linux__)
-    if (g_hypr_borderless_retries > 0) {
-        if (linux_hyprland_apply_borderless()) {
-            g_hypr_borderless_retries = 0;
-        } else {
-            g_hypr_borderless_retries--;
-        }
-    }
-#endif
+void renderer_draw_canvas(const MkCanvas *C,
+                          const MarkeeLayout *L,
+                          const uint8_t *pixels,
+                          uint8_t brightness,
+                          float dt,
+                          double now) {
+    if (!C || !L || !pixels) return;
 
     const float bright = (float)brightness / 100.0f;
     const float z = L->zoom;
 
-    float body_r   = scale_roundness(0.22f, L->ref_body_h, L->body_w, L->body_h);
+    float body_r    = scale_roundness(0.22f, L->ref_body_h, L->body_w, L->body_h);
     float body_hi_r = scale_roundness(0.21f, L->ref_body_h, L->body_w - 3.0f, L->body_h - 3.5f);
-    float shadow_r = scale_roundness(0.24f, L->ref_body_h, L->body_w, L->body_h);
+    float shadow_r  = scale_roundness(0.24f, L->ref_body_h, L->body_w, L->body_h);
     float ref_face_h = L->ref_body_h - roundf(L->dpi * z * 0.095f) * 2.0f;
-    float bezel_r  = scale_roundness(0.18f, ref_face_h + 4.0f, L->face_w + 4.0f, L->face_h + 4.0f);
-    float face_r   = scale_roundness(0.16f, ref_face_h, L->face_w, L->face_h);
+    float bezel_r   = scale_roundness(0.18f, ref_face_h + 4.0f, L->face_w + 4.0f, L->face_h + 4.0f);
+    float face_r    = scale_roundness(0.16f, ref_face_h, L->face_w, L->face_h);
 
     /* 1. Backdrop: transparent in --borderless floating widget mode, dark matte desk otherwise */
     if (L->borderless) {
-        ClearBackground(BLANK);
+        C->clear(C->ctx, MK_COLOR_BLANK);
     } else {
-        ClearBackground((Color){26, 28, 33, 255});
+        C->clear(C->ctx, (MkColor){26, 28, 33, 255});
     }
 
     /* 2. Soft layered drop shadow beneath the plastic casing */
     for (int s = 4; s >= 1; s--) {
         float spread = (float)s * 3.5f * z;
-        Rectangle shadow = {
+        MkRect shadow = {
             L->body_x - spread * 0.45f,
             L->body_y + (float)s * 3.2f * z,
             L->body_w + spread * 0.9f,
             L->body_h + spread * 0.45f
         };
-        unsigned char alpha = (unsigned char)(38 - s * 7);
-        DrawRectangleRounded(shadow, shadow_r, 16, (Color){0, 0, 0, alpha});
+        uint8_t alpha = (uint8_t)(38 - s * 7);
+        C->fill_rounded_rect(C->ctx, shadow, shadow_r, 16, (MkColor){0, 0, 0, alpha});
     }
 
     /* 3. Molded PC/ABS plastic outer enclosure (themed palette) */
     MarkeeCaseTheme resolved_theme = (L->case_theme == MARKEE_CASE_AUTO)
                                          ? (g_system_dark_mode ? MARKEE_CASE_CHARCOAL : MARKEE_CASE_WHITE)
                                          : L->case_theme;
-    Color shell_lower, shell_main, shell_hi, shell_contour, shell_bezel;
+    MkColor shell_lower, shell_main, shell_hi, shell_contour, shell_bezel;
     switch (resolved_theme) {
         case MARKEE_CASE_CHARCOAL:
-            shell_lower   = (Color){36, 38, 44, 255};
-            shell_main    = (Color){56, 59, 66, 255};
-            shell_hi      = (Color){88, 92, 102, 200};
-            shell_contour = (Color){24, 26, 30, 220};
-            shell_bezel   = (Color){42, 45, 51, 255};
+            shell_lower   = (MkColor){36, 38, 44, 255};
+            shell_main    = (MkColor){56, 59, 66, 255};
+            shell_hi      = (MkColor){88, 92, 102, 200};
+            shell_contour = (MkColor){24, 26, 30, 220};
+            shell_bezel   = (MkColor){42, 45, 51, 255};
             break;
         case MARKEE_CASE_ORANGE:
-            shell_lower   = (Color){178, 70, 20, 255};
-            shell_main    = (Color){236, 104, 36, 255};
-            shell_hi      = (Color){252, 152, 92, 200};
-            shell_contour = (Color){132, 50, 14, 220};
-            shell_bezel   = (Color){192, 80, 26, 255};
+            shell_lower   = (MkColor){178, 70, 20, 255};
+            shell_main    = (MkColor){236, 104, 36, 255};
+            shell_hi      = (MkColor){252, 152, 92, 200};
+            shell_contour = (MkColor){132, 50, 14, 220};
+            shell_bezel   = (MkColor){192, 80, 26, 255};
             break;
         case MARKEE_CASE_RETRO:
-            shell_lower   = (Color){158, 148, 128, 255};
-            shell_main    = (Color){216, 206, 184, 255};
-            shell_hi      = (Color){238, 230, 212, 200};
-            shell_contour = (Color){122, 114, 98, 220};
-            shell_bezel   = (Color){172, 162, 140, 255};
+            shell_lower   = (MkColor){158, 148, 128, 255};
+            shell_main    = (MkColor){216, 206, 184, 255};
+            shell_hi      = (MkColor){238, 230, 212, 200};
+            shell_contour = (MkColor){122, 114, 98, 220};
+            shell_bezel   = (MkColor){172, 162, 140, 255};
             break;
         case MARKEE_CASE_WHITE:
         default:
-            shell_lower   = (Color){168, 164, 156, 255};
-            shell_main    = (Color){230, 227, 220, 255};
-            shell_hi      = (Color){248, 246, 242, 200};
-            shell_contour = (Color){132, 129, 122, 220};
-            shell_bezel   = (Color){180, 176, 168, 255};
+            shell_lower   = (MkColor){168, 164, 156, 255};
+            shell_main    = (MkColor){230, 227, 220, 255};
+            shell_hi      = (MkColor){248, 246, 242, 200};
+            shell_contour = (MkColor){132, 129, 122, 220};
+            shell_bezel   = (MkColor){180, 176, 168, 255};
             break;
     }
 
-    Rectangle body = {L->body_x, L->body_y, L->body_w, L->body_h};
-    Rectangle body_lower = {L->body_x, L->body_y + 2.0f * z, L->body_w, L->body_h};
-    DrawRectangleRounded(body_lower, body_r, 16, shell_lower);
+    MkRect body = {L->body_x, L->body_y, L->body_w, L->body_h};
+    MkRect body_lower = {L->body_x, L->body_y + 2.0f * z, L->body_w, L->body_h};
+    C->fill_rounded_rect(C->ctx, body_lower, body_r, 16, shell_lower);
 
     /* Main molded plastic shell */
-    DrawRectangleRounded(body, body_r, 16, shell_main);
+    C->fill_rounded_rect(C->ctx, body, body_r, 16, shell_main);
 
     /* Top specular molded highlight rim */
-    Rectangle body_hi = {L->body_x + 1.5f * z, L->body_y + 1.5f * z,
-                         L->body_w - 3.0f * z, L->body_h - 3.5f * z};
-    DrawRectangleRoundedLinesEx(body_hi, body_hi_r, 16, fmaxf(1.0f, 1.5f * z), shell_hi);
+    MkRect body_hi = {L->body_x + 1.5f * z, L->body_y + 1.5f * z,
+                      L->body_w - 3.0f * z, L->body_h - 3.5f * z};
+    C->stroke_rounded_rect(C->ctx, body_hi, body_hi_r, 16, fmaxf(1.0f, 1.5f * z), shell_hi);
 
     /* Outer subtle contour line */
-    DrawRectangleRoundedLinesEx(body, body_r, 16, fmaxf(1.0f, 1.2f * z), shell_contour);
+    C->stroke_rounded_rect(C->ctx, body, body_r, 16, fmaxf(1.0f, 1.2f * z), shell_contour);
 
     /* 4. Inset black polycarbonate front faceplate with recessed bezel */
     float bpad = 2.0f * z;
-    Rectangle bezel_outer = {
+    MkRect bezel_outer = {
         L->face_x - bpad, L->face_y - bpad,
         L->face_w + bpad * 2.0f, L->face_h + bpad * 2.0f
     };
-    DrawRectangleRounded(bezel_outer, bezel_r, 14, shell_bezel);
+    C->fill_rounded_rect(C->ctx, bezel_outer, bezel_r, 14, shell_bezel);
 
-    Rectangle face = {L->face_x, L->face_y, L->face_w, L->face_h};
-    DrawRectangleRounded(face, face_r, 14, (Color){18, 19, 23, 255});
+    MkRect face = {L->face_x, L->face_y, L->face_w, L->face_h};
+    C->fill_rounded_rect(C->ctx, face, face_r, 14, (MkColor){18, 19, 23, 255});
 
     /* Subtle inner chamfer rim around the smoked polycarbonate panel */
-    DrawRectangleRoundedLinesEx(face, face_r, 14, fmaxf(1.0f, 1.5f * z), (Color){44, 47, 54, 255});
+    C->stroke_rounded_rect(C->ctx, face, face_r, 14, fmaxf(1.0f, 1.5f * z), (MkColor){44, 47, 54, 255});
 
     /* Deep black recessed LED cavity */
     float cavity_pad = fmaxf(3.0f * z, L->cell_pitch * 0.45f);
-    Rectangle cavity = {
+    MkRect cavity = {
         L->matrix_x - cavity_pad,
         L->matrix_y - cavity_pad,
         L->matrix_w + cavity_pad * 2.0f,
         L->matrix_h + cavity_pad * 2.0f
     };
     float ref_cavity_h = L->cell_pitch * (float)MARKEE_DEFAULT_HEIGHT + cavity_pad * 2.0f;
-    float cavity_r = scale_roundness(0.08f, ref_cavity_h, cavity.width, cavity.height);
-    DrawRectangleRounded(cavity, cavity_r, 8, (Color){8, 9, 11, 255});
-    DrawRectangleRoundedLinesEx(cavity, cavity_r, 8, fmaxf(1.0f, 1.0f * z), (Color){28, 30, 36, 255});
+    float cavity_r = scale_roundness(0.08f, ref_cavity_h, cavity.w, cavity.h);
+    C->fill_rounded_rect(C->ctx, cavity, cavity_r, 8, (MkColor){8, 9, 11, 255});
+    C->stroke_rounded_rect(C->ctx, cavity, cavity_r, 8, fmaxf(1.0f, 1.0f * z), (MkColor){28, 30, 36, 255});
 
     /* 5. WxH LED Matrix rendering */
-    MatrixPaint paint = {L, pixels, bright, cavity, cavity_r};
+    MatrixPaint paint = {C, L, pixels, bright, dt, now, cavity, cavity_r};
     switch (L->pixel_shape) {
         case MARKEE_PIXEL_SMD: draw_smd(&paint); break;
         case MARKEE_PIXEL_BULB: draw_bulb(&paint); break;
@@ -1871,8 +1644,15 @@ void renderer_draw(const MarkeeLayout *L,
     }
 
     /* 6. Subtle smoked polycarbonate top-surface sheen */
-    Rectangle sheen = {L->face_x + 4.0f * z, L->face_y + 2.0f * z,
-                       L->face_w - 8.0f * z, L->face_h * 0.28f};
-    DrawRectangleGradientV((int)sheen.x, (int)sheen.y, (int)sheen.width, (int)sheen.height,
-                           (Color){255, 255, 255, 13}, (Color){255, 255, 255, 0});
+    MkRect sheen = {L->face_x + 4.0f * z, L->face_y + 2.0f * z,
+                    L->face_w - 8.0f * z, L->face_h * 0.28f};
+    C->fill_gradient_v(C->ctx, (int)sheen.x, (int)sheen.y, (int)sheen.w, (int)sheen.h,
+                       (MkColor){255, 255, 255, 13}, (MkColor){255, 255, 255, 0});
+}
+
+void renderer_draw(const MarkeeLayout *L,
+                   const uint8_t *pixels,
+                   uint8_t brightness) {
+    renderer_draw_canvas(mk_win_canvas(), L, pixels, brightness,
+                         mk_win_get_frame_time(), mk_win_get_time());
 }

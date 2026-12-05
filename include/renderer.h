@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "canvas.h"
 #include "config.h"
 
 typedef enum {
@@ -138,7 +139,7 @@ MarkeeLayout renderer_compute_layout(int width, int height, float zoom,
  * tightly hugs the visible molded enclosure (avoiding dead space under OS menu bars). */
 void renderer_apply_borderless_margins(MarkeeLayout *L);
 
-/* Initialize raylib window calibrated for the given resolution, zoom level, pixel shape, and window options. */
+/* Initialize the display window calibrated for the given resolution, zoom level, pixel shape, and window options. */
 MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
                                      MarkeePixelShape pixel_shape,
                                      const char *host, uint16_t port,
@@ -196,7 +197,15 @@ int renderer_poll_click(const MarkeeLayout *layout, int *out_x, int *out_y, cons
  * for going up and down (filament bulbs heat faster than they cool). */
 float renderer_fade_step(float cur, float target, float dt, float rise_s, float fall_s);
 
-/* Draw one frame of the plastic-encased LED display. */
+/* Draw one frame of the plastic-encased LED display to an arbitrary 2D canvas backend. */
+void renderer_draw_canvas(const MkCanvas *canvas,
+                          const MarkeeLayout *layout,
+                          const uint8_t *pixels,
+                          uint8_t brightness,
+                          float dt,
+                          double now);
+
+/* Draw one frame of the plastic-encased LED display onto the active window canvas. */
 void renderer_draw(const MarkeeLayout *layout,
                    const uint8_t *pixels,
                    uint8_t brightness);

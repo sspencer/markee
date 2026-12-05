@@ -35,7 +35,7 @@
 #include "json.h"
 #include "keychain.h"
 #include "mdns.h"
-#include "raylib.h"
+#include "png_codec.h"
 #include "renderer.h"
 #include "server.h"
 #include "url.h"
@@ -395,19 +395,13 @@ static void test_display_and_png_roundtrip(void) {
     /* Reject a wrong-sized PNG (16x16 on 72x16 display) */
     uint8_t small_px[16 * 16 * 3];
     memset(small_px, 0x77, sizeof(small_px));
-    Image small_img = {
-        .data = small_px,
-        .width = 16,
-        .height = 16,
-        .mipmaps = 1,
-        .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8
-    };
-    int small_len = 0;
-    unsigned char *small_png = ExportImageToMemory(small_img, ".png", &small_len);
+    uint8_t *small_png = NULL;
+    size_t small_len = 0;
+    assert(png_encode(small_px, 16, 16, 3, &small_png, &small_len));
     assert(small_png != NULL && small_len > 0);
-    assert(display_load_png(&disp, small_png, (size_t)small_len, &aw, &ah) == MARKEE_ERR_WRONG_DIMENSIONS);
+    assert(display_load_png(&disp, small_png, small_len, &aw, &ah) == MARKEE_ERR_WRONG_DIMENSIONS);
     assert(aw == 16 && ah == 16);
-    MemFree(small_png);
+    free(small_png);
 
     display_destroy(&disp);
     printf("[PASS] display framebuffer & lossless 24-bit PNG roundtrip\n");
@@ -843,13 +837,13 @@ static void test_monochrome_filter(void) {
     r = do_request(port, "GET", "/frame", NULL, NULL, 0);
     assert(r.status == 200);
     assert(strcmp(r.content_type, "image/png") == 0);
-    Image img = LoadImageFromMemory(".png", r.body, (int)r.body_len);
-    assert(img.data != NULL && img.width == 72 && img.height == 16);
-    ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8);
-    const uint8_t *px = (const uint8_t *)img.data;
+    uint8_t *px = NULL;
+    int iw = 0, ih = 0;
+    assert(png_decode_rgb(r.body, r.body_len, &px, &iw, &ih));
+    assert(px != NULL && iw == 72 && ih == 16);
     assert(px[0] == 0xff && px[1] == 0xbf && px[2] == 0x00); /* pixel (0,0) white -> amber */
     assert(px[3] > px[6] && px[6] > px[9]);                  /* green > red > blue */
-    UnloadImage(img);
+    free(px);
     free(r.body);
 
     /* 3. Disable monochrome via POST {"color":null} — original full RGB colors restored */
@@ -2113,18 +2107,12 @@ static void test_draw_image_op(void) {
             255, 0, 0, 255,    0, 0, 0, 0,      0, 255, 0, 128,    0, 0, 255, 255,
             0, 0, 0, 0,        255, 255, 0, 255, 0, 0, 0, 0,       255, 0, 255, 255
         };
-        Image pimg = {
-            .data = png_rgba,
-            .width = 4,
-            .height = 2,
-            .mipmaps = 1,
-            .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
-        };
-        int png_len = 0;
-        unsigned char *png_raw = ExportImageToMemory(pimg, ".png", &png_len);
+        uint8_t *png_raw = NULL;
+        size_t png_len = 0;
+        assert(png_encode(png_rgba, 4, 2, 4, &png_raw, &png_len));
         assert(png_raw != NULL && png_len > 0);
-        char *png_b64 = encode_base64(png_raw, (size_t)png_len);
-        MemFree(png_raw);
+        char *png_b64 = encode_base64(png_raw, png_len);
+        free(png_raw);
 
         /* 4a. PNG without fill over #0000c8 blue background, with 'loop' accidentally specified */
         char *body = malloc(strlen(png_b64) + 512);
@@ -4413,11 +4401,104 @@ static void test_builtin_hooks(void) {
     printf("[PASS] built-in Claude Code & Antigravity hooks (helpers, 2/3-line layout, transcripts, live API, offline safety)\n");
 }
 
+typedef struct {
+    int clears;
+    int rects;
+    int rounded_rects;
+    int circles;
+    int ellipses;
+    int lines;
+    int gradients;
+    MkColor last_clear;
+} MockCanvasStats;
+
+static void mock_clear(void *ctx, MkColor c) {
+    MockCanvasStats *s = (MockCanvasStats *)ctx;
+    s->clears++;
+    s->last_clear = c;
+}
+static void mock_fill_rect(void *ctx, MkRect r, MkColor c) { (void)r; (void)c; ((MockCanvasStats *)ctx)->rects++; }
+static void mock_stroke_rect(void *ctx, MkRect r, float t, MkColor c) { (void)r; (void)t; (void)c; ((MockCanvasStats *)ctx)->rects++; }
+static void mock_fill_rrect(void *ctx, MkRect r, float rn, int seg, MkColor c) {
+    (void)r; (void)rn; (void)seg; (void)c; ((MockCanvasStats *)ctx)->rounded_rects++;
+}
+static void mock_stroke_rrect(void *ctx, MkRect r, float rn, int seg, float t, MkColor c) {
+    (void)r; (void)rn; (void)seg; (void)t; (void)c; ((MockCanvasStats *)ctx)->rounded_rects++;
+}
+static void mock_grad_h(void *ctx, int x, int y, int w, int h, MkColor a, MkColor b) {
+    (void)x; (void)y; (void)w; (void)h; (void)a; (void)b; ((MockCanvasStats *)ctx)->gradients++;
+}
+static void mock_grad_v(void *ctx, int x, int y, int w, int h, MkColor a, MkColor b) {
+    (void)x; (void)y; (void)w; (void)h; (void)a; (void)b; ((MockCanvasStats *)ctx)->gradients++;
+}
+static void mock_fill_circle(void *ctx, float cx, float cy, float r, MkColor c) {
+    (void)cx; (void)cy; (void)r; (void)c; ((MockCanvasStats *)ctx)->circles++;
+}
+static void mock_stroke_circle(void *ctx, float cx, float cy, float r, MkColor c) {
+    (void)cx; (void)cy; (void)r; (void)c; ((MockCanvasStats *)ctx)->circles++;
+}
+static void mock_fill_ellipse(void *ctx, int cx, int cy, float rx, float ry, MkColor c) {
+    (void)cx; (void)cy; (void)rx; (void)ry; (void)c; ((MockCanvasStats *)ctx)->ellipses++;
+}
+static void mock_draw_line(void *ctx, float x1, float y1, float x2, float y2, float t, MkColor c) {
+    (void)x1; (void)y1; (void)x2; (void)y2; (void)t; (void)c; ((MockCanvasStats *)ctx)->lines++;
+}
+
+static void test_canvas_renderer(void) {
+    uint8_t pixels[72 * 16 * 3];
+    memset(pixels, 0, sizeof(pixels));
+    /* Light a handful of colorful pixels so halos, cores, and animated styles all execute. */
+    for (int x = 0; x < 72; x += 4) {
+        size_t idx = ((size_t)4 * 72 + (size_t)x) * 3;
+        pixels[idx + 0] = 255;
+        pixels[idx + 1] = (uint8_t)((x * 3) & 255);
+        pixels[idx + 2] = 128;
+    }
+
+    for (int shape = 0; shape < MARKEE_PIXEL_COUNT; shape++) {
+        MockCanvasStats stats = {0};
+        MkCanvas canvas = {
+            .ctx                 = &stats,
+            .clear               = mock_clear,
+            .fill_rect           = mock_fill_rect,
+            .stroke_rect         = mock_stroke_rect,
+            .fill_rounded_rect   = mock_fill_rrect,
+            .stroke_rounded_rect = mock_stroke_rrect,
+            .fill_gradient_h     = mock_grad_h,
+            .fill_gradient_v     = mock_grad_v,
+            .fill_circle         = mock_fill_circle,
+            .stroke_circle       = mock_stroke_circle,
+            .fill_ellipse        = mock_fill_ellipse,
+            .draw_line           = mock_draw_line,
+        };
+        MarkeeLayout L = renderer_compute_layout(72, 16, 1.0f, (MarkeePixelShape)shape, 100.0f, 0, 0);
+        L.case_theme = (MarkeeCaseTheme)(shape % MARKEE_CASE_COUNT);
+        L.borderless = (shape % 2 == 1);
+        renderer_set_system_dark_mode(shape % 2 == 0);
+
+        renderer_draw_canvas(&canvas, &L, pixels, 100, 1.0f / 60.0f, 1.25);
+
+        assert(stats.clears == 1);
+        if (L.borderless) {
+            assert(stats.last_clear.a == 0);
+        } else {
+            assert(stats.last_clear.a == 255);
+        }
+        assert(stats.rounded_rects >= 10);
+        assert(stats.gradients >= 1);
+        if (shape == MARKEE_PIXEL_FLIPDOT) assert(stats.ellipses == 72 * 16);
+        if (shape == MARKEE_PIXEL_VFD) assert(stats.lines > 0);
+        if (shape == MARKEE_PIXEL_CRT) assert(stats.gradients >= 5);
+    }
+
+    printf("[PASS] decoupled MkCanvas renderer (all 10 pixel styles & case themes)\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
-    SetTraceLogLevel(LOG_ERROR);
 
     test_layout_sizing();
+    test_canvas_renderer();
     test_display_and_png_roundtrip();
     test_http_socket_api();
     test_custom_resolution_api();

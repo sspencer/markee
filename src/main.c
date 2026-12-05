@@ -23,7 +23,7 @@
 #include "ipc.h"
 #include "keychain.h"
 #include "mdns.h"
-#include "raylib.h"
+#include "platform_win.h"
 #include "renderer.h"
 #include "server.h"
 #include "commands.h"
@@ -185,9 +185,9 @@ static void print_usage(const char *prog) {
 /* A shortcut press with no Ctrl/Cmd/Alt held, so Ctrl-S, Cmd-C and the like never trigger markee actions. */
 static bool hotkey(int key) {
     return renderer_key_pressed(key) &&
-           !renderer_key_down(KEY_LEFT_CONTROL) && !renderer_key_down(KEY_RIGHT_CONTROL) &&
-           !renderer_key_down(KEY_LEFT_SUPER) && !renderer_key_down(KEY_RIGHT_SUPER) &&
-           !renderer_key_down(KEY_LEFT_ALT) && !renderer_key_down(KEY_RIGHT_ALT);
+           !renderer_key_down(MK_KEY_LEFT_CONTROL) && !renderer_key_down(MK_KEY_RIGHT_CONTROL) &&
+           !renderer_key_down(MK_KEY_LEFT_SUPER) && !renderer_key_down(MK_KEY_RIGHT_SUPER) &&
+           !renderer_key_down(MK_KEY_LEFT_ALT) && !renderer_key_down(MK_KEY_RIGHT_ALT);
 }
 
 static void save_snapshot_png(MarkeeDisplay *disp, const char *filename) {
@@ -476,8 +476,7 @@ static bool handle_app_action(const AppqAction *a, char *err, size_t err_size, v
             return run_command((MarkeeCommand)a->cmd, a->arg, app);
         case APPQ_RAISE:
             if (app->layout && !renderer_is_layer_shell()) {
-                if (IsWindowMinimized()) RestoreWindow();
-                SetWindowFocused();
+                mk_win_set_focused();
             }
             return true;
         case APPQ_QUIT:
@@ -996,8 +995,6 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    SetTraceLogLevel(LOG_WARNING);
-
     MarkeeDisplay display;
     if (!display_init(&display, width, height, start_demo)) {
         fprintf(stderr, "Failed to initialize %dx%d display state\n", width, height);
@@ -1230,7 +1227,7 @@ int main(int argc, char **argv) {
             .accent_changed = handle_accent_changed,
             .display = &display,
             .audio = audio,
-            .window_handle = GetWindowHandle(),
+            .window_handle = mk_win_get_native_handle(),
             .config_path = active_config_path,
             .host = host,
             .port = actual_port,
@@ -1257,7 +1254,7 @@ int main(int argc, char **argv) {
         (void)global_hotkeys;
         (void)dark_mode_brightness;
 #endif
-        if (native_app) SetExitKey(KEY_NULL);  /* Mac apps quit with Cmd-Q, not Esc */
+        if (native_app) mk_win_set_exit_key(MK_KEY_NULL);  /* Mac apps quit with Cmd-Q, not Esc */
 
         MarkeeTray *tray = NULL;
         if (show_tray) {
@@ -1278,7 +1275,7 @@ int main(int argc, char **argv) {
 
         bool was_dragging = false;
         while (renderer_frame_begin(&layout) && !atomic_load(&g_quit)) {
-            if (!native_app && hotkey(KEY_Q)) break;
+            if (!native_app && hotkey(MK_KEY_Q)) break;
             bool resize_done = false;
             bool now_dragging = false;
             if (!renderer_handle_resize(&layout, &resize_done)) {
@@ -1306,7 +1303,7 @@ int main(int argc, char **argv) {
 #ifdef __APPLE__
                     bool ctx_click = (cbtn && strcmp(cbtn, "right") == 0) ||
                                      (cbtn && strcmp(cbtn, "left") == 0 &&
-                                      (renderer_key_down(KEY_LEFT_CONTROL) || renderer_key_down(KEY_RIGHT_CONTROL)));
+                                      (renderer_key_down(MK_KEY_LEFT_CONTROL) || renderer_key_down(MK_KEY_RIGHT_CONTROL)));
                     if (ctx_click) {
                         macos_ui_show_context_menu();
                     } else
@@ -1319,9 +1316,9 @@ int main(int argc, char **argv) {
                     }
                 }
             }
-            if (!renderer_is_layer_shell() && IsFileDropped()) {
-                FilePathList dropped = LoadDroppedFiles();
-                for (unsigned int fi = 0; fi < dropped.count; fi++) {
+            if (!renderer_is_layer_shell() && mk_win_has_dropped_files()) {
+                MkDroppedFiles dropped = mk_win_load_dropped_files();
+                for (size_t fi = 0; fi < dropped.count; fi++) {
 #ifdef __APPLE__
                     if (macos_ui_open_file(dropped.paths[fi])) break;
 #else
@@ -1357,24 +1354,24 @@ int main(int argc, char **argv) {
                     }
 #endif
                 }
-                UnloadDroppedFiles(dropped);
+                mk_win_unload_dropped_files(&dropped);
             }
-            if (hotkey(KEY_SPACE) || hotkey(KEY_ENTER)) run_command(MARKEE_CMD_ACTION, 0, &app);
-            if (hotkey(KEY_ONE) || hotkey(KEY_KP_1)) run_command(MARKEE_CMD_SOUND, 1, &app);
-            if (hotkey(KEY_TWO) || hotkey(KEY_KP_2)) run_command(MARKEE_CMD_SOUND, 2, &app);
-            if (hotkey(KEY_THREE) || hotkey(KEY_KP_3)) run_command(MARKEE_CMD_SOUND, 3, &app);
-            if (hotkey(KEY_C)) run_command(MARKEE_CMD_CLEAR, 0, &app);
-            if (hotkey(KEY_D)) run_command(MARKEE_CMD_DEMO, 0, &app);
-            if (hotkey(KEY_K)) run_command(MARKEE_CMD_CASE, -1, &app);
-            if (hotkey(KEY_M)) run_command(MARKEE_CMD_MONO, 0, &app);
-            if (hotkey(KEY_P)) run_command(MARKEE_CMD_SHAPE, -1, &app);
-            if (hotkey(KEY_R)) run_command(MARKEE_CMD_RECORD, 0, &app);
-            if (hotkey(KEY_F12)) run_command(MARKEE_CMD_SNAPSHOT, 0, &app);
-            if (hotkey(KEY_T)) run_command(MARKEE_CMD_ON_TOP, 0, &app);
-            if (hotkey(KEY_EQUAL) || hotkey(KEY_KP_ADD)) run_command(MARKEE_CMD_BRIGHTER, 0, &app);
-            if (hotkey(KEY_MINUS) || hotkey(KEY_KP_SUBTRACT)) run_command(MARKEE_CMD_DIMMER, 0, &app);
+            if (hotkey(MK_KEY_SPACE) || hotkey(MK_KEY_ENTER)) run_command(MARKEE_CMD_ACTION, 0, &app);
+            if (hotkey(MK_KEY_ONE) || hotkey(MK_KEY_KP_1)) run_command(MARKEE_CMD_SOUND, 1, &app);
+            if (hotkey(MK_KEY_TWO) || hotkey(MK_KEY_KP_2)) run_command(MARKEE_CMD_SOUND, 2, &app);
+            if (hotkey(MK_KEY_THREE) || hotkey(MK_KEY_KP_3)) run_command(MARKEE_CMD_SOUND, 3, &app);
+            if (hotkey(MK_KEY_C)) run_command(MARKEE_CMD_CLEAR, 0, &app);
+            if (hotkey(MK_KEY_D)) run_command(MARKEE_CMD_DEMO, 0, &app);
+            if (hotkey(MK_KEY_K)) run_command(MARKEE_CMD_CASE, -1, &app);
+            if (hotkey(MK_KEY_M)) run_command(MARKEE_CMD_MONO, 0, &app);
+            if (hotkey(MK_KEY_P)) run_command(MARKEE_CMD_SHAPE, -1, &app);
+            if (hotkey(MK_KEY_R)) run_command(MARKEE_CMD_RECORD, 0, &app);
+            if (hotkey(MK_KEY_F12)) run_command(MARKEE_CMD_SNAPSHOT, 0, &app);
+            if (hotkey(MK_KEY_T)) run_command(MARKEE_CMD_ON_TOP, 0, &app);
+            if (hotkey(MK_KEY_EQUAL) || hotkey(MK_KEY_KP_ADD)) run_command(MARKEE_CMD_BRIGHTER, 0, &app);
+            if (hotkey(MK_KEY_MINUS) || hotkey(MK_KEY_KP_SUBTRACT)) run_command(MARKEE_CMD_DIMMER, 0, &app);
 
-            double now = GetTime();
+            double now = mk_win_get_time();
             appq_drain(appq, handle_app_action, &app);
             if (tray) {
                 MarkeeAppState tray_state;
@@ -1410,7 +1407,7 @@ int main(int argc, char **argv) {
                 brightness = dark_mode_brightness;
             }
             if (macos_ui_is_power_saving()) {
-                PollInputEvents();
+                mk_win_poll_events();
                 struct timespec idle_ts = {.tv_sec = 0, .tv_nsec = 50000000L}; /* 20 Hz poll while occluded/locked */
                 nanosleep(&idle_ts, NULL);
                 continue;
@@ -1425,7 +1422,7 @@ int main(int argc, char **argv) {
         }
 
         if (save_position && !renderer_is_layer_shell() && (state_path[0] || markee_state_default_path(port, state_path, sizeof(state_path)))) {
-            Vector2 wp = GetWindowPosition();
+            MkVec2 wp = mk_win_get_position();
             int sx = (int)wp.x + (borderless ? (int)(layout.body_x + 0.5f) : 0);
             int sy = (int)wp.y + (borderless ? (int)(layout.body_y + 0.5f) : 0);
             if (!markee_config_save_position(state_path, sx, sy)) {

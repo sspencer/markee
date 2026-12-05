@@ -12,7 +12,7 @@
 #include <time.h>
 
 #include "draw.h"
-#include "raylib.h"
+#include "png_codec.h"
 
 static const uint8_t PNG_SIG[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
 
@@ -1068,25 +1068,24 @@ MarkeeResult display_load_png(MarkeeDisplay *disp, const uint8_t *png_data, size
     }
 
     pthread_mutex_lock(&disp->png_lock);
-    Image img = LoadImageFromMemory(".png", png_data, (int)png_len);
-    if (img.data == NULL) {
-        pthread_mutex_unlock(&disp->png_lock);
+    uint8_t *rgba = NULL;
+    int img_w = 0, img_h = 0;
+    bool ok = png_decode_rgba(png_data, png_len, &rgba, &img_w, &img_h);
+    pthread_mutex_unlock(&disp->png_lock);
+    if (!ok || !rgba) {
         free(decoded);
         return MARKEE_ERR_INVALID_PNG;
     }
 
-    if (actual_w) *actual_w = img.width;
-    if (actual_h) *actual_h = img.height;
+    if (actual_w) *actual_w = img_w;
+    if (actual_h) *actual_h = img_h;
 
-    if (img.width != disp->width || img.height != disp->height) {
-        UnloadImage(img);
-        pthread_mutex_unlock(&disp->png_lock);
+    if (img_w != disp->width || img_h != disp->height) {
+        free(rgba);
         free(decoded);
         return MARKEE_ERR_WRONG_DIMENSIONS;
     }
 
-    ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
-    const uint8_t *rgba = (const uint8_t *)img.data;
     size_t pixel_count = (size_t)disp->width * (size_t)disp->height;
     for (size_t i = 0; i < pixel_count; i++) {
         uint32_t r = rgba[i * 4 + 0];
@@ -1098,8 +1097,7 @@ MarkeeResult display_load_png(MarkeeDisplay *disp, const uint8_t *png_data, size
         decoded[i * 3 + 2] = (uint8_t)((b * a + 127U) / 255U);
     }
 
-    UnloadImage(img);
-    pthread_mutex_unlock(&disp->png_lock);
+    free(rgba);
 
     MarkeeResult res = display_set_raw_rgb(disp, decoded, disp->frame_bytes, true);
     free(decoded);
@@ -1117,29 +1115,19 @@ bool display_decode_png_rgba(MarkeeDisplay *disp, const uint8_t *png_data, size_
     }
 
     pthread_mutex_lock(&disp->png_lock);
-    Image img = LoadImageFromMemory(".png", png_data, (int)png_len);
-    if (img.data == NULL || img.width <= 0 || img.height <= 0 ||
-        img.width > MARKEE_GIF_MAX_SRC_DIM || img.height > MARKEE_GIF_MAX_SRC_DIM) {
-        if (img.data) UnloadImage(img);
-        pthread_mutex_unlock(&disp->png_lock);
-        return false;
-    }
-
-    ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
-    size_t nbytes = (size_t)img.width * (size_t)img.height * 4;
-    uint8_t *copy = malloc(nbytes);
-    if (!copy) {
-        UnloadImage(img);
-        pthread_mutex_unlock(&disp->png_lock);
-        return false;
-    }
-    memcpy(copy, img.data, nbytes);
-    *out_w = img.width;
-    *out_h = img.height;
-    *out_rgba = copy;
-
-    UnloadImage(img);
+    uint8_t *rgba = NULL;
+    int img_w = 0, img_h = 0;
+    bool ok = png_decode_rgba(png_data, png_len, &rgba, &img_w, &img_h);
     pthread_mutex_unlock(&disp->png_lock);
+    if (!ok || !rgba || img_w <= 0 || img_h <= 0 ||
+        img_w > MARKEE_GIF_MAX_SRC_DIM || img_h > MARKEE_GIF_MAX_SRC_DIM) {
+        free(rgba);
+        return false;
+    }
+
+    *out_w = img_w;
+    *out_h = img_h;
+    *out_rgba = rgba;
     return true;
 }
 
@@ -1152,34 +1140,25 @@ MarkeeResult display_encode_png(MarkeeDisplay *disp, uint8_t **out_png, size_t *
     if (!snap) return MARKEE_ERR_ENCODE_FAILED;
     display_get_raw_rgb(disp, snap, disp->frame_bytes);
 
-    Image img = {
-        .data = snap,
-        .width = disp->width,
-        .height = disp->height,
-        .mipmaps = 1,
-        .format = PIXELFORMAT_UNCOMPRESSED_R8G8B8
-    };
-
-    int file_size = 0;
+    uint8_t *png = NULL;
+    size_t file_size = 0;
     pthread_mutex_lock(&disp->png_lock);
-    unsigned char *png = ExportImageToMemory(img, ".png", &file_size);
+    bool ok = png_encode(snap, disp->width, disp->height, 3, &png, &file_size);
     pthread_mutex_unlock(&disp->png_lock);
     free(snap);
 
-    if (!png || file_size <= 0) {
-        if (png) MemFree(png);
+    if (!ok || !png || file_size == 0) {
+        free(png);
         return MARKEE_ERR_ENCODE_FAILED;
     }
 
     *out_png = png;
-    *out_len = (size_t)file_size;
+    *out_len = file_size;
     return MARKEE_OK;
 }
 
 void display_free_buffer(uint8_t *buf) {
-    if (buf) {
-        MemFree(buf);
-    }
+    free(buf);
 }
 
 MarkeeResult display_load_gif_ex(MarkeeDisplay *disp, const uint8_t *gif_data, size_t gif_len,

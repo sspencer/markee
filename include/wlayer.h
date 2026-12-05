@@ -3,9 +3,9 @@
 
 /* A native Wayland layer-shell surface (zwlr_layer_shell_v1) for the GUI: the display
  * lives on the desktop layer, out of the tiling layout and window lists. libwayland-client
- * is loaded with dlopen, so there is no build dependency. raylib still renders, into an
- * offscreen texture; the frames are copied into wl_shm buffers here. Linux only; elsewhere
- * wlayer_connect() returns NULL. */
+ * is loaded with dlopen, so there is no build dependency. The active rendering backend draws
+ * into an offscreen surface and frames are copied into wl_shm buffers here. Linux only;
+ * elsewhere wlayer_connect() returns NULL. */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -63,7 +63,7 @@ bool wlayer_button_down(const MarkeeWLayer *wl, int button);
 bool wlayer_button_pressed(const MarkeeWLayer *wl, int button);
 bool wlayer_button_released(const MarkeeWLayer *wl, int button);
 
-/* Keyboard state, in raylib KEY_* codes (from evdev key positions, so letters follow a US
+/* Keyboard state, in platform_win MK_KEY_* codes (from evdev key positions, so letters follow a US
  * layout). The surface gets keyboard focus when clicked (layer-shell v4 "on demand"). */
 bool wlayer_key_down(const MarkeeWLayer *wl, int key);
 bool wlayer_key_pressed(const MarkeeWLayer *wl, int key);

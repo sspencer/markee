@@ -1,5 +1,6 @@
 #define _GNU_SOURCE  /* memfd_create */
 
+#include "platform_win.h"
 #include "wlayer.h"
 
 #if !defined(__linux__)
@@ -233,7 +234,7 @@ struct MarkeeWLayer {
     float px, py;
     unsigned down, pressed, released;
 
-    /* Keyboard, indexed by raylib key code */
+    /* Keyboard, indexed by platform_win MK_KEY_* code */
     uint8_t key_down[512];
     uint8_t key_pressed[512];
 };
@@ -460,37 +461,37 @@ static const struct {
 } pointer_listener = {pointer_enter, pointer_leave, pointer_motion, pointer_button, pointer_axis,
                       pointer_frame, pointer_axis_source, pointer_axis_stop, pointer_axis_discrete};
 
-/* evdev key code -> raylib KEY_* code, for the keys markee's shortcuts use. */
-static int raylib_key(uint32_t code) {
+/* evdev key code -> platform_win MK_KEY_* code, for the keys markee's shortcuts use. */
+static int evdev_to_mk_key(uint32_t code) {
     static const char row_q[] = "QWERTYUIOP", row_a[] = "ASDFGHJKL", row_z[] = "ZXCVBNM";
     if (code >= 2 && code <= 10) return '1' + (int)(code - 2);
     if (code == 11) return '0';
     if (code >= 16 && code <= 25) return row_q[code - 16];
     if (code >= 30 && code <= 38) return row_a[code - 30];
     if (code >= 44 && code <= 50) return row_z[code - 44];
-    if (code >= 59 && code <= 68) return 290 + (int)(code - 59);  /* F1..F10 */
+    if (code >= 59 && code <= 68) return MK_KEY_F1 + (int)(code - 59);  /* F1..F10 */
     switch (code) {
-        case 1: return 256;    /* Escape */
-        case 12: return '-';
-        case 13: return '=';
-        case 28: return 257;   /* Enter */
-        case 57: return ' ';
-        case 87: return 300;   /* F11 */
-        case 88: return 301;   /* F12 */
-        case 29: return 341;   /* Left Control */
-        case 97: return 345;   /* Right Control */
-        case 42: return 340;   /* Left Shift */
-        case 54: return 344;   /* Right Shift */
-        case 56: return 342;   /* Left Alt */
-        case 100: return 346;  /* Right Alt */
-        case 125: return 343;  /* Left Super */
-        case 126: return 347;  /* Right Super */
-        case 79: return 321;   /* KP 1 */
-        case 80: return 322;
-        case 81: return 323;
-        case 74: return 333;   /* KP - */
-        case 78: return 334;   /* KP + */
-        case 96: return 335;   /* KP Enter */
+        case 1: return MK_KEY_ESCAPE;
+        case 12: return MK_KEY_MINUS;
+        case 13: return MK_KEY_EQUAL;
+        case 28: return MK_KEY_ENTER;
+        case 57: return MK_KEY_SPACE;
+        case 87: return MK_KEY_F11;
+        case 88: return MK_KEY_F12;
+        case 29: return MK_KEY_LEFT_CONTROL;
+        case 97: return MK_KEY_RIGHT_CONTROL;
+        case 42: return MK_KEY_LEFT_SHIFT;
+        case 54: return MK_KEY_RIGHT_SHIFT;
+        case 56: return MK_KEY_LEFT_ALT;
+        case 100: return MK_KEY_RIGHT_ALT;
+        case 125: return MK_KEY_LEFT_SUPER;
+        case 126: return MK_KEY_RIGHT_SUPER;
+        case 79: return MK_KEY_KP_1;
+        case 80: return MK_KEY_KP_2;
+        case 81: return MK_KEY_KP_3;
+        case 74: return MK_KEY_KP_SUBTRACT;
+        case 78: return MK_KEY_KP_ADD;
+        case 96: return MK_KEY_KP_ENTER;
         default: return -1;
     }
 }
@@ -510,7 +511,7 @@ static void keyboard_leave(void *data, wl_proxy *kb, uint32_t serial, wl_proxy *
 static void keyboard_key(void *data, wl_proxy *kb, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
     (void)kb; (void)serial; (void)time;
     MarkeeWLayer *wl = data;
-    int k = raylib_key(key);
+    int k = evdev_to_mk_key(key);
     if (k < 0 || k >= (int)sizeof(wl->key_down)) return;
     if (state == 1) {
         wl->key_down[k] = 1;

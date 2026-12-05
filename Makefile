@@ -27,31 +27,11 @@ else
 SYSTEMDUSERDIR ?= $(PREFIX)/lib/systemd/user
 endif
 
-SRC_DIR     := src
-INC_DIR     := include
-TEST_DIR    := tests
-BUILD_DIR   := build
-
-SRCS        := $(SRC_DIR)/main.c \
-               $(SRC_DIR)/activity.c \
-               $(SRC_DIR)/appq.c \
-               $(SRC_DIR)/audio.c \
-               $(SRC_DIR)/cli.c \
-               $(SRC_DIR)/display.c \
-               $(SRC_DIR)/draw.c \
-               $(SRC_DIR)/gif.c \
-               $(SRC_DIR)/hooks.c \
-               $(SRC_DIR)/ini.c \
-               $(SRC_DIR)/ipc.c \
-               $(SRC_DIR)/json.c \
-               $(SRC_DIR)/keychain.c \
-               $(SRC_DIR)/mdns.c \
-               $(SRC_DIR)/renderer.c \
-               $(SRC_DIR)/server.c \
-               $(SRC_DIR)/tray.c \
-               $(SRC_DIR)/url.c \
-               $(SRC_DIR)/wlayer.c \
-               $(SRC_DIR)/webui.c
+SRC_DIR         := src
+INC_DIR         := include
+THIRD_PARTY_DIR := third_party
+TEST_DIR        := tests
+BUILD_DIR       := build
 
 CORE_SRCS   := $(SRC_DIR)/activity.c \
                $(SRC_DIR)/appq.c \
@@ -66,6 +46,7 @@ CORE_SRCS   := $(SRC_DIR)/activity.c \
                $(SRC_DIR)/json.c \
                $(SRC_DIR)/keychain.c \
                $(SRC_DIR)/mdns.c \
+               $(SRC_DIR)/png_codec.c \
                $(SRC_DIR)/renderer.c \
                $(SRC_DIR)/server.c \
                $(SRC_DIR)/tray.c \
@@ -73,10 +54,15 @@ CORE_SRCS   := $(SRC_DIR)/activity.c \
                $(SRC_DIR)/wlayer.c \
                $(SRC_DIR)/webui.c
 
-OBJS        := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
-CORE_OBJS   := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(CORE_SRCS))
-TEST_OBJ    := $(BUILD_DIR)/test_api.o
-DEPS        := $(OBJS:.o=.d) $(TEST_OBJ:.o=.d)
+SRCS        := $(SRC_DIR)/main.c \
+               $(CORE_SRCS) \
+               $(SRC_DIR)/backend_raylib.c
+
+OBJS          := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
+CORE_OBJS     := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(CORE_SRCS))
+HEADLESS_OBJ  := $(BUILD_DIR)/backend_headless.o
+TEST_OBJ      := $(BUILD_DIR)/test_api.o
+DEPS          := $(OBJS:.o=.d) $(HEADLESS_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
 
 # Detect raylib flags via pkg-config with Homebrew/standard fallbacks
 RAYLIB_CFLAGS := $(shell pkg-config --cflags raylib 2>/dev/null)
@@ -104,7 +90,7 @@ endif
 
 PLATFORM_LIBS :=
 ifeq ($(UNAME_S),Darwin)
-  PLATFORM_LIBS := -framework IOKit -framework CoreFoundation -framework Cocoa -framework Carbon -framework Security -framework ServiceManagement -framework UniformTypeIdentifiers
+  PLATFORM_LIBS := -framework IOKit -framework CoreFoundation -framework CoreAudio -framework AudioToolbox -framework Cocoa -framework Carbon -framework Security -framework ServiceManagement -framework UniformTypeIdentifiers
   OBJS += $(BUILD_DIR)/macos_ui.o
   DEPS += $(BUILD_DIR)/macos_ui.d
 else ifeq ($(UNAME_S),Linux)
@@ -113,10 +99,11 @@ endif
 
 WARN_FLAGS  := -Wall -Wextra -Wpedantic
 OPT_FLAGS   ?= -O2
-CFLAGS      := -std=c11 $(WARN_FLAGS) $(OPT_FLAGS) -I$(INC_DIR) $(RAYLIB_CFLAGS)
+CFLAGS      := -std=c11 $(WARN_FLAGS) $(OPT_FLAGS) -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR)
 DEPFLAGS    := -MMD -MP
 LDFLAGS     ?=
-LDLIBS      := $(RAYLIB_LIBS) $(PLATFORM_LIBS) -lpthread -lm
+CORE_LDLIBS := $(PLATFORM_LIBS) -lpthread -lm
+LDLIBS      := $(RAYLIB_LIBS) $(CORE_LDLIBS)
 SAN_FLAGS   := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 SAN_TARGET  := test_api_san
 FUZZ_DIR    := $(TEST_DIR)/fuzz
@@ -135,8 +122,11 @@ release: clean $(TARGET)
 $(TARGET): $(OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(TEST_TARGET): $(CORE_OBJS) $(TEST_OBJ)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+$(TEST_TARGET): $(CORE_OBJS) $(HEADLESS_OBJ) $(TEST_OBJ)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(CORE_LDLIBS)
+
+$(BUILD_DIR)/backend_raylib.o: $(SRC_DIR)/backend_raylib.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(RAYLIB_CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
@@ -157,8 +147,8 @@ test: $(TEST_TARGET)
 	./$(TEST_TARGET)
 	python3 -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
 
-$(SAN_TARGET): $(CORE_SRCS) $(TEST_DIR)/test_api.c
-	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -I$(INC_DIR) $(RAYLIB_CFLAGS) -o $@ $(CORE_SRCS) $(TEST_DIR)/test_api.c $(LDLIBS)
+$(SAN_TARGET): $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c
+	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR) -o $@ $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(CORE_LDLIBS)
 
 sanitize-build: $(SAN_TARGET)
 
@@ -169,8 +159,8 @@ fuzz-smoke:
 	@mkdir -p $(FUZZ_OUT)
 	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_gif $(FUZZ_DIR)/fuzz_gif.c $(SRC_DIR)/gif.c -lm
 	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_json $(FUZZ_DIR)/fuzz_json.c $(SRC_DIR)/json.c -lm
-	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) $(RAYLIB_CFLAGS) -o $(FUZZ_OUT)/fuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(LDLIBS)
-	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) $(RAYLIB_CFLAGS) -o $(FUZZ_OUT)/fuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(CORE_LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(CORE_LDLIBS)
 	./$(FUZZ_OUT)/fuzz_gif examples/*.gif
 	./$(FUZZ_OUT)/fuzz_json
 	./$(FUZZ_OUT)/fuzz_draw
@@ -180,8 +170,8 @@ fuzz:
 	@mkdir -p $(FUZZ_OUT)
 	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_gif $(FUZZ_DIR)/fuzz_gif.c $(SRC_DIR)/gif.c -lm
 	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_json $(FUZZ_DIR)/fuzz_json.c $(SRC_DIR)/json.c -lm
-	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) $(RAYLIB_CFLAGS) -o $(FUZZ_OUT)/libfuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(LDLIBS)
-	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) $(RAYLIB_CFLAGS) -o $(FUZZ_OUT)/libfuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(CORE_LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(CORE_LDLIBS)
 
 app: $(TARGET)
 	./packaging/build-macos-app.sh
