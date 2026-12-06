@@ -36,6 +36,7 @@
 #include "keychain.h"
 #include "mdns.h"
 #include "png_codec.h"
+#include "programs.h"
 #include "renderer.h"
 #include "server.h"
 #include "url.h"
@@ -4494,6 +4495,99 @@ static void test_canvas_renderer(void) {
     printf("[PASS] decoupled MkCanvas renderer (all 10 pixel styles & case themes)\n");
 }
 
+static bool frame_has_lit_pixel(MarkeeDisplay *disp) {
+    uint8_t *snap = malloc(disp->frame_bytes);
+    assert(snap != NULL);
+    assert(display_get_raw_rgb(disp, snap, disp->frame_bytes));
+    bool lit = false;
+    for (size_t i = 0; i < disp->frame_bytes && !lit; i++) lit = snap[i] != 0;
+    free(snap);
+    return lit;
+}
+
+static void test_run_programs(void) {
+    /* config keys */
+    MarkeeConfig cfg;
+    markee_config_defaults(&cfg);
+    char err[256];
+    assert(markee_config_parse_string("[programs]\nweather_city = San Francisco\nweather_units = f\nclock_24h = true\n",
+                                      &cfg, err, sizeof(err)));
+    assert(strcmp(cfg.weather_city, "San Francisco") == 0 && cfg.weather_fahrenheit && cfg.clock_24h);
+    assert(!markee_config_parse_string("weather_units = kelvin\n", &cfg, err, sizeof(err)));
+
+    assert(programs_parse("Clock") == MARKEE_PROG_CLOCK && programs_parse("nope") == -1);
+    assert(strcmp(programs_name(MARKEE_PROG_WEATHER), "weather") == 0 && programs_name(MARKEE_PROG_COUNT) == NULL);
+    MarkeeProgramOptions none = {.weather_city = ""};
+    programs_set_defaults(&none);  /* no city: weather must not start curl */
+
+    MarkeeDisplay disp;
+    assert(display_init(&disp, 72, 16, false));
+    MarkeeAudio *audio = audio_create(false);
+    assert(audio != NULL);
+    MarkeeServer *srv = server_start_ex(&disp, audio, "127.0.0.1", 0, NULL);
+    assert(srv != NULL);
+    uint16_t port = server_get_port(srv);
+
+    HttpResp r = do_request(port, "POST", "/clear", NULL, NULL, 0);
+    free(r.body);
+    r = do_request(port, "GET", "/run", NULL, NULL, 0);
+    assert(r.status == 200);
+    assert(strstr((char *)r.body, "\"running\":null") && strstr((char *)r.body, "\"demo\",\"clock\",\"weather\""));
+    free(r.body);
+
+    /* clock draws lit segments and shows up as running */
+    r = do_request(port, "POST", "/run?app=clock&24h=1", NULL, NULL, 0);
+    assert(r.status == 200 && strstr((char *)r.body, "\"running\":\"clock\""));
+    free(r.body);
+    assert(display_get_program(&disp) == MARKEE_PROG_CLOCK && !display_is_demo_active(&disp));
+    display_tick(&disp, 1.0);
+    assert(frame_has_lit_pixel(&disp));
+    r = do_request(port, "GET", "/run", NULL, NULL, 0);
+    assert(strstr((char *)r.body, "\"running\":\"clock\""));
+    free(r.body);
+
+    /* weather without a city asks for one */
+    r = do_request(port, "POST", "/run?app=weather&units=f", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+    assert(display_get_program(&disp) == MARKEE_PROG_WEATHER);
+    display_tick(&disp, 2.0);
+    assert(frame_has_lit_pixel(&disp));
+
+    r = do_request(port, "POST", "/run?app=demo", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+    assert(display_get_program(&disp) == MARKEE_PROG_DEMO && display_is_demo_active(&disp));
+
+    /* bad input */
+    const char *bad[] = {"/run", "/run?app=bogus", "/run?app=weather&units=k", "/run?app=clock&24h=maybe",
+                         "/run?app=weather&city=a%01b",
+                         "/run?app=weather&city=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        r = do_request(port, "POST", bad[i], NULL, NULL, 0);
+        assert(r.status == 400);
+        free(r.body);
+    }
+    r = do_request(port, "PUT", "/run?app=clock", NULL, NULL, 0);
+    assert(r.status == 405);
+    free(r.body);
+    assert(display_get_program(&disp) == MARKEE_PROG_DEMO);  /* rejected runs change nothing */
+
+    /* any API write stops the program */
+    r = do_request(port, "POST", "/run?app=clock", NULL, NULL, 0);
+    free(r.body);
+    r = do_request(port, "POST", "/clear", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+    assert(display_get_program(&disp) == -1);
+
+    programs_shutdown();
+    server_stop(srv);
+    audio_destroy(audio);
+    display_destroy(&disp);
+    printf("[PASS] built-in programs (/run, clock, weather without city, config keys)\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
 
@@ -4525,6 +4619,7 @@ int main(void) {
     test_appq_and_control_socket();
     test_window_state_file();
     test_builtin_hooks();
+    test_run_programs();
 
     printf("\nAll markee tests passed!\n");
     return 0;

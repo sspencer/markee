@@ -167,7 +167,13 @@ typedef struct {
     double last_capture_time;
 } MarkeeRecordState;
 
-typedef struct {
+typedef struct MarkeeDisplay MarkeeDisplay;
+
+/* Draws one frame of a built-in program into buf (zeroed, width x height RGB24). Runs on the
+ * thread that calls display_tick(), outside disp->lock. */
+typedef void (*MarkeeProgramRender)(MarkeeDisplay *disp, uint8_t *buf, double time_sec);
+
+struct MarkeeDisplay {
     pthread_mutex_t lock;
     pthread_cond_t event_cond;
     pthread_mutex_t png_lock;
@@ -181,7 +187,9 @@ typedef struct {
     uint8_t mono_r;
     uint8_t mono_g;
     uint8_t mono_b;
-    bool demo_active;                   /* Startup animation enabled until API write */
+    bool demo_active;                   /* A built-in program owns the display until an API write */
+    int program;                        /* Which built-in program runs while demo_active (0 = demo) */
+    MarkeeProgramRender program_render; /* NULL = the built-in demo animation */
     uint64_t frames_received;
     MarkeeScrollState scroll;
     MarkeeGifAnimState gif;
@@ -205,7 +213,7 @@ typedef struct {
     double last_tick_time;
     double last_activity_time;
     char accessible_text[256];          /* Human-readable summary for screen readers (VoiceOver) */
-} MarkeeDisplay;
+};
 
 /* Initialize and destroy display state for the given resolution (width x height). */
 bool display_init(MarkeeDisplay *disp, int width, int height, bool start_demo);
@@ -235,6 +243,12 @@ void display_get_monochrome(MarkeeDisplay *disp, bool *enabled,
                             uint8_t *r, uint8_t *g, uint8_t *b);
 void display_set_demo(MarkeeDisplay *disp, bool active);
 bool display_is_demo_active(MarkeeDisplay *disp);
+/* Hand the display to a built-in program (stops other live content, like display_set_demo). Any
+ * later API write stops it; a notification pauses it. render NULL runs the demo animation. */
+void display_set_program(MarkeeDisplay *disp, int program, MarkeeProgramRender render,
+                         const char *accessible_text);
+/* The running built-in program, or -1 if none. */
+int display_get_program(MarkeeDisplay *disp);
 uint64_t display_get_frames_received(MarkeeDisplay *disp);
 
 /* PNG I/O: check PNG header signature, decode an exact WxH PNG into the framebuffer, decode any PNG

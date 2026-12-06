@@ -32,10 +32,11 @@ It is an independent hobby project, not a BUSY Bar emulator. Its HTTP API is int
   - **Pixels & panel controls:** read/set individual pixels, solid fills, clear, GUI brightness (`0–100%`), idle dimming (night mode), and a non-destructive BT.709 monochrome phosphor tint filter
   - **Optional Bearer-token auth** (`--token` / `MARKEE_TOKEN`) for exposing the API beyond localhost
 - **Built-in gentle alert sounds (`/alert`)** — 3 procedurally synthesized, non-startling chimes (`ding`, `chime`, `bell`) plus custom note-sequence melodies, with volume control and overlapping playback; zero external audio files required
+- **Built-in programs (`/run`)** — a native demo, big LED clock and Open-Meteo weather that markee runs itself, with no Python: from the **Run** menu (macOS menu bar, Dock, status item and the Linux tray), `markee run <name>`, or `POST /run`
 - **Web Playground (`GET /ui`)** — a browser page with a live LED preview, a `/draw` JSON editor, GIF/PNG drag-and-drop, and alert buttons
 - **Desktop widget modes** — always-on-top, borderless floating window, compass/coordinate placement with position persistence, and 4 enclosure color themes
 - **Native desktop integration** — macOS menus, Settings window and `markee://` links; on Linux, an app-launcher entry and icon, a tray icon with a control menu, a Wayland layer-shell desktop-widget mode, `xdg-open markee://` links, single-instance launch via a per-user control socket, and systemd user units with socket activation
-- **Client CLI subcommands** — `markee say`, `notify`, `gif`, `timer`, `clock`, `alert`, `draw`, `clear`, `demo`, and `info` drive a running instance without `curl`
+- **Client CLI subcommands** — `markee say`, `notify`, `gif`, `timer`, `clock`, `alert`, `draw`, `clear`, `demo`, `run`, and `info` drive a running instance without `curl`
 - **INI config file** — `~/.config/markee/config.ini` sets defaults for every startup option
 - **Headless mode** — run `--headless` for scripts, daemons, and CI without opening a window
 - **Integrations & packaging** — zero-dependency Python applets, an MCP server for AI coding agents, a man page, Bash/Zsh/Fish completions, and macOS `.app`/Homebrew/Arch/`.deb`/tarball packaging
@@ -213,6 +214,9 @@ Each line is `key = value`. Lines starting with `#` or `;` are comments, `[secti
 | `idle_brightness` | `--idle-brightness` | `20` |
 | `wake_on_draw` | `--wake-on-draw` / `--no-wake-on-draw` | `true` |
 | `demo` | `--demo` | `true` |
+| `weather_city` | `markee run weather --city` | `Portland` |
+| `weather_units` | `markee run weather --units` | `c` or `f` (default `c`) |
+| `clock_24h` | `markee run clock --24h` / `--12h` | `true` (default `false`) |
 | `mute` | `--mute` | `true` |
 | `headless` | `--headless` | `false` |
 | `save_position` | `--save-position` | `true` |
@@ -267,6 +271,7 @@ cat examples/ops.json | ./markee draw              # ...or piped on stdin
 | `draw [file\|-\|json]` | Sends a raw [`/draw`](docs/API.md#post-draw) JSON op list from a file, stdin (`-`, or no argument when piped), or an inline argument starting with `[` or `{`; up to 1 MiB (`POST /draw`) | `--transition fade\|dip\|slide-left\|slide-right\|slide-up\|slide-down\|wipe\|wipe-left\|wipe-up\|wipe-down\|split\|center-out\|blinds\|dissolve`, `--transition-ms 50..5000` (default `250`) |
 | `clear` | Clears the display | — |
 | `demo [on\|off]` | Starts (default) or stops the built-in demo animation (`POST /demo`) | — |
+| `run [demo\|clock\|weather]` | Runs a [built-in program](docs/API.md#post-run) (`POST /run`). With no name, prints the programs and the one running (`GET /run`) | `--city <name>`, `--units c\|f`, `--24h`/`--12h` |
 | `info` | Prints the `GET /info` JSON | — |
 | `discover` | Finds mDNS/Bonjour `_markee._tcp.local.` displays on the LAN | `--timeout <ms>` (default `1200`), `--json` |
 | `claude-hook` | Built-in Claude Code lifecycle hook (reads hook JSON from stdin, always exits 0; alias `claude-hooks`) | `--url <url>`, `--mute`, `--speed <px/s>` (default `26`), `--max-chars <n>` (default `140`), `--clear-after <sec>` (default `30`, `0` disables) |
@@ -294,7 +299,7 @@ The hooks find the display the same way the other client subcommands do, and als
 
 ### Linux tray icon
 
-On Linux desktops with a system tray (Waybar, KDE Plasma, Quickshell, GNOME with the AppIndicator extension, …), the GUI shows a **Markee** tray icon. Its menu has Show Window, Demo Animation, Monochrome, Keep Above Other Windows, Pixel Style and Case submenus, Brighter/Dimmer, Clear Display, Record GIF, Save Snapshot, Open Web Playground, Edit Config File, Save Display as Default and Quit. Check marks follow the live state. Left-click raises the window, middle-click toggles the demo, and scrolling over the icon changes brightness. It is a StatusNotifierItem with a `com.canonical.dbusmenu` menu, using `libdbus-1` loaded at run time, so there is no build dependency. Turn it off with `--no-tray` or `tray = false`.
+On Linux desktops with a system tray (Waybar, KDE Plasma, Quickshell, GNOME with the AppIndicator extension, …), the GUI shows a **Markee** tray icon. Its menu has Show Window, Demo Animation, a Run submenu (Demo Animation, LED Clock, Weather), Monochrome, Keep Above Other Windows, Pixel Style and Case submenus, Brighter/Dimmer, Clear Display, Record GIF, Save Snapshot, Open Web Playground, Edit Config File, Save Display as Default and Quit. Check marks follow the live state. Left-click raises the window, middle-click toggles the demo, and scrolling over the icon changes brightness. It is a StatusNotifierItem with a `com.canonical.dbusmenu` menu, using `libdbus-1` loaded at run time, so there is no build dependency. Turn it off with `--no-tray` or `tray = false`.
 
 ### Wayland desktop widget (layer-shell)
 
@@ -328,7 +333,7 @@ Available when running in GUI mode:
 
 Shortcuts are ignored while Ctrl, Cmd or Alt is held, so terminal keys like Ctrl-S or Cmd-C pressed while the markee window has focus do nothing. `ESC` and closing the window always quit.
 
-Shortcut changes last until markee quits; they are not written to `config.ini`. On macOS the same actions are in the **View** and **Controls** menus, with checkmarks for the current pixel style, case, monochrome, keep-on-top and demo state. **View → Save Display as Default** (⌘S) writes the current pixel style, case, monochrome and always-on-top to `config.ini`. **Help → Markee Help** (⌘?) shows a quick guide, and the Help menu also opens the Web Playground, the API reference and the config file. When opened from `Markee.app` in Finder or the Dock, `Q` and `ESC` do nothing and ⌘Q quits, as in other Mac apps.
+Shortcut changes last until markee quits; they are not written to `config.ini`. On macOS the same actions are in the **View** and **Controls** menus, the **Run** menu starts a built-in program (choose it again to stop it), with checkmarks for the current pixel style, case, monochrome, keep-on-top and demo state. **View → Save Display as Default** (⌘S) writes the current pixel style, case, monochrome and always-on-top to `config.ini`. **Help → Markee Help** (⌘?) shows a quick guide, and the Help menu also opens the Web Playground, the API reference and the config file. When opened from `Markee.app` in Finder or the Dock, `Q` and `ESC` do nothing and ⌘Q quits, as in other Mac apps.
 
 `Markee.app` on macOS, and the installed `markee.desktop` on Linux, register the `markee://` URL scheme (Shortcuts, Raycast, Alfred, `open`, `xdg-open`, launchers, `markee 'markee://...'`) without needing a port or auth token — e.g. `open 'markee://say?text=Build+passed&color=green'`, `open 'markee://notify?text=Done&ttl=5&sound=chime'`, `open 'markee://timer/5m'`, `open 'markee://clock'`, `open 'markee://alert/ding'`, `open 'markee://clear'`. Also supports `demo`, `brightness`, `shape`, `case`, `monochrome`, and `draw?ops=...`. See [docs/URL-SCHEME.md](docs/URL-SCHEME.md) for every action and parameter.
 
@@ -355,6 +360,7 @@ Shortcut changes last until markee quits; they are not written to `config.ini`. 
 | `GET` `POST` `PUT` `DELETE` | [`/idle`](docs/API.md#idle-dimming) | Read, configure, or disable idle dimming (night mode) |
 | `GET` `POST` `PUT` `DELETE` | [`/monochrome`](docs/API.md#post-monochrome) | Read or toggle the non-destructive BT.709 tint filter |
 | `POST` | [`/demo`](docs/API.md#post-demo) | Turn the built-in demo animation on or off |
+| `GET` `POST` | [`/run`](docs/API.md#post-run) | List or run a built-in program (`demo`, `clock`, `weather`) |
 | `GET` `POST` | [`/alert`](docs/API.md#alert-sounds) | List or play the 3 gentle alert sounds (`POST /alert/1`..`3` or `ding`/`chime`/`bell`) or a custom `melody` |
 | `GET` `POST` | [`/events`](docs/API.md#get-events) | Poll or stream (SSE) LED clicks, bezel/key button presses, and frame updates; `POST` injects an event |
 | `GET` `POST` `DELETE` | [`/record`](docs/API.md#gif-recording) | Start, inspect, or stop recording the display to an animated GIF |

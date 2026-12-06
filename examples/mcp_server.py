@@ -162,6 +162,20 @@ TOOLS: List[Dict[str, Any]] = [
         "description": "Clear the markee LED matrix to black.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "markee_run",
+        "description": "Run a built-in markee program (demo animation, big LED clock, or live weather) until the next display write.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "app": {"type": "string", "enum": ["demo", "clock", "weather"], "description": "Program to run."},
+                "city": {"type": "string", "description": "City for weather (default: weather_city in markee's config.ini)."},
+                "units": {"type": "string", "enum": ["c", "f"], "description": "Weather temperature units."},
+                "clock_24h": {"type": "boolean", "description": "24-hour clock instead of 12-hour."},
+            },
+            "required": ["app"],
+        },
+    },
 ]
 
 
@@ -249,6 +263,16 @@ def execute_tool(client: MarkeeClient, name: str, args: Dict[str, Any]) -> Any:
 
     if name == "markee_clear":
         return client.request("POST", "/clear")
+
+    if name == "markee_run":
+        params = {"app": str(args.get("app", ""))}
+        if args.get("city"):
+            params["city"] = str(args["city"])
+        if args.get("units"):
+            params["units"] = str(args["units"])
+        if "clock_24h" in args:
+            params["24h"] = "1" if args["clock_24h"] else "0"
+        return client.request("POST", "/run?" + urllib.parse.urlencode(params))
 
     if name == "markee_alert":
         vol = int(args.get("volume", 80))

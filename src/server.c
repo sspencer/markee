@@ -25,6 +25,7 @@
 #include "config.h"
 #include "draw.h"
 #include "json.h"
+#include "programs.h"
 #include "webui.h"
 
 struct MarkeeServer {
@@ -546,6 +547,7 @@ static const RouteMethods KNOWN_ROUTES[] = {
     {"/brightness", "GET, POST, PUT, OPTIONS"},
     {"/idle",       "GET, POST, PUT, DELETE, OPTIONS"},
     {"/demo",       "POST, OPTIONS"},
+    {"/run",        "GET, POST, OPTIONS"},
     {"/window/raise", "POST, OPTIONS"},
     {"/url",        "POST, OPTIONS"},
     {"/alert",      "GET, POST, OPTIONS"},
@@ -1744,6 +1746,63 @@ static bool handle_display_controls(MarkeeServer *srv, int fd, const HttpRequest
         char json[64];
         snprintf(json, sizeof(json), "{\"ok\":true,\"demo_active\":%s}",
                  enabled ? "true" : "false");
+        send_json(fd, 200, "OK", json, ka);
+        return true;
+    }
+
+    /* GET /run: the running program and the ones available */
+    if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/run") == 0) {
+        const char *running = programs_name(display_get_program(disp));
+        char json[256];
+        int n = snprintf(json, sizeof(json), "{\"running\":%s%s%s,\"apps\":[", running ? "\"" : "",
+                         running ? running : "null", running ? "\"" : "");
+        for (int i = 0; i < MARKEE_PROG_COUNT && n > 0 && (size_t)n < sizeof(json); i++) {
+            n += snprintf(json + n, sizeof(json) - (size_t)n, "%s\"%s\"", i ? "," : "", programs_name(i));
+        }
+        if (n > 0 && (size_t)n < sizeof(json)) snprintf(json + n, sizeof(json) - (size_t)n, "]}");
+        send_json(fd, 200, "OK", json, ka);
+        return true;
+    }
+
+    /* POST /run?app=clock|weather|demo[&city=...][&units=c|f][&24h=1] */
+    if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/run") == 0) {
+        char val[sizeof(req->query)];  /* a decoded value is never longer than the query */
+        int program = query_get(req->query, "app", val, sizeof(val)) ? programs_parse(val) : -1;
+        if (program < 0) {
+            send_error(fd, 400, "Bad Request", "'app' must be one of: demo, clock, weather", ka);
+            return true;
+        }
+        MarkeeProgramOptions opts;
+        programs_get_defaults(&opts);
+        if (query_get(req->query, "city", val, sizeof(val))) {
+            size_t len = strlen(val);
+            bool ok = len < sizeof(opts.weather_city);
+            for (size_t i = 0; ok && i < len; i++) ok = (unsigned char)val[i] >= 0x20 && val[i] != 0x7f;
+            if (!ok) {
+                send_error(fd, 400, "Bad Request", "'city' must be at most 95 printable characters", ka);
+                return true;
+            }
+            memcpy(opts.weather_city, val, len + 1);
+        }
+        if (query_get(req->query, "units", val, sizeof(val))) {
+            if (strcasecmp(val, "c") == 0 || strcasecmp(val, "celsius") == 0) opts.weather_fahrenheit = false;
+            else if (strcasecmp(val, "f") == 0 || strcasecmp(val, "fahrenheit") == 0) opts.weather_fahrenheit = true;
+            else {
+                send_error(fd, 400, "Bad Request", "'units' must be c or f", ka);
+                return true;
+            }
+        }
+        if (query_get(req->query, "24h", val, sizeof(val))) {
+            if (strcmp(val, "1") == 0 || strcasecmp(val, "true") == 0) opts.clock_24h = true;
+            else if (strcmp(val, "0") == 0 || strcasecmp(val, "false") == 0) opts.clock_24h = false;
+            else {
+                send_error(fd, 400, "Bad Request", "'24h' must be 1, 0, true or false", ka);
+                return true;
+            }
+        }
+        programs_run(disp, program, &opts);
+        char json[64];
+        snprintf(json, sizeof(json), "{\"ok\":true,\"running\":\"%s\"}", programs_name(program));
         send_json(fd, 200, "OK", json, ka);
         return true;
     }

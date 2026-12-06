@@ -25,7 +25,7 @@
 bool cli_is_subcommand(const char *arg) {
     if (!arg || !*arg) return false;
     static const char *const CMDS[] = {
-        "say", "notify", "gif", "timer", "clock", "alert", "clear", "demo", "info", "draw", "discover",
+        "say", "notify", "gif", "timer", "clock", "alert", "clear", "demo", "run", "info", "draw", "discover",
         "claude-hook", "claude-hooks", "antigravity-hook", "antigravity-hooks"
     };
     for (size_t i = 0; i < sizeof(CMDS) / sizeof(CMDS[0]); i++) {
@@ -367,6 +367,9 @@ int cli_run(int argc, char **argv) {
     const char *fit = "crop";
     const char *sound = NULL;
     const char *format = "24h";
+    const char *city = NULL;            /* run weather */
+    const char *units = NULL;           /* run weather: c or f */
+    int clock_24h = -1;                 /* run clock: -1 = config default */
     const char *transition = NULL;
     int transition_ms = 0;              /* 0 = server default (250 ms) */
     double ttl = 5.0;
@@ -472,6 +475,12 @@ int cli_run(int argc, char **argv) {
             volume = (int)vv;
         } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
             format = argv[++i];
+        } else if (strcmp(argv[i], "--city") == 0 && i + 1 < argc) {
+            city = argv[++i];
+        } else if (strcmp(argv[i], "--units") == 0 && i + 1 < argc) {
+            units = argv[++i];
+        } else if (strcmp(argv[i], "--24h") == 0 || strcmp(argv[i], "--12h") == 0) {
+            clock_24h = strcmp(argv[i], "--24h") == 0;
         } else if (strcmp(argv[i], "--transition") == 0 && i + 1 < argc) {
             transition = argv[++i];
         } else if (strcmp(argv[i], "--transition-ms") == 0 && i + 1 < argc) {
@@ -582,6 +591,28 @@ int cli_run(int argc, char **argv) {
         }
         return http_call(host, port, token, "POST", enable ? "/demo?enabled=1" : "/demo?enabled=0",
                          NULL, NULL, 0);
+    }
+    if (strcmp(cmd, "run") == 0) {
+        if (!positional) return http_call(host, port, token, "GET", "/run", NULL, NULL, 0);
+        char path[512], enc[320];
+        url_enc(positional, enc, sizeof(enc));
+        int n = snprintf(path, sizeof(path), "/run?app=%s", enc);
+        if (city && n > 0 && (size_t)n < sizeof(path)) {
+            url_enc(city, enc, sizeof(enc));
+            n += snprintf(path + n, sizeof(path) - (size_t)n, "&city=%s", enc);
+        }
+        if (units && n > 0 && (size_t)n < sizeof(path)) {
+            url_enc(units, enc, sizeof(enc));
+            n += snprintf(path + n, sizeof(path) - (size_t)n, "&units=%s", enc);
+        }
+        if (clock_24h >= 0 && n > 0 && (size_t)n < sizeof(path)) {
+            n += snprintf(path + n, sizeof(path) - (size_t)n, "&24h=%d", clock_24h);
+        }
+        if (n < 0 || (size_t)n >= sizeof(path)) {
+            fprintf(stderr, "markee run: arguments too long\n");
+            return 1;
+        }
+        return http_call(host, port, token, "POST", path, NULL, NULL, 0);
     }
     if (strcmp(cmd, "alert") == 0) {
         const char *snd = positional ? positional : (sound ? sound : "ding");

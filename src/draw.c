@@ -2104,3 +2104,51 @@ bool draw_exec_json(MarkeeDisplay *disp, const char *json_body, size_t json_len,
     return draw_exec_json_ttl(disp, json_body, json_len, 0.0,
                               out_ops_executed, err_buf, err_size);
 }
+
+bool draw_render_json_buf(MarkeeDisplay *disp, const char *json_body, size_t json_len, uint8_t *buf,
+                          char *err_buf, size_t err_size) {
+    if (err_buf && err_size > 0) err_buf[0] = '\0';
+    if (!disp || !buf) return false;
+
+    JsonValue *root = json_parse(json_body, json_len, err_buf, err_size);
+    if (!root) return false;
+    if (root->type != JSON_ARRAY) {
+        snprintf(err_buf, err_size, "JSON body must be an array of draw operations");
+        json_free(root);
+        return false;
+    }
+    uint8_t *static_bg = malloc(disp->frame_bytes);
+    if (!static_bg) {
+        json_free(root);
+        snprintf(err_buf, err_size, "out of memory");
+        return false;
+    }
+    memcpy(static_bg, buf, disp->frame_bytes);
+
+    /* Live ops (scroll, widgets, GIFs) have nowhere to run here; they are staged and dropped. */
+    MarkeeScrollState scroll;
+    MarkeeWidgetState widget;
+    StagedGifs gifs;
+    memset(&scroll, 0, sizeof(scroll));
+    memset(&widget, 0, sizeof(widget));
+    memset(&gifs, 0, sizeof(gifs));
+    DrawStage st = {
+        .disp = disp,
+        .buf = buf,
+        .static_bg = static_bg,
+        .bw = disp->width,
+        .bh = disp->height,
+        .frame_bytes = disp->frame_bytes,
+        .scroll_state = &scroll,
+        .widget_state = &widget,
+        .staged_gifs = &gifs
+    };
+    bool ok = true;
+    for (size_t i = 0; i < root->u.arr.count && ok; i++) {
+        ok = exec_single_op_buf(&st, root->u.arr.items[i], err_buf, err_size);
+    }
+    staged_gifs_clear(&gifs);
+    free(static_bg);
+    json_free(root);
+    return ok;
+}

@@ -1024,19 +1024,39 @@ void display_get_monochrome(MarkeeDisplay *disp, bool *enabled,
 
 void display_set_demo(MarkeeDisplay *disp, bool active) {
     if (!disp) return;
-    pthread_mutex_lock(&disp->lock);
     if (active) {
-        stop_active_unlocked(disp);
-        display_set_accessible_text_unlocked(disp, "Demo animation");
+        display_set_program(disp, 0, NULL, "Demo animation");
+        return;
     }
-    disp->demo_active = active;
+    pthread_mutex_lock(&disp->lock);
+    disp->demo_active = false;
     pthread_mutex_unlock(&disp->lock);
+}
+
+void display_set_program(MarkeeDisplay *disp, int program, MarkeeProgramRender render,
+                         const char *accessible_text) {
+    if (!disp) return;
+    pthread_mutex_lock(&disp->lock);
+    stop_active_unlocked(disp);
+    display_set_accessible_text_unlocked(disp, accessible_text);
+    disp->program = program;
+    disp->program_render = render;
+    disp->demo_active = true;
+    pthread_mutex_unlock(&disp->lock);
+}
+
+int display_get_program(MarkeeDisplay *disp) {
+    if (!disp) return -1;
+    pthread_mutex_lock(&disp->lock);
+    int program = disp->demo_active ? disp->program : -1;
+    pthread_mutex_unlock(&disp->lock);
+    return program;
 }
 
 bool display_is_demo_active(MarkeeDisplay *disp) {
     if (!disp) return false;
     pthread_mutex_lock(&disp->lock);
-    bool active = disp->demo_active;
+    bool active = disp->demo_active && disp->program == 0;
     pthread_mutex_unlock(&disp->lock);
     return active;
 }
@@ -1608,7 +1628,11 @@ void display_tick(MarkeeDisplay *disp, double time_sec) {
     }
     pthread_mutex_unlock(&disp->lock);
 
-    if (!display_is_demo_active(disp)) {
+    pthread_mutex_lock(&disp->lock);
+    bool program_active = disp->demo_active;
+    MarkeeProgramRender render = disp->program_render;
+    pthread_mutex_unlock(&disp->lock);
+    if (!program_active) {
         tick_animations(disp, time_sec);
         record_maybe_capture(disp, time_sec);
         return;
@@ -1620,7 +1644,9 @@ void display_tick(MarkeeDisplay *disp, double time_sec) {
     if (!buf) return;
     memset(buf, 0, disp->frame_bytes);
 
-    if (w >= MARKEE_DEFAULT_WIDTH && h >= MARKEE_DEFAULT_HEIGHT) {
+    if (render) {
+        render(disp, buf, time_sec);
+    } else if (w >= MARKEE_DEFAULT_WIDTH && h >= MARKEE_DEFAULT_HEIGHT) {
         for (int x = 0; x < w; x++) {
             float hue = (float)x * 4.5f - (float)time_sec * 45.0f;
             uint8_t r, g, b;
@@ -1676,7 +1702,7 @@ void display_tick(MarkeeDisplay *disp, double time_sec) {
     }
 
     pthread_mutex_lock(&disp->lock);
-    if (disp->demo_active) {
+    if (disp->demo_active && disp->program_render == render) {
         memcpy(disp->pixels, buf, disp->frame_bytes);
     }
     pthread_mutex_unlock(&disp->lock);

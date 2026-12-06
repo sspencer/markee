@@ -45,6 +45,8 @@
   - [POST /monochrome](#post-monochrome)
   - [DELETE /monochrome](#delete-monochrome)
   - [POST /demo](#post-demo)
+  - [GET /run](#get-run)
+  - [POST /run](#post-run)
 - [Alert sounds](#alert-sounds)
   - [GET /alert](#get-alert)
   - [POST /alert](#post-alert)
@@ -111,6 +113,8 @@ curl -o capture.png http://127.0.0.1:7433/frame
 | | `POST` `PUT` | [`/monochrome`](#post-monochrome) (`/mono`) | Enable or disable the monochrome tint filter |
 | | `DELETE` | [`/monochrome`](#delete-monochrome) (`/mono`) | Disable the monochrome tint filter |
 | | `POST` | [`/demo`](#post-demo) | Turn the built-in demo animation on or off |
+| | `GET` | [`/run`](#get-run) | List built-in programs and which one is running |
+| | `POST` | [`/run`](#post-run) | Run a built-in program: demo, LED clock, or weather |
 | **Alerts** | `GET` | [`/alert`](#get-alert) (`/alerts`, `/api/alert`, `/api/alerts`) | List built-in alert sounds and audio status |
 | | `POST` | [`/alert`](#post-alert), `/alert/<id\|name>` (`/api/alert`) | Play one of the 3 gentle alert sounds or a custom `melody` |
 | **Events** | `GET` | [`/events`](#get-events) (`/api/events`) | Poll or stream (SSE) display click, bezel button, and frame update events |
@@ -884,6 +888,45 @@ curl -X POST "http://127.0.0.1:7433/demo?enabled=0"
 
 ```json
 {"ok":true,"demo_active":false}
+```
+
+### GET /run
+
+**Methods:** `GET`
+
+Lists the built-in programs and the one that is running (`null` if none).
+
+```json
+{"running":"clock","apps":["demo","clock","weather"]}
+```
+
+### POST /run
+
+**Methods:** `POST`
+
+Runs a built-in program in place of whatever is shown. These are native versions of some `examples/` scripts and need no Python. One program runs at a time. Like the demo, any framebuffer write stops it, and a `/notify` pauses it and then resumes it.
+
+| Program | What it shows |
+|---|---|
+| `demo` | The built-in demo animation (same as `POST /demo`) |
+| `clock` | A big seven-segment LED clock. Click the display or press the action button to change its color |
+| `weather` | Current conditions, temperature, a 12-hour temperature line and rain-chance bars from [Open-Meteo](https://open-meteo.com) (no API key). Refreshes every 10 minutes. Runs the system `curl`, so `curl` must be installed |
+
+| Parameter | Values | Default |
+|---|---|---|
+| `app` | `demo`, `clock`, `weather` (required) | — |
+| `city` | City name for `weather`, at most 95 printable characters | `weather_city` in `config.ini` |
+| `units` | `c` or `f` (also `celsius`, `fahrenheit`) | `weather_units` in `config.ini`, else `c` |
+| `24h` | `1`/`true` for a 24-hour clock, `0`/`false` for 12-hour | `clock_24h` in `config.ini`, else 12-hour |
+
+With no city, `weather` shows `SET CITY`. While it fetches it shows `LOADING`. It can also show `CITY NOT FOUND`, `OFFLINE` or `NEEDS CURL`. An unknown `app` or a bad parameter returns `400`.
+
+```bash
+curl -X POST "http://127.0.0.1:7433/run?app=weather&city=Portland&units=f"
+```
+
+```json
+{"ok":true,"running":"weather"}
 ```
 
 ---

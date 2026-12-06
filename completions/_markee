@@ -12,6 +12,7 @@ _markee() {
         'draw:Send a raw /draw JSON op list (file, stdin, or inline)'
         'clear:Clear the LED matrix to black'
         'demo:Start or stop the built-in demo animation'
+        'run:Run a built-in program (demo, clock, weather)'
         'info:Show server status and capabilities JSON'
         'discover:Find mDNS/Bonjour markee displays on the local network'
         'claude-hook:Built-in Claude Code lifecycle hook (reads stdin JSON)'
@@ -162,6 +163,22 @@ _markee() {
                     '--config[Read host/port/token from INI file]:config file:_files' \
                     '--no-config[Ignore config.ini]' \
                     '1:state:(on off)'
+                return
+                ;;
+            run)
+                _arguments \
+                    '(-H --host)'{-H,--host}'[Server host]:host:_hosts' \
+                    '(-p --port)'{-p,--port}'[Server TCP port]:port:' \
+                    '--token[Bearer auth token]:token:' \
+                    '--discover[Auto-discover LAN display via mDNS/Bonjour]' \
+                    '--timeout[mDNS discovery timeout in ms]:milliseconds:' \
+                    '--config[Read host/port/token from INI file]:config file:_files' \
+                    '--no-config[Ignore config.ini]' \
+                    '--city[City for the weather program]:city:' \
+                    '--units[Temperature units]:units:(c f)' \
+                    '(--12h)--24h[24-hour LED clock]' \
+                    '(--24h)--12h[12-hour LED clock]' \
+                    '1:program:(demo clock weather)'
                 return
                 ;;
             discover)

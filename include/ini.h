@@ -54,6 +54,9 @@ typedef struct {
     bool global_hotkeys;    /* macOS: register global shortcuts (Ctrl+Opt+M/G/Space/C); default false */
     uint8_t dark_mode_brightness; /* macOS: max brightness (1..100) in Dark Mode; 0 = disabled */
     MarkeeLayerShell layer_shell;  /* Wayland layer surface instead of a window; default off */
+    char weather_city[96];  /* Built-in weather program: place to look up; default none */
+    bool weather_fahrenheit;/* Built-in weather program: Fahrenheit instead of Celsius; default false */
+    bool clock_24h;         /* Built-in LED clock: 24-hour time; default false (12-hour + PM dot) */
 } MarkeeConfig;
 
 /* Parse a WxH matrix resolution string (each axis MARKEE_MIN_DIM..MARKEE_MAX_DIM). */

@@ -24,6 +24,7 @@
 #include "keychain.h"
 #include "renderer.h"
 #include "macos_ui.h"
+#include "programs.h"
 
 typedef NSString *_Nullable (^MarkeeValueBlock)(void);
 
@@ -1062,6 +1063,7 @@ static MarkeeSettingsController *gController;
 - (NSMenu *)editMenu;
 - (NSMenu *)viewMenu;
 - (NSMenu *)controlsMenu;
+- (NSMenu *)runMenu;
 - (NSMenu *)helpMenu;
 - (NSMenu *)statusBarMenu;
 - (NSMenu *)contextMenu;
@@ -1273,6 +1275,7 @@ static MarkeeSettingsController *gController;
         case MARKEE_CMD_HIDE_CAPTURE: on = s.hide_from_capture; break;
         case MARKEE_CMD_CLICK_THROUGH: on = s.click_through; break;
         case MARKEE_CMD_DEMO: on = s.demo; break;
+        case MARKEE_CMD_RUN: on = arg == s.program; break;
         case MARKEE_CMD_RECORD:
             item.title = s.recording ? @"Stop Recording…" : @"Start Recording";
             break;
@@ -1521,6 +1524,14 @@ static NSString *esc(NSString *s) {
     return m;
 }
 
+- (NSMenu *)runMenu {
+    NSMenu *m = [[NSMenu alloc] initWithTitle:@"Run"];
+    for (int i = 0; i < MARKEE_PROG_COUNT; i++) {
+        [self add:m title:@(programs_title(i)) cmd:MARKEE_CMD_RUN arg:i key:nil];
+    }
+    return m;
+}
+
 - (NSMenu *)helpMenu {
     NSMenu *m = [[NSMenu alloc] initWithTitle:@"Help"];
     [m addItemWithTitle:@"Markee Help" action:@selector(showHelp:) keyEquivalent:@"?"].target = self;
@@ -1541,6 +1552,7 @@ static NSString *esc(NSString *s) {
     }
     [self add:m title:@"Demo Animation" cmd:MARKEE_CMD_DEMO arg:0 key:nil];
     [m addItemWithTitle:@"Show Clock" action:@selector(showClock:) keyEquivalent:@""].target = self;
+    [m addItemWithTitle:@"Run" action:NULL keyEquivalent:@""].submenu = [self runMenu];
     [self add:m title:@"Clear Display" cmd:MARKEE_CMD_CLEAR arg:0 key:nil];
     [m addItem:NSMenuItem.separatorItem];
     [m addItemWithTitle:@"Pixel Style" action:NULL keyEquivalent:@""].submenu =
@@ -2609,12 +2621,13 @@ void macos_ui_install(const MarkeeMacUI *ui) {
         [appMenu insertItem:NSMenuItem.separatorItem atIndex:insertAt];
     }
 
-    // Standard Mac order: App, Edit, View, Controls, Window, Help.
+    // Standard Mac order: App, Edit, View, Controls, Run, Window, Help.
     NSInteger windowAt = [bar indexOfItemWithSubmenu:NSApp.windowsMenu];
     if (windowAt < 0) windowAt = bar.numberOfItems;
     [bar insertItem:topMenu([gMenus editMenu]) atIndex:windowAt];
     [bar insertItem:topMenu([gMenus viewMenu]) atIndex:windowAt + 1];
     [bar insertItem:topMenu([gMenus controlsMenu]) atIndex:windowAt + 2];
+    [bar insertItem:topMenu([gMenus runMenu]) atIndex:windowAt + 3];
     NSMenu *help = [gMenus helpMenu];
     [bar addItem:topMenu(help)];
     NSApp.helpMenu = help;

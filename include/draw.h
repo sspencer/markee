@@ -49,4 +49,10 @@ bool draw_exec_json_ex(MarkeeDisplay *disp, const char *json_body, size_t json_l
                        double ttl_sec, double clear_after_sec,
                        int *out_ops_executed, char *err_buf, size_t err_size);
 
+/* Run draw operations into buf (a width x height RGB24 frame of disp) without touching the
+ * display state. Live ops (scrolling text, clock/countdown widgets, GIFs) are ignored. Used by
+ * the built-in programs (see programs.h), which render every frame. */
+bool draw_render_json_buf(MarkeeDisplay *disp, const char *json_body, size_t json_len, uint8_t *buf,
+                          char *err_buf, size_t err_size);
+
 #endif /* MARKEE_DRAW_H */

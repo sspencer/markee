@@ -24,6 +24,7 @@
 #include "keychain.h"
 #include "mdns.h"
 #include "platform_win.h"
+#include "programs.h"
 #include "renderer.h"
 #include "server.h"
 #include "commands.h"
@@ -168,6 +169,7 @@ static void print_usage(const char *prog) {
            "  %s draw [ops.json|-|'[...]'] [--transition T [--transition-ms MS]]   # raw /draw ops; stdin when piped\n"
            "  %s clear | info\n"
            "  %s demo [on|off]   # start (default) or stop the built-in demo animation\n"
+           "  %s run [demo|clock|weather] [--city NAME] [--units c|f] [--24h|--12h]   # built-in program; no name lists them\n"
            "  %s discover [--timeout MS] [--json]   # find mDNS/Bonjour markee displays on LAN\n"
            "  %s claude-hook [--mute] [--speed PX/S] [--max-chars N] [--clear-after S]  # Claude Code hook (stdin JSON)\n"
            "  %s antigravity-hook [--mute] [--speed PX/S] [--max-chars N] [--clear-after S]  # Antigravity hook (stdin JSON)\n"
@@ -179,7 +181,7 @@ static void print_usage(const char *prog) {
            "  %s -m \"#ffbf00\"              # Monochrome amber phosphor filter\n"
            "  %s -r 128x32 -z 0.75         # Custom 128x32 LED matrix at 0.75x zoom\n",
            prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog,
-           prog, prog, prog, prog, prog);
+           prog, prog, prog, prog, prog, prog);
 }
 
 /* A shortcut press with no Ctrl/Cmd/Alt held, so Ctrl-S, Cmd-C and the like never trigger markee actions. */
@@ -292,6 +294,10 @@ static bool run_command(MarkeeCommand cmd, int arg, void *user) {
             break;
         case MARKEE_CMD_CLEAR:
             display_clear(display, true);
+            break;
+        case MARKEE_CMD_RUN:
+            if (display_get_program(display) == arg) display_clear(display, true);
+            else ok = programs_run(display, arg, NULL);
             break;
         case MARKEE_CMD_DEMO: {
             bool next = !display_is_demo_active(display);
@@ -535,6 +541,7 @@ static void get_app_state(MarkeeAppState *s, void *user) {
         s->mono_b = app->mono_color->b;
     }
     s->demo = display_is_demo_active(app->display);
+    s->program = display_get_program(app->display);
     display_get_record_status(app->display, &s->recording, NULL, NULL, NULL);
 }
 #endif
@@ -715,6 +722,9 @@ int main(int argc, char **argv) {
     bool wake_on_draw = cfg.wake_on_draw;
     bool start_demo = cfg.start_demo;
     bool mute = cfg.mute;
+    MarkeeProgramOptions prog_opts = {.weather_fahrenheit = cfg.weather_fahrenheit, .clock_24h = cfg.clock_24h};
+    snprintf(prog_opts.weather_city, sizeof(prog_opts.weather_city), "%s", cfg.weather_city);
+    programs_set_defaults(&prog_opts);
     bool headless = cfg.headless;
     bool save_position = cfg.save_position;
     const char *open_url = NULL;
@@ -1442,6 +1452,7 @@ int main(int argc, char **argv) {
     appq_close(appq);  /* fail pending waiters before the server joins its client threads */
     mdns_advertiser_stop(mdns);
     server_stop(srv);
+    programs_shutdown();
     appq_destroy(appq);
     audio_destroy(audio);
     display_destroy(&display);

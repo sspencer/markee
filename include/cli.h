@@ -4,7 +4,7 @@
 #include <stdbool.h>
 
 /* Return true if arg is a client CLI subcommand ("say", "notify", "gif", "timer",
- * "clock", "alert", "clear", "demo", "info", "draw", "discover", "claude-hook",
+ * "clock", "alert", "clear", "demo", "run", "info", "draw", "discover", "claude-hook",
  * "antigravity-hook", plus plural hook aliases). */
 bool cli_is_subcommand(const char *arg);
 

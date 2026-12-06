@@ -476,6 +476,28 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                            line_no, key, val, def.start_demo ? "true" : "false");
                 ok = false;
             }
+        } else if (strcasecmp(key, "weather_city") == 0) {
+            snprintf(cfg->weather_city, sizeof(cfg->weather_city), "%s", val);
+        } else if (strcasecmp(key, "weather_units") == 0) {
+            if (strcasecmp(val, "f") == 0 || strcasecmp(val, "fahrenheit") == 0) {
+                cfg->weather_fahrenheit = true;
+            } else if (strcasecmp(val, "c") == 0 || strcasecmp(val, "celsius") == 0) {
+                cfg->weather_fahrenheit = false;
+            } else {
+                cfg->weather_fahrenheit = def.weather_fahrenheit;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid weather_units '%s' (use c or f), using default 'c'",
+                           line_no, val);
+                ok = false;
+            }
+        } else if (strcasecmp(key, "clock_24h") == 0) {
+            if (!parse_bool_val(val, &cfg->clock_24h)) {
+                cfg->clock_24h = def.clock_24h;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid %s '%s', using default 'false'",
+                           line_no, key, val);
+                ok = false;
+            }
         } else if (strcasecmp(key, "mute") == 0) {
             if (!parse_bool_val(val, &cfg->mute)) {
                 cfg->mute = def.mute;

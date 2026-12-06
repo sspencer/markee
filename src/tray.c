@@ -32,6 +32,7 @@ void tray_stop(MarkeeTray *tray) {
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "programs.h"
 #include "renderer.h"
 
 /* ---- Minimal libdbus-1 ABI (loaded with dlopen("libdbus-1.so.3")) ---- */
@@ -163,7 +164,7 @@ static bool dbus_load(void) {
 #define WATCHER_NAME "org.kde.StatusNotifierWatcher"
 
 typedef enum { ACT_NONE, ACT_RAISE, ACT_CMD, ACT_WEB_UI, ACT_CONFIG, ACT_QUIT } TrayAct;
-typedef enum { TOG_NONE, TOG_DEMO, TOG_MONO, TOG_ON_TOP, TOG_RECORD, TOG_SHAPE, TOG_CASE } TrayToggle;
+typedef enum { TOG_NONE, TOG_DEMO, TOG_MONO, TOG_ON_TOP, TOG_RECORD, TOG_SHAPE, TOG_CASE, TOG_PROGRAM } TrayToggle;
 
 typedef struct {
     int id;
@@ -243,6 +244,10 @@ static void build_menu(MarkeeTray *t) {
     if ((it = add_item(t, 1, 0, "Show Window"))) it->act = ACT_RAISE;
     add_separator(t, 2);
     add_cmd(t, 3, 0, "Demo Animation", MARKEE_CMD_DEMO, 0, TOG_DEMO, 0);
+    if ((it = add_item(t, 20, 0, "Run"))) it->submenu = true;
+    for (int i = 0; i < MARKEE_PROG_COUNT; i++) {
+        add_cmd(t, 300 + i, 20, programs_title(i), MARKEE_CMD_RUN, i, TOG_PROGRAM, i);
+    }
     add_cmd(t, 4, 0, "Monochrome", MARKEE_CMD_MONO, 0, TOG_MONO, 0);
     add_cmd(t, 5, 0, "Keep Above Other Windows", MARKEE_CMD_ON_TOP, 0, TOG_ON_TOP, 0);
     if ((it = add_item(t, 6, 0, "Pixel Style"))) it->submenu = true;
@@ -287,6 +292,7 @@ static int toggle_state(const MenuItem *it, const MarkeeAppState *st, bool have_
         case TOG_RECORD: return st->recording;
         case TOG_SHAPE: return (int)st->shape == it->toggle_arg;
         case TOG_CASE: return (int)st->case_theme == it->toggle_arg;
+        case TOG_PROGRAM: return st->program == it->toggle_arg;
         case TOG_NONE: break;
     }
     return 0;
@@ -353,7 +359,7 @@ static void append_item_props(MkIter *dict, const MarkeeTray *t, const MenuItem 
     if (it->submenu) dict_str(dict, "children-display", "submenu");
     if (it->needs_config && !t->config_path[0]) dict_bool(dict, "enabled", false);
     if (it->toggle != TOG_NONE) {
-        bool radio = it->toggle == TOG_SHAPE || it->toggle == TOG_CASE;
+        bool radio = it->toggle == TOG_SHAPE || it->toggle == TOG_CASE || it->toggle == TOG_PROGRAM;
         dict_str(dict, "toggle-type", radio ? "radio" : "checkmark");
         dict_i32(dict, "toggle-state", toggle_state(it, st, have_state));
     }

@@ -12,7 +12,7 @@ _markee() {
         cword=$COMP_CWORD
     fi
 
-    local subcommands="say notify gif timer clock alert draw clear demo info discover claude-hook antigravity-hook"
+    local subcommands="say notify gif timer clock alert draw clear demo run info discover claude-hook antigravity-hook"
     local server_opts="-r --resolution -z --zoom --square --circle -s --shape -m --monochrome --mono -H --host -p --port --token --label --no-label --advertise --advertise-name --bonjour --mdns --no-advertise --dpi --always-on-top --topmost --no-always-on-top --all-spaces --no-all-spaces --pin-to-desktop --no-pin-to-desktop --hide-from-capture --no-hide-from-capture --click-through --no-click-through --snap-to-edges --no-snap-to-edges --dark-mode-brightness --global-hotkeys --no-global-hotkeys --borderless --frameless --no-borderless --position --pos --corner --case --idle-dim --idle-brightness --wake-on-draw --no-wake-on-draw --demo --blank --mute --no-audio --headless --layer-shell --layer-shell=background --layer-shell=bottom --layer-shell=top --layer-shell=overlay --no-layer-shell --tray --no-tray --dock --no-dock --live-dock-icon --no-live-dock-icon --config --no-config --save-position -h --help"
 
     local positions="nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right"
@@ -29,7 +29,7 @@ _markee() {
     local subcmd=""
     if (( cword >= 2 )); then
         case "${words[1]}" in
-            say|notify|gif|timer|clock|alert|draw|clear|demo|info|discover|claude-hook|claude-hooks|antigravity-hook|antigravity-hooks)
+            say|notify|gif|timer|clock|alert|draw|clear|demo|run|info|discover|claude-hook|claude-hooks|antigravity-hook|antigravity-hooks)
                 subcmd="${words[1]}"
                 ;;
         esac
@@ -55,6 +55,13 @@ _markee() {
             ;;
         --sound)
             COMPREPLY=( $(compgen -W "$sounds" -- "$cur") )
+            return
+            ;;
+        --units)
+            COMPREPLY=( $(compgen -W "c f" -- "$cur") )
+            return
+            ;;
+        --city)
             return
             ;;
         --font)
@@ -135,6 +142,13 @@ _markee() {
                     COMPREPLY=( $(compgen -W "$common_client" -- "$cur") )
                 else
                     COMPREPLY=( $(compgen -W "on off" -- "$cur") )
+                fi
+                ;;
+            run)
+                if [[ "$cur" == -* ]]; then
+                    COMPREPLY=( $(compgen -W "$common_client --city --units --24h --12h" -- "$cur") )
+                else
+                    COMPREPLY=( $(compgen -W "demo clock weather" -- "$cur") )
                 fi
                 ;;
             discover)

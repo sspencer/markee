@@ -27,7 +27,8 @@ typedef enum {
     MARKEE_CMD_DIMMER,
     MARKEE_CMD_SAVE_DEFAULTS, /* write the live look to config.ini */
     MARKEE_CMD_COPY_FRAME,    /* copy current display frame to clipboard (macOS) */
-    MARKEE_CMD_PASTE          /* paste image/GIF/text/JSON from clipboard to display (macOS) */
+    MARKEE_CMD_PASTE,         /* paste image/GIF/text/JSON from clipboard to display (macOS) */
+    MARKEE_CMD_RUN            /* arg = MarkeeProgram; runs it, or stops it if it is running */
 } MarkeeCommand;
 
 /* Live state the macOS menus and Settings window show. */
@@ -42,6 +43,7 @@ typedef struct {
     bool hide_from_capture;
     bool click_through;
     bool demo;
+    int program; /* running MarkeeProgram, -1 if none */
     bool recording;
 } MarkeeAppState;
 

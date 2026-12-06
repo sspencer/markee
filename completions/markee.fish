@@ -1,6 +1,6 @@
 # fish completion for markee
 
-set -l __markee_subcommands say notify gif timer clock alert draw clear demo info discover claude-hook claude-hooks antigravity-hook antigravity-hooks
+set -l __markee_subcommands say notify gif timer clock alert draw clear demo run info discover claude-hook claude-hooks antigravity-hook antigravity-hooks
 set -l __markee_positions nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right
 set -l __markee_colors white warmwhite red green blue cyan magenta yellow amber orange purple pink black
 set -l __markee_cases white charcoal orange retro auto
@@ -23,6 +23,7 @@ complete -c markee -n "__fish_use_subcommand" -a alert -d "Play a synthesized al
 complete -c markee -n "__fish_use_subcommand" -a draw -d "Send a raw /draw JSON op list"
 complete -c markee -n "__fish_use_subcommand" -a clear -d "Clear the LED matrix to black"
 complete -c markee -n "__fish_use_subcommand" -a demo -d "Start or stop the built-in demo animation"
+complete -c markee -n "__fish_use_subcommand" -a run -d "Run a built-in program (demo, clock, weather)"
 complete -c markee -n "__fish_use_subcommand" -a info -d "Show server status and capabilities JSON"
 complete -c markee -n "__fish_use_subcommand" -a discover -d "Find mDNS/Bonjour markee displays on LAN"
 complete -c markee -n "__fish_use_subcommand" -a claude-hook -d "Built-in Claude Code lifecycle hook (stdin JSON)"
@@ -160,6 +161,13 @@ complete -c markee -n "__fish_seen_subcommand_from draw" -l transition-ms -x -a 
 
 # demo
 complete -c markee -n "__fish_seen_subcommand_from demo" -a "on off" -d "Demo state"
+
+# run
+complete -c markee -n "__fish_seen_subcommand_from run" -a "demo clock weather" -d "Built-in program"
+complete -c markee -n "__fish_seen_subcommand_from run" -l city -x -d "City for the weather program"
+complete -c markee -n "__fish_seen_subcommand_from run" -l units -x -a "c f" -d "Temperature units"
+complete -c markee -n "__fish_seen_subcommand_from run" -l 24h -d "24-hour LED clock"
+complete -c markee -n "__fish_seen_subcommand_from run" -l 12h -d "12-hour LED clock"
 
 # discover
 complete -c markee -n "__fish_seen_subcommand_from discover" -l json -d "Output discovered displays as JSON"
