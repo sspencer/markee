@@ -1,0 +1,41 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(make)",
+      "Bash(make all)",
+      "Bash(make test)",
+      "Bash(make test_api)",
+      "Bash(make sanitize)",
+      "Bash(make fuzz-smoke)",
+      "Bash(make debug)",
+      "Bash(make clean)",
+      "Bash(make WARN_FLAGS=:*)",
+      "Bash(./test_api)",
+      "Bash(./markee --help)",
+      "Bash(./markee info)",
+      "Bash(python3 -m unittest:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect_files.py\"" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/compile_check.py\"", "timeout": 90 }
+        ]
+      }
+    ]
+  }
+}

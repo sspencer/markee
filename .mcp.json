@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "markee": {
+      "command": "python3",
+      "args": ["examples/mcp_server.py"],
+      "env": { "MARKEE_URL": "http://127.0.0.1:7433" }
+    },
+    "context7": {
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp@latest"]
+    }
+  }
+}
