@@ -78,6 +78,8 @@ LUA_PROGS     := examples/lua/clock.lua \
                  examples/lua/pr_watch.lua \
                  examples/lua/log_watch.lua
 LUA_GEN_H     := $(BUILD_DIR)/lua_programs_gen.h
+LUA_HOOKS_SRC := examples/lua/hooks.lua
+LUA_HOOKS_H   := $(BUILD_DIR)/lua_hooks_gen.h
 
 OBJS          := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS)) $(LUA_OBJ)
 CORE_OBJS     := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(CORE_SRCS)) $(LUA_OBJ)
@@ -149,6 +151,9 @@ $(TEST_TARGET): $(CORE_OBJS) $(HEADLESS_OBJ) $(TEST_OBJ)
 $(LUA_GEN_H): $(LUA_PROGS) packaging/embed_lua.sh | $(BUILD_DIR)
 	./packaging/embed_lua.sh $@ $(LUA_PROGS)
 
+$(LUA_HOOKS_H): $(LUA_HOOKS_SRC) packaging/embed_lua.sh | $(BUILD_DIR)
+	./packaging/embed_lua.sh $@ $(LUA_HOOKS_SRC)
+
 $(LUA_OBJ): $(LUA_SRC) | $(BUILD_DIR)
 	$(CC) -std=c11 $(OPT_FLAGS) -I$(THIRD_PARTY_DIR)/lua -c -o $@ $<
 
@@ -156,6 +161,9 @@ $(LUA_SAN_OBJ): $(LUA_SRC) | $(BUILD_DIR)
 	$(CC) -std=c11 $(SAN_FLAGS) -I$(THIRD_PARTY_DIR)/lua -c -o $@ $<
 
 $(BUILD_DIR)/programs.o: $(SRC_DIR)/programs.c $(LUA_GEN_H) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
+
+$(BUILD_DIR)/hooks.o: $(SRC_DIR)/hooks.c $(LUA_HOOKS_H) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD_DIR)/backend_raylib.o: $(SRC_DIR)/backend_raylib.c | $(BUILD_DIR)
@@ -191,7 +199,7 @@ test: $(TEST_TARGET)
 	python3 -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
 endif
 
-$(SAN_TARGET): $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(LUA_GEN_H) $(LUA_SAN_OBJ)
+$(SAN_TARGET): $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(LUA_GEN_H) $(LUA_HOOKS_H) $(LUA_SAN_OBJ)
 	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -o $@ $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
 
 sanitize-build: $(SAN_TARGET)
@@ -199,7 +207,7 @@ sanitize-build: $(SAN_TARGET)
 sanitize: $(SAN_TARGET)
 	./$(SAN_TARGET)
 
-fuzz-smoke: $(LUA_GEN_H) $(LUA_SAN_OBJ)
+fuzz-smoke: $(LUA_GEN_H) $(LUA_HOOKS_H) $(LUA_SAN_OBJ)
 	@mkdir -p $(FUZZ_OUT)
 	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_gif $(FUZZ_DIR)/fuzz_gif.c $(SRC_DIR)/gif.c -lm
 	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_json $(FUZZ_DIR)/fuzz_json.c $(SRC_DIR)/json.c -lm
@@ -210,7 +218,7 @@ fuzz-smoke: $(LUA_GEN_H) $(LUA_SAN_OBJ)
 	./$(FUZZ_OUT)/fuzz_draw
 	./$(FUZZ_OUT)/fuzz_http
 
-fuzz: $(LUA_GEN_H) $(LUA_SAN_OBJ)
+fuzz: $(LUA_GEN_H) $(LUA_HOOKS_H) $(LUA_SAN_OBJ)
 	@mkdir -p $(FUZZ_OUT)
 	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_gif $(FUZZ_DIR)/fuzz_gif.c $(SRC_DIR)/gif.c -lm
 	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_json $(FUZZ_DIR)/fuzz_json.c $(SRC_DIR)/json.c -lm

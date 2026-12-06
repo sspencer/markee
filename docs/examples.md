@@ -17,7 +17,7 @@ The screenshots are 72×16 frames read back from markee with `GET /frame?format=
 
 ## Built-in agent hooks
 
-`markee claude-hook` and `markee antigravity-hook` are subcommands of the `markee` binary, not Python scripts, so they start instantly and need nothing else installed. Each run reads one hook event as JSON on stdin, updates the running display, and exits.
+`markee claude-hook` and `markee antigravity-hook` are subcommands of the `markee` binary backed by an embedded Lua script ([`examples/lua/hooks.lua`](../examples/lua/hooks.lua)) and a small C transport shim, so they start instantly and need nothing else installed. Each run reads one hook event as JSON on stdin, updates the running display, and exits.
 
 **Install first.** Agents run hook commands themselves, so `markee` has to be installed where they can find it:
 

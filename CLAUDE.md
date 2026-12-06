@@ -11,17 +11,17 @@ client (`markee say`, `markee notify`, `markee info`, ...).
   - `draw.c` — `/draw` operations, fonts, built-in icons (`BUILTIN_ICONS[]`).
   - `renderer.c` — pixel styles (`PIXEL_SHAPE_NAMES[]`), cases, brightness.
   - `cli.c` — CLI subcommands. `main.c` — option parsing and startup.
-  - `hooks.c` — built-in `claude-hook` and `antigravity-hook`.
+  - `hooks.c` — C transport/CLI shim for built-in `claude-hook` and `antigravity-hook` (logic in embedded `examples/lua/hooks.lua`).
   - `backend_macos.m`, `macos_ui.m` — native macOS backend (AppKit + Metal). Objective-C, ARC.
   - `backend_raylib.c` — Linux/other backend (raylib). `backend_headless.c` — used by tests and fuzzers.
 - `tests/test_api.c` — C unit and socket API tests (`static void test_*` functions).
 - `tests/test_*.py` — Python repo checks. `test_repo_checks.py` checks that docs,
   completions, skills and C tables agree.
 - `tests/fuzz/` — parser fuzzers (gif, json, draw, http).
-- `third_party/` — vendored miniaudio and stb. **Do not edit.**
+- `third_party/` — vendored Lua 5.4, miniaudio and stb. **Do not edit.**
 - `docs/API.md`, `docs/markee.1`, `README.md` — user docs.
 - `completions/` — bash, zsh and fish completions.
-- `examples/` — Python examples, including `mcp_server.py` (MCP server for markee).
+- `examples/` — embedded Lua applets & built-in hooks (`examples/lua/`), multi-language HTTP clients (`examples/clients/`), and standalone bridges (`mcp_server.py`, `run.py`, `notify_bridge.py`).
 - `packaging/` — macOS app, Homebrew, Arch, deb, systemd user unit.
 
 ## Commands
