@@ -164,13 +164,23 @@ local function render(track)
         local p = track.pos + ((track.state == "playing") and (markee.now() - track.polled_at) or 0.0)
         frac = math.max(0.0, math.min(1.0, p / track.dur))
     end
+    -- Both lines share one font; color tells them apart. Clip heights include descenders.
+    local font, fh, ty, sy, py, ph, title
+    if h >= 28 then
+        font, fh, ty, sy, py, ph = "prop", 9, 2, 13, h - 3, 2
+        title = track.title
+    else
+        -- 3x5 is uppercase-only; prop (9 rows) is too tall for two lines plus progress in 16.
+        font, fh, ty, sy, py, ph = "3x5", 5, 1, 8, h - 2, 2
+        title, sub = string.upper(track.title), string.upper(sub)
+    end
     local ops = {
         { op = "clear", color = "#04060a" },
-        { op = "text", x = 1, y = 0, text = track.title, font = "prop", color = "warmwhite",
-          clip = { 1, 0, text_w, 8 } },
-        { op = "text", x = 1, y = 8, text = string.upper(sub), font = "3x5", color = "#9aa4b0",
-          clip = { 1, 8, text_w, 5 } },
-        { op = "progress", x = 1, y = h - 2, w = text_w, h = 2, value = frac,
+        { op = "text", x = 1, y = ty, text = title, font = font, color = "warmwhite",
+          clip = { 1, ty, text_w, fh } },
+        { op = "text", x = 1, y = sy, text = sub, font = font, color = "#9aa4b0",
+          clip = { 1, sy, text_w, fh } },
+        { op = "progress", x = 1, y = py, w = text_w, h = ph, value = frac,
           color = (track.state == "playing") and ACCENT or "#55687d", bg = "#18202a" },
     }
     add_controls(ops, track.state == "playing")
