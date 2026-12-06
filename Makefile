@@ -58,11 +58,23 @@ CORE_SRCS   := $(SRC_DIR)/activity.c \
 SRCS        := $(SRC_DIR)/main.c \
                $(CORE_SRCS)
 
-OBJS          := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
-CORE_OBJS     := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(CORE_SRCS))
+LUA_SRC       := $(THIRD_PARTY_DIR)/lua/onelua.c
+LUA_OBJ       := $(BUILD_DIR)/lua.o
+LUA_SAN_OBJ   := $(BUILD_DIR)/lua_san.o
+LUA_PROGS     := examples/lua/clock.lua \
+                 examples/lua/weather.lua \
+                 examples/lua/life.lua \
+                 examples/lua/shapes.lua \
+                 examples/lua/jump.lua \
+                 examples/lua/pomodoro.lua \
+                 examples/lua/sky.lua
+LUA_GEN_H     := $(BUILD_DIR)/lua_programs_gen.h
+
+OBJS          := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS)) $(LUA_OBJ)
+CORE_OBJS     := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(CORE_SRCS)) $(LUA_OBJ)
 HEADLESS_OBJ  := $(BUILD_DIR)/backend_headless.o
 TEST_OBJ      := $(BUILD_DIR)/test_api.o
-DEPS          := $(OBJS:.o=.d) $(HEADLESS_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
+DEPS          := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.d,$(SRCS)) $(HEADLESS_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
 
 UNAME_S       := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
@@ -99,7 +111,7 @@ endif
 
 WARN_FLAGS  := -Wall -Wextra -Wpedantic
 OPT_FLAGS   ?= -O2
-CFLAGS      := -std=c11 $(WARN_FLAGS) $(OPT_FLAGS) -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR)
+CFLAGS      := -std=c11 $(WARN_FLAGS) $(OPT_FLAGS) -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua
 DEPFLAGS    := -MMD -MP
 LDFLAGS     ?=
 CORE_LDLIBS := $(PLATFORM_LIBS) -lpthread -lm
@@ -124,6 +136,18 @@ $(TARGET): $(OBJS)
 
 $(TEST_TARGET): $(CORE_OBJS) $(HEADLESS_OBJ) $(TEST_OBJ)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(CORE_LDLIBS)
+
+$(LUA_GEN_H): $(LUA_PROGS) packaging/embed_lua.sh | $(BUILD_DIR)
+	./packaging/embed_lua.sh $@ $(LUA_PROGS)
+
+$(LUA_OBJ): $(LUA_SRC) | $(BUILD_DIR)
+	$(CC) -std=c11 $(OPT_FLAGS) -I$(THIRD_PARTY_DIR)/lua -c -o $@ $<
+
+$(LUA_SAN_OBJ): $(LUA_SRC) | $(BUILD_DIR)
+	$(CC) -std=c11 $(SAN_FLAGS) -I$(THIRD_PARTY_DIR)/lua -c -o $@ $<
+
+$(BUILD_DIR)/programs.o: $(SRC_DIR)/programs.c $(LUA_GEN_H) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD_DIR)/backend_raylib.o: $(SRC_DIR)/backend_raylib.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(RAYLIB_CFLAGS) $(DEPFLAGS) -c -o $@ $<
@@ -158,31 +182,31 @@ test: $(TEST_TARGET)
 	python3 -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
 endif
 
-$(SAN_TARGET): $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c
-	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR) -o $@ $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(CORE_LDLIBS)
+$(SAN_TARGET): $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(LUA_GEN_H) $(LUA_SAN_OBJ)
+	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -o $@ $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
 
 sanitize-build: $(SAN_TARGET)
 
 sanitize: $(SAN_TARGET)
 	./$(SAN_TARGET)
 
-fuzz-smoke:
+fuzz-smoke: $(LUA_GEN_H) $(LUA_SAN_OBJ)
 	@mkdir -p $(FUZZ_OUT)
 	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_gif $(FUZZ_DIR)/fuzz_gif.c $(SRC_DIR)/gif.c -lm
 	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_json $(FUZZ_DIR)/fuzz_json.c $(SRC_DIR)/json.c -lm
-	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(CORE_LDLIBS)
-	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(CORE_LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
 	./$(FUZZ_OUT)/fuzz_gif examples/*.gif
 	./$(FUZZ_OUT)/fuzz_json
 	./$(FUZZ_OUT)/fuzz_draw
 	./$(FUZZ_OUT)/fuzz_http
 
-fuzz:
+fuzz: $(LUA_GEN_H) $(LUA_SAN_OBJ)
 	@mkdir -p $(FUZZ_OUT)
 	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_gif $(FUZZ_DIR)/fuzz_gif.c $(SRC_DIR)/gif.c -lm
 	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_json $(FUZZ_DIR)/fuzz_json.c $(SRC_DIR)/json.c -lm
-	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(CORE_LDLIBS)
-	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -isystem $(THIRD_PARTY_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(CORE_LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
 
 app: $(TARGET)
 	./packaging/build-macos-app.sh

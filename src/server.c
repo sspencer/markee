@@ -6,6 +6,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <netdb.h>
 #include <netinet/tcp.h>
@@ -1750,28 +1751,40 @@ static bool handle_display_controls(MarkeeServer *srv, int fd, const HttpRequest
         return true;
     }
 
-    /* GET /run: the running program and the ones available */
+    /* GET /run: the running program and the ones available (built-ins + user Lua scripts) */
     if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/run") == 0) {
-        const char *running = programs_name(display_get_program(disp));
-        char json[256];
-        int n = snprintf(json, sizeof(json), "{\"running\":%s%s%s,\"apps\":[", running ? "\"" : "",
-                         running ? running : "null", running ? "\"" : "");
+        char running[64];
+        bool has_running = programs_get_running_name(disp, running, sizeof(running));
+        char json[2048];
+        int n = snprintf(json, sizeof(json), "{\"running\":%s%s%s,\"apps\":[",
+                         has_running ? "\"" : "", has_running ? running : "null",
+                         has_running ? "\"" : "");
         for (int i = 0; i < MARKEE_PROG_COUNT && n > 0 && (size_t)n < sizeof(json); i++) {
             n += snprintf(json + n, sizeof(json) - (size_t)n, "%s\"%s\"", i ? "," : "", programs_name(i));
+        }
+        if (n > 0 && (size_t)n < sizeof(json)) {
+            n += snprintf(json + n, sizeof(json) - (size_t)n, "],\"scripts\":[");
+        }
+        MarkeeUserScript scripts[32];
+        size_t sc = programs_list_user_scripts(scripts, 32);
+        for (size_t i = 0; i < sc && n > 0 && (size_t)n < sizeof(json); i++) {
+            n += snprintf(json + n, sizeof(json) - (size_t)n, "%s\"%s\"", i ? "," : "", scripts[i].name);
         }
         if (n > 0 && (size_t)n < sizeof(json)) snprintf(json + n, sizeof(json) - (size_t)n, "]}");
         send_json(fd, 200, "OK", json, ka);
         return true;
     }
 
-    /* POST /run?app=clock|weather|demo[&city=...][&units=c|f][&24h=1] */
+    /* POST /run?app=<builtin|script>[&city=...][&units=c|f][&24h=1][&lat=...&lon=...] */
     if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/run") == 0) {
-        char val[sizeof(req->query)];  /* a decoded value is never longer than the query */
-        int program = query_get(req->query, "app", val, sizeof(val)) ? programs_parse(val) : -1;
-        if (program < 0) {
-            send_error(fd, 400, "Bad Request", "'app' must be one of: demo, clock, weather", ka);
+        char app_name[128];
+        if (!query_get(req->query, "app", app_name, sizeof(app_name)) || !app_name[0]) {
+            send_error(fd, 400, "Bad Request",
+                       "'app' must be one of: demo, clock, weather, life, shapes, jump, pomodoro, sky (or a script in ~/.config/markee/scripts)",
+                       ka);
             return true;
         }
+        char val[sizeof(req->query)];  /* a decoded value is never longer than the query */
         MarkeeProgramOptions opts;
         programs_get_defaults(&opts);
         if (query_get(req->query, "city", val, sizeof(val))) {
@@ -1800,9 +1813,45 @@ static bool handle_display_controls(MarkeeServer *srv, int fd, const HttpRequest
                 return true;
             }
         }
-        programs_run(disp, program, &opts);
-        char json[64];
-        snprintf(json, sizeof(json), "{\"ok\":true,\"running\":\"%s\"}", programs_name(program));
+        bool has_lat = query_get(req->query, "lat", val, sizeof(val));
+        double lat_v = 0.0, lon_v = 0.0;
+        if (has_lat) {
+            char *end = NULL;
+            lat_v = strtod(val, &end);
+            if (!end || *end != '\0' || !isfinite(lat_v) || lat_v < -90.0 || lat_v > 90.0) {
+                send_error(fd, 400, "Bad Request", "'lat' must be a number in -90..90", ka);
+                return true;
+            }
+        }
+        bool has_lon = query_get(req->query, "lon", val, sizeof(val));
+        if (has_lon) {
+            char *end = NULL;
+            lon_v = strtod(val, &end);
+            if (!end || *end != '\0' || !isfinite(lon_v) || lon_v < -180.0 || lon_v > 180.0) {
+                send_error(fd, 400, "Bad Request", "'lon' must be a number in -180..180", ka);
+                return true;
+            }
+        }
+        if (has_lat != has_lon) {
+            send_error(fd, 400, "Bad Request", "provide both 'lat' and 'lon'", ka);
+            return true;
+        }
+        if (has_lat && has_lon) {
+            opts.sky_lat = lat_v;
+            opts.sky_lon = lon_v;
+            opts.has_sky_coords = true;
+        }
+        char err[160] = {0};
+        if (!programs_run_name(disp, app_name, &opts, err, sizeof(err))) {
+            send_error(fd, 400, "Bad Request", err[0] ? err : "unknown app", ka);
+            return true;
+        }
+        char running[64];
+        if (!programs_get_running_name(disp, running, sizeof(running))) {
+            snprintf(running, sizeof(running), "%s", app_name);
+        }
+        char json[128];
+        snprintf(json, sizeof(json), "{\"ok\":true,\"running\":\"%s\"}", running);
         send_json(fd, 200, "OK", json, ka);
         return true;
     }
@@ -2474,6 +2523,7 @@ MarkeeServer *server_start_ex(MarkeeDisplay *disp, MarkeeAudio *audio,
                               const char *host, uint16_t port,
                               const char *auth_token) {
     if (!disp) return NULL;
+    programs_set_audio(audio);
     if (!host || !*host) host = MARKEE_DEFAULT_HOST;
 
     /* Resolve host (IPv4 literal, IPv6 literal, or hostname) and bind the first usable address. */

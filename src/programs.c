@@ -2,39 +2,94 @@
 
 #include "programs.h"
 
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
-#include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "lauxlib.h"
+#include "lua.h"
+#include "lualib.h"
+
 #include "draw.h"
 #include "json.h"
+#include "lua_programs_gen.h"
 
 extern char **environ;
 
-static const char *const PROGRAM_NAMES[MARKEE_PROG_COUNT] = {"demo", "clock", "weather"};
-static const char *const PROGRAM_TITLES[MARKEE_PROG_COUNT] = {"Demo Animation", "LED Clock", "Weather"};
+#define LUA_MEM_LIMIT       (16u * 1024u * 1024u)
+#define LUA_MAX_SCRIPT_SIZE (256u * 1024u)
+#define LUA_MAX_JSON_OUT    (256u * 1024u)
+#define LUA_MAX_JSON_DEPTH  16
+#define LUA_HTTP_MAX_REPLY  (512u * 1024u)
+#define LUA_HTTP_MAX_PARAMS 24
 
-/* g_lock guards everything below it. Lock order: g_lock may be taken inside nothing else, and
- * disp->lock is never taken while holding g_lock. */
+static const char *const PROGRAM_NAMES[MARKEE_PROG_COUNT] = {
+    "demo", "clock", "weather", "life", "shapes", "jump", "pomodoro", "sky",
+};
+
+static const char *const PROGRAM_TITLES[MARKEE_PROG_COUNT] = {
+    "Demo Animation", "LED Clock", "Weather", "Game of Life",
+    "Random Shapes", "Jump Game", "Pomodoro Timer", "Sun & Moon",
+};
+
+typedef struct {
+    const unsigned char *code;
+    size_t len;
+} BuiltinLuaSource;
+
+static const BuiltinLuaSource BUILTIN_LUA[MARKEE_PROG_COUNT] = {
+    [MARKEE_PROG_DEMO]     = {NULL, 0},
+    [MARKEE_PROG_CLOCK]    = {LUA_PROG_CLOCK, sizeof(LUA_PROG_CLOCK) - 1},
+    [MARKEE_PROG_WEATHER]  = {LUA_PROG_WEATHER, sizeof(LUA_PROG_WEATHER) - 1},
+    [MARKEE_PROG_LIFE]     = {LUA_PROG_LIFE, sizeof(LUA_PROG_LIFE) - 1},
+    [MARKEE_PROG_SHAPES]   = {LUA_PROG_SHAPES, sizeof(LUA_PROG_SHAPES) - 1},
+    [MARKEE_PROG_JUMP]     = {LUA_PROG_JUMP, sizeof(LUA_PROG_JUMP) - 1},
+    [MARKEE_PROG_POMODORO] = {LUA_PROG_POMODORO, sizeof(LUA_PROG_POMODORO) - 1},
+    [MARKEE_PROG_SKY]      = {LUA_PROG_SKY, sizeof(LUA_PROG_SKY) - 1},
+};
+
+/* Lock order:
+ *   1. g_run_lock serializes programs_run*()/programs_shutdown() and joining the Lua worker.
+ *   2. g_lock guards shared runtime state below. Never call disp/audio/lua functions while
+ *      holding g_lock. */
+static pthread_mutex_t g_run_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
-static MarkeeProgramOptions g_defaults;
-static MarkeeProgramOptions g_opts;  /* options of the program that is running */
 
-/* Serializes programs_run()/programs_shutdown() so only one caller joins the weather thread. */
-static pthread_mutex_t g_run_lock = PTHREAD_MUTEX_INITIALIZER;
+static MarkeeProgramOptions g_defaults;
+static MarkeeAudio *g_audio;
+
+static uint8_t *g_frame;
+static size_t g_frame_bytes;
+static bool g_has_frame;
+
+static pthread_t g_worker_thread;
+static bool g_worker_started;
+static bool g_worker_done;
+static bool g_first_frame;
+static _Atomic bool g_stop_flag;
+static pid_t g_child_pid;
+static unsigned g_gen;
+
+static char g_running_name[64];
+static char g_running_path[512];
+
+/* ---- Public metadata & option accessors ---- */
 
 const char *programs_name(int program) {
     return (program >= 0 && program < MARKEE_PROG_COUNT) ? PROGRAM_NAMES[program] : NULL;
@@ -52,6 +107,12 @@ int programs_parse(const char *name) {
     return -1;
 }
 
+void programs_set_audio(MarkeeAudio *audio) {
+    pthread_mutex_lock(&g_lock);
+    g_audio = audio;
+    pthread_mutex_unlock(&g_lock);
+}
+
 void programs_set_defaults(const MarkeeProgramOptions *opts) {
     if (!opts) return;
     pthread_mutex_lock(&g_lock);
@@ -66,335 +127,496 @@ void programs_get_defaults(MarkeeProgramOptions *out) {
     pthread_mutex_unlock(&g_lock);
 }
 
-/* ---- Draw-op builder: programs describe each frame with /draw ops ---- */
-
-typedef struct {
-    char s[8192];
-    size_t n;
-    bool full;
-} Ops;
-
-static void ops_raw(Ops *o, const char *fmt, ...) {
-    if (o->full) return;
-    va_list ap;
-    va_start(ap, fmt);
-    int k = vsnprintf(o->s + o->n, sizeof(o->s) - o->n, fmt, ap);
-    va_end(ap);
-    if (k < 0 || (size_t)k >= sizeof(o->s) - o->n) {
-        o->full = true;
-        return;
+bool programs_get_running_name(MarkeeDisplay *disp, char *out, size_t out_size) {
+    if (!disp || !out || out_size == 0) return false;
+    int prog = display_get_program(disp);
+    if (prog < 0) return false;
+    if (prog < MARKEE_PROG_COUNT) {
+        snprintf(out, out_size, "%s", PROGRAM_NAMES[prog]);
+        return true;
     }
-    o->n += (size_t)k;
-}
-
-static void ops_rect(Ops *o, int x, int y, int w, int h, uint32_t rgb) {
-    ops_raw(o, "%s{\"op\":\"rect\",\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"fill\":\"#%06x\"}",
-            o->n > 1 ? "," : "", x, y, w, h, (unsigned)rgb);
-}
-
-static void ops_oval(Ops *o, int x, int y, int w, int h, uint32_t rgb) {
-    ops_raw(o, "%s{\"op\":\"oval\",\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"fill\":\"#%06x\"}",
-            o->n > 1 ? "," : "", x, y, w, h, (unsigned)rgb);
-}
-
-static void ops_line(Ops *o, int x1, int y1, int x2, int y2, uint32_t rgb) {
-    ops_raw(o, "%s{\"op\":\"line\",\"x1\":%d,\"y1\":%d,\"x2\":%d,\"y2\":%d,\"color\":\"#%06x\"}",
-            o->n > 1 ? "," : "", x1, y1, x2, y2, (unsigned)rgb);
-}
-
-/* text must not need JSON escaping (programs only pass digits, letters and spaces).
- * x < 0 centers the text on the display. */
-static void ops_text(Ops *o, int x, int y, const char *text, const char *font, uint32_t rgb) {
-    char xs[24] = "";
-    if (x >= 0) snprintf(xs, sizeof(xs), "\"x\":%d,", x);
-    ops_raw(o, "%s{\"op\":\"text\",%s\"y\":%d,\"text\":\"%s\",\"font\":\"%s\",\"color\":\"#%06x\"}",
-            o->n > 1 ? "," : "", xs, y, text, font, (unsigned)rgb);
-}
-
-static void ops_render(MarkeeDisplay *disp, Ops *o, uint8_t *buf) {
-    ops_raw(o, "]");
-    if (o->full) return;
-    char err[128];
-    (void)draw_render_json_buf(disp, o->s, o->n, buf, err, sizeof(err));
-}
-
-/* ---- LED clock (port of examples/led_clock.py) ---- */
-
-static const uint32_t CLOCK_COLORS[] = {0xff2a1a, 0x22ff44, 0xffb000, 0x2a7dff, 0xd8dce0};
-#define CLOCK_COLOR_COUNT ((int)(sizeof(CLOCK_COLORS) / sizeof(CLOCK_COLORS[0])))
-/* Segments a..g lit for each digit; index 10 is a blank (12-hour leading space). */
-static const char *const CLOCK_DIGITS[11] = {"abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg",
-                                             "acdefg", "abc", "abcdefg", "abcdfg", ""};
-
-static int g_clock_color;
-static uint64_t g_clock_since;  /* last event id seen; clicks and button presses change color */
-
-static uint32_t dim_rgb(uint32_t c, double k) {
-    uint32_t r = (uint32_t)lround(((c >> 16) & 0xff) * k);
-    uint32_t g = (uint32_t)lround(((c >> 8) & 0xff) * k);
-    uint32_t b = (uint32_t)lround((c & 0xff) * k);
-    return (r << 16) | (g << 8) | b;
-}
-
-static void clock_digit(Ops *o, int x, int dw, int dh, int t, int digit, uint32_t on, uint32_t off) {
-    int m = (dh - t) / 2;
-    const struct { char name; int x, y, w, h; } seg[7] = {
-        {'a', x + t, 0, dw - 2 * t, t},
-        {'g', x + t, m, dw - 2 * t, t},
-        {'d', x + t, dh - t, dw - 2 * t, t},
-        {'f', x, t, t, m - t},
-        {'b', x + dw - t, t, t, m - t},
-        {'e', x, m + t, t, dh - 2 * t - m},
-        {'c', x + dw - t, m + t, t, dh - 2 * t - m},
-    };
-    for (int i = 0; i < 7; i++) {
-        bool lit = strchr(CLOCK_DIGITS[digit], seg[i].name) != NULL;
-        ops_rect(o, seg[i].x, seg[i].y, seg[i].w, seg[i].h, lit ? on : off);
+    if (prog == MARKEE_PROG_SCRIPT) {
+        pthread_mutex_lock(&g_lock);
+        bool ok = g_running_name[0] != '\0';
+        if (ok) snprintf(out, out_size, "%s", g_running_name);
+        pthread_mutex_unlock(&g_lock);
+        return ok;
     }
+    return false;
 }
 
-static void render_clock(MarkeeDisplay *disp, uint8_t *buf, double time_sec) {
+bool programs_get_running_path(MarkeeDisplay *disp, char *out, size_t out_size) {
+    if (!disp || !out || out_size == 0) return false;
+    if (display_get_program(disp) != MARKEE_PROG_SCRIPT) return false;
+    pthread_mutex_lock(&g_lock);
+    bool ok = g_running_path[0] != '\0';
+    if (ok) snprintf(out, out_size, "%s", g_running_path);
+    pthread_mutex_unlock(&g_lock);
+    return ok;
+}
+
+/* ---- User Lua script discovery (~/.config/markee/scripts/ .lua files) ---- */
+
+bool programs_user_scripts_dir(char *out, size_t out_size) {
+    if (!out || out_size == 0) return false;
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && *xdg) {
+        int n = snprintf(out, out_size, "%s/markee/scripts", xdg);
+        return n > 0 && (size_t)n < out_size;
+    }
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        int n = snprintf(out, out_size, "%s/.config/markee/scripts", home);
+        return n > 0 && (size_t)n < out_size;
+    }
+    return false;
+}
+
+static bool valid_script_stem(const char *s, size_t len) {
+    if (!s || len == 0 || len >= 64) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!(isalnum(c) || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+
+static void prettify_stem(const char *stem, char *out, size_t out_size) {
+    size_t j = 0;
+    bool cap = true;
+    for (size_t i = 0; stem[i] && j + 1 < out_size; i++) {
+        unsigned char c = (unsigned char)stem[i];
+        if (c == '_' || c == '-') {
+            out[j++] = ' ';
+            cap = true;
+        } else {
+            out[j++] = (char)(cap ? toupper(c) : c);
+            cap = false;
+        }
+    }
+    out[j] = '\0';
+}
+
+static void extract_script_title(const char *path, const char *stem, char *out, size_t out_size) {
+    prettify_stem(stem, out, out_size);
+    FILE *fp = fopen(path, "r");
+    if (!fp) return;
+    char line[256];
+    for (int i = 0; i < 6 && fgets(line, (int)sizeof(line), fp); i++) {
+        const char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (p[0] != '-' || p[1] != '-') continue;
+        p += 2;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncasecmp(p, "title:", 6) != 0) continue;
+        p += 6;
+        while (*p == ' ' || *p == '\t') p++;
+        size_t len = strlen(p);
+        while (len > 0 && (p[len - 1] == '\n' || p[len - 1] == '\r' ||
+                           p[len - 1] == ' ' || p[len - 1] == '\t')) {
+            len--;
+        }
+        if (len > 0) {
+            if (len >= out_size) len = out_size - 1;
+            memcpy(out, p, len);
+            out[len] = '\0';
+        }
+        break;
+    }
+    fclose(fp);
+}
+
+static int cmp_user_script(const void *a, const void *b) {
+    const MarkeeUserScript *sa = a;
+    const MarkeeUserScript *sb = b;
+    return strcasecmp(sa->name, sb->name);
+}
+
+size_t programs_list_user_scripts(MarkeeUserScript *out, size_t max_out) {
+    if (!out || max_out == 0) return 0;
+    char dir_path[448];
+    if (!programs_user_scripts_dir(dir_path, sizeof(dir_path))) return 0;
+    DIR *d = opendir(dir_path);
+    if (!d) return 0;
+
+    size_t count = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && count < max_out) {
+        const char *fn = de->d_name;
+        if (fn[0] == '.') continue;
+        size_t flen = strlen(fn);
+        if (flen <= 4 || strcasecmp(fn + flen - 4, ".lua") != 0) continue;
+        size_t stem_len = flen - 4;
+        if (!valid_script_stem(fn, stem_len)) continue;
+
+        char full[512];
+        int n = snprintf(full, sizeof(full), "%s/%s", dir_path, fn);
+        if (n <= 0 || (size_t)n >= sizeof(full)) continue;
+        struct stat st;
+        if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+
+        MarkeeUserScript *s = &out[count++];
+        memcpy(s->name, fn, stem_len);
+        s->name[stem_len] = '\0';
+        snprintf(s->path, sizeof(s->path), "%s", full);
+        extract_script_title(full, s->name, s->title, sizeof(s->title));
+    }
+    closedir(d);
+
+    if (count > 1) qsort(out, count, sizeof(out[0]), cmp_user_script);
+    return count;
+}
+
+/* ---- Shared frame renderer (called on 60 Hz tick thread) ---- */
+
+static void render_lua_frame(MarkeeDisplay *disp, uint8_t *buf, double time_sec) {
     (void)time_sec;
     pthread_mutex_lock(&g_lock);
-    uint64_t since = g_clock_since;
-    bool h24 = g_opts.clock_24h;
-    pthread_mutex_unlock(&g_lock);
-
-    int presses = 0;
-    MarkeeEvent ev[16];
-    size_t n = display_get_events_since(disp, since, ev, 16);
-    for (size_t i = 0; i < n; i++) {
-        since = ev[i].id;
-        if ((ev[i].type == MARKEE_EVT_CLICK || ev[i].type == MARKEE_EVT_BUTTON) &&
-            strcmp(ev[i].detail, "countdown_done") != 0) {
-            presses++;
-        }
+    if (g_has_frame && g_frame && g_frame_bytes == disp->frame_bytes) {
+        memcpy(buf, g_frame, g_frame_bytes);
     }
-    pthread_mutex_lock(&g_lock);
-    g_clock_since = since;
-    g_clock_color = (g_clock_color + presses) % CLOCK_COLOR_COUNT;
-    uint32_t on = CLOCK_COLORS[g_clock_color];
     pthread_mutex_unlock(&g_lock);
-    uint32_t off = dim_rgb(on, 0.12);
-
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    struct tm tm;
-    localtime_r(&ts.tv_sec, &tm);
-    bool colon_on = ts.tv_nsec < 500000000L;
-    int hour = h24 ? tm.tm_hour : (tm.tm_hour % 12 ? tm.tm_hour % 12 : 12);
-
-    const int w = disp->width, h = disp->height;
-    int t = (int)lround(h / 8.0);
-    if (t < 1) t = 1;
-    int gap = t + 1;
-    int fixed = 5 * gap + 2 * t;  /* 3 digit gaps, colon gaps, colon and PM dot */
-    int dw = (w - fixed) / 4;
-    if (dw > (int)lround(h * 0.65)) dw = (int)lround(h * 0.65);
-
-    Ops o = {.n = 0};
-    ops_raw(&o, "[{\"op\":\"clear\"}");
-    if (dw < 3 || h < 5) {  /* too small for segments: plain text */
-        char txt[16];
-        snprintf(txt, sizeof(txt), "%d%s%02d", hour, colon_on ? ":" : " ", tm.tm_min);
-        ops_text(&o, -1, 5, txt, "3x5", on);
-        ops_render(disp, &o, buf);
-        return;
-    }
-    int x = (w - (4 * dw + fixed)) / 2;
-    int digit_x[4];
-    digit_x[0] = x;
-    digit_x[1] = x + dw + gap;
-    int colon_x = digit_x[1] + dw + gap;
-    digit_x[2] = colon_x + t + gap;
-    digit_x[3] = digit_x[2] + dw + gap;
-    int dot_x = digit_x[3] + dw + gap;
-
-    int digits[4] = {hour / 10, hour % 10, tm.tm_min / 10, tm.tm_min % 10};
-    if (!h24 && hour < 10) digits[0] = 10;  /* 12-hour: no leading zero */
-    for (int i = 0; i < 4; i++) clock_digit(&o, digit_x[i], dw, h, t, digits[i], on, off);
-    ops_rect(&o, colon_x, (int)lround(h * 0.3) - t / 2, t, t, colon_on ? on : off);
-    ops_rect(&o, colon_x, (int)lround(h * 0.7) - t / 2, t, t, colon_on ? on : off);
-    if (!h24) ops_rect(&o, dot_x, h - t, t, t, tm.tm_hour >= 12 ? on : off);
-    ops_render(disp, &o, buf);
 }
 
-/* ---- Weather (port of examples/weather.py; data from Open-Meteo via the system curl) ---- */
-
-#define WX_HOURS 13  /* now plus the next 12 hours */
-#define WX_REFRESH_SEC 600
-#define WX_RETRY_SEC 60
-#define WX_MAX_REPLY (512 * 1024)
+/* ---- Dynamic string buffer for Lua -> JSON serialization ---- */
 
 typedef struct {
-    bool have;
-    double temp;
-    int code;
-    bool day;
-    double temps[WX_HOURS];
-    int ntemps;
-    int rain[WX_HOURS];
-    int nrain;
-    char status[16];  /* shown while there is no data, e.g. "LOADING" */
-} Weather;
+    char *data;
+    size_t len;
+    size_t cap;
+    bool oom;
+} StrBuf;
 
-static Weather g_wx;
-static MarkeeDisplay *g_wx_disp;
-static pthread_t g_wx_thread;
-static bool g_wx_started;
-static bool g_wx_stop;
-static unsigned g_wx_gen;  /* bumped on every run; a thread from an older run exits */
-static pid_t g_wx_child;   /* running curl, killed on stop; 0 once it is being reaped */
+static void sb_reserve(StrBuf *sb, size_t extra) {
+    if (sb->oom) return;
+    if (extra > LUA_MAX_JSON_OUT || sb->len + extra + 1 > LUA_MAX_JSON_OUT) {
+        sb->oom = true;
+        return;
+    }
+    if (sb->len + extra + 1 <= sb->cap) return;
+    size_t next = sb->cap ? sb->cap * 2 : 1024;
+    while (next < sb->len + extra + 1) next *= 2;
+    if (next > LUA_MAX_JSON_OUT) next = LUA_MAX_JSON_OUT;
+    char *p = realloc(sb->data, next);
+    if (!p) {
+        sb->oom = true;
+        return;
+    }
+    sb->data = p;
+    sb->cap = next;
+}
 
-static uint32_t temp_rgb(double temp, bool fahrenheit) {
-    static const struct { double t; int r, g, b; } STOPS[] = {
-        {-10, 80, 140, 255}, {0, 120, 220, 255}, {12, 120, 255, 140},
-        {22, 255, 220, 60}, {30, 255, 140, 30}, {38, 255, 50, 30},
-    };
-    const int n = (int)(sizeof(STOPS) / sizeof(STOPS[0]));
-    double c = fahrenheit ? (temp - 32.0) * 5.0 / 9.0 : temp;
-    int r = STOPS[n - 1].r, g = STOPS[n - 1].g, b = STOPS[n - 1].b;
-    if (c <= STOPS[0].t) {
-        r = STOPS[0].r, g = STOPS[0].g, b = STOPS[0].b;
-    } else {
-        for (int i = 0; i + 1 < n; i++) {
-            if (c <= STOPS[i + 1].t) {
-                double f = (c - STOPS[i].t) / (STOPS[i + 1].t - STOPS[i].t);
-                r = (int)lround(STOPS[i].r + (STOPS[i + 1].r - STOPS[i].r) * f);
-                g = (int)lround(STOPS[i].g + (STOPS[i + 1].g - STOPS[i].g) * f);
-                b = (int)lround(STOPS[i].b + (STOPS[i + 1].b - STOPS[i].b) * f);
+static void sb_append(StrBuf *sb, const char *s, size_t n) {
+    sb_reserve(sb, n);
+    if (sb->oom) return;
+    memcpy(sb->data + sb->len, s, n);
+    sb->len += n;
+    sb->data[sb->len] = '\0';
+}
+
+static void sb_putc(StrBuf *sb, char c) {
+    sb_append(sb, &c, 1);
+}
+
+static void sb_puts(StrBuf *sb, const char *s) {
+    sb_append(sb, s, strlen(s));
+}
+
+static void sb_json_str(StrBuf *sb, const char *s, size_t n) {
+    sb_putc(sb, '"');
+    for (size_t i = 0; i < n && !sb->oom; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+            case '"':  sb_puts(sb, "\\\""); break;
+            case '\\': sb_puts(sb, "\\\\"); break;
+            case '\b': sb_puts(sb, "\\b"); break;
+            case '\f': sb_puts(sb, "\\f"); break;
+            case '\n': sb_puts(sb, "\\n"); break;
+            case '\r': sb_puts(sb, "\\r"); break;
+            case '\t': sb_puts(sb, "\\t"); break;
+            default:
+                if (c < 0x20) {
+                    char esc[8];
+                    snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
+                    sb_puts(sb, esc);
+                } else {
+                    sb_putc(sb, (char)c);
+                }
                 break;
-            }
         }
     }
-    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    sb_putc(sb, '"');
 }
 
-typedef enum { WX_CLEAR, WX_PARTLY, WX_CLOUD, WX_FOG, WX_RAIN, WX_SNOW, WX_STORM } WxKind;
-
-/* WMO weather code -> picture and label. */
-static WxKind wx_condition(int code, const char **label) {
-    WxKind k = WX_CLOUD;
-    *label = "CLOUDY";
-    if (code == 0) k = WX_CLEAR, *label = "CLEAR";
-    else if (code == 1 || code == 2) k = WX_PARTLY, *label = "PARTLY";
-    else if (code == 45 || code == 48) k = WX_FOG, *label = "FOG";
-    else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) k = WX_RAIN, *label = "RAIN";
-    else if ((code >= 71 && code <= 77) || code == 85 || code == 86) k = WX_SNOW, *label = "SNOW";
-    else if (code >= 95) k = WX_STORM, *label = "STORM";
-    return k;
-}
-
-static void wx_cloud(Ops *o, int x, int y, uint32_t c) {
-    ops_oval(o, x, y + 3, 6, 5, c);
-    ops_oval(o, x + 3, y, 7, 7, c);
-    ops_oval(o, x + 7, y + 2, 6, 6, c);
-    ops_rect(o, x + 2, y + 5, 9, 3, c);
-}
-
-static void wx_sun(Ops *o, int cx, int cy, int r) {
-    static const int DIRS[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
-    ops_oval(o, cx - r, cy - r, 2 * r + 1, 2 * r + 1, 0xffd23c);
-    for (int i = 0; i < 8; i++) {
-        int dx = DIRS[i][0], dy = DIRS[i][1];
-        int d = (dx && dy) ? r + 1 : r + 2;  /* diagonals sit closer so the rays look round */
-        ops_line(o, cx + dx * d, cy + dy * d, cx + dx * (d + 1), cy + dy * (d + 1), 0xffb000);
+static bool lua_table_is_array(lua_State *L, int idx, lua_Integer *out_len) {
+    lua_Integer max_k = 0;
+    lua_Integer count = 0;
+    lua_pushnil(L);
+    while (lua_next(L, idx) != 0) {
+        lua_pop(L, 1);  /* pop value, keep key */
+        if (!lua_isinteger(L, -1)) {
+            lua_pop(L, 1);
+            return false;
+        }
+        lua_Integer k = lua_tointeger(L, -1);
+        if (k <= 0) {
+            lua_pop(L, 1);
+            return false;
+        }
+        if (k > max_k) max_k = k;
+        count++;
     }
+    if (count == 0) {
+        *out_len = 0;
+        return true;
+    }
+    if (max_k != count) return false;
+    *out_len = count;
+    return true;
 }
 
-static void wx_moon(Ops *o, int x, int y, int size) {
-    ops_oval(o, x, y, size, size, 0xf0e6b0);
-    ops_oval(o, x + size / 3, y - size / 5, size, size, 0x000000);
-}
-
-static void wx_picture(Ops *o, WxKind kind, bool day) {
-    switch (kind) {
-        case WX_CLEAR:
-            if (day) wx_sun(o, 7, 7, 3);
-            else wx_moon(o, 2, 2, 11);
-            return;
-        case WX_PARTLY:
-            if (day) wx_sun(o, 10, 4, 2);
-            else wx_moon(o, 7, 0, 7);
-            wx_cloud(o, 0, 6, 0xc8d0dc);
-            return;
-        case WX_CLOUD:
-            wx_cloud(o, 2, 1, 0x5a6474);
-            wx_cloud(o, 0, 5, 0xc8d0dc);
-            return;
-        case WX_FOG: {
-            static const int FOG[4][2] = {{1, 4}, {3, 7}, {0, 10}, {2, 13}};
-            for (int i = 0; i < 4; i++) ops_line(o, FOG[i][0], FOG[i][1], FOG[i][0] + 10, FOG[i][1], 0x9aa4b0);
-            return;
+static bool lua_to_json(lua_State *L, int idx, StrBuf *sb, int depth) {
+    if (sb->oom || depth > LUA_MAX_JSON_DEPTH) return false;
+    idx = lua_absindex(L, idx);
+    int t = lua_type(L, idx);
+    switch (t) {
+        case LUA_TNIL:
+            sb_puts(sb, "null");
+            return !sb->oom;
+        case LUA_TBOOLEAN:
+            sb_puts(sb, lua_toboolean(L, idx) ? "true" : "false");
+            return !sb->oom;
+        case LUA_TNUMBER: {
+            char num[64];
+            if (lua_isinteger(L, idx)) {
+                snprintf(num, sizeof(num), "%lld", (long long)lua_tointeger(L, idx));
+            } else {
+                double d = (double)lua_tonumber(L, idx);
+                if (!isfinite(d)) {
+                    sb_puts(sb, "null");
+                    return !sb->oom;
+                }
+                snprintf(num, sizeof(num), "%.10g", d);
+            }
+            sb_puts(sb, num);
+            return !sb->oom;
+        }
+        case LUA_TSTRING: {
+            size_t len = 0;
+            const char *s = lua_tolstring(L, idx, &len);
+            sb_json_str(sb, s, len);
+            return !sb->oom;
+        }
+        case LUA_TTABLE: {
+            if (!lua_checkstack(L, 4)) return false;
+            lua_Integer arr_len = 0;
+            if (lua_table_is_array(L, idx, &arr_len)) {
+                sb_putc(sb, '[');
+                for (lua_Integer i = 1; i <= arr_len; i++) {
+                    if (i > 1) sb_putc(sb, ',');
+                    lua_rawgeti(L, idx, i);
+                    bool ok = lua_to_json(L, -1, sb, depth + 1);
+                    lua_pop(L, 1);
+                    if (!ok) return false;
+                }
+                sb_putc(sb, ']');
+                return !sb->oom;
+            }
+            sb_putc(sb, '{');
+            bool first = true;
+            lua_pushnil(L);
+            while (lua_next(L, idx) != 0) {
+                if (lua_type(L, -2) == LUA_TSTRING) {
+                    if (!first) sb_putc(sb, ',');
+                    first = false;
+                    size_t klen = 0;
+                    const char *k = lua_tolstring(L, -2, &klen);
+                    sb_json_str(sb, k, klen);
+                    sb_putc(sb, ':');
+                    bool ok = lua_to_json(L, -1, sb, depth + 1);
+                    if (!ok) {
+                        lua_pop(L, 2);
+                        return false;
+                    }
+                }
+                lua_pop(L, 1);
+            }
+            sb_putc(sb, '}');
+            return !sb->oom;
         }
         default:
-            break;
-    }
-    wx_cloud(o, 1, 1, kind == WX_STORM ? 0x7a8494 : 0xb8c0cc);
-    if (kind == WX_RAIN) {
-        for (int x = 4; x <= 12; x += 4) ops_line(o, x, 11, x - 1, 14, 0x3c8cff);
-    } else if (kind == WX_SNOW) {
-        static const int FLAKES[6][2] = {{3, 11}, {7, 12}, {11, 11}, {5, 14}, {9, 14}, {13, 14}};
-        for (int i = 0; i < 6; i++) ops_rect(o, FLAKES[i][0], FLAKES[i][1], 1, 1, 0xffffff);
-    } else {
-        ops_raw(o, ",{\"op\":\"polygon\",\"points\":[[9,8],[5,12],[7,12],[5,15],[10,11],[8,11],[10,8]],"
-                   "\"fill\":\"#ffd23c\"}");
+            sb_puts(sb, "null");
+            return !sb->oom;
     }
 }
 
-static void render_weather(MarkeeDisplay *disp, uint8_t *buf, double time_sec) {
-    (void)time_sec;
+/* ---- JSON -> Lua converter (reuses src/json.c) ---- */
+
+static bool json_push_lua(lua_State *L, const JsonValue *v, int depth) {
+    if (!v || depth > LUA_MAX_JSON_DEPTH || !lua_checkstack(L, 4)) {
+        lua_pushnil(L);
+        return false;
+    }
+    switch (v->type) {
+        case JSON_NULL:
+            lua_pushnil(L);
+            return true;
+        case JSON_BOOL:
+            lua_pushboolean(L, v->u.bval ? 1 : 0);
+            return true;
+        case JSON_NUMBER: {
+            double d = v->u.nval;
+            if (isfinite(d) && floor(d) == d && d >= -9007199254740992.0 && d <= 9007199254740992.0) {
+                lua_pushinteger(L, (lua_Integer)d);
+            } else {
+                lua_pushnumber(L, d);
+            }
+            return true;
+        }
+        case JSON_STRING:
+            lua_pushstring(L, v->u.sval ? v->u.sval : "");
+            return true;
+        case JSON_ARRAY:
+            lua_createtable(L, (int)v->u.arr.count, 0);
+            for (size_t i = 0; i < v->u.arr.count; i++) {
+                json_push_lua(L, v->u.arr.items[i], depth + 1);
+                lua_rawseti(L, -2, (lua_Integer)(i + 1));
+            }
+            return true;
+        case JSON_OBJECT:
+            lua_createtable(L, 0, (int)v->u.obj.count);
+            for (size_t i = 0; i < v->u.obj.count; i++) {
+                lua_pushstring(L, v->u.obj.entries[i].key);
+                json_push_lua(L, v->u.obj.entries[i].value, depth + 1);
+                lua_rawset(L, -3);
+            }
+            return true;
+    }
+    lua_pushnil(L);
+    return false;
+}
+
+/* ---- Per-run Lua worker context ---- */
+
+typedef struct {
+    MarkeeDisplay *disp;
+    MarkeeProgramOptions opts;
+    int program_id;
+    unsigned gen;
+    char name[64];
+    char title[96];
+    char *code;         /* heap-owned copy of Lua source */
+    size_t code_len;
+    uint8_t *local_buf; /* persistent WxH RGB24 canvas for incremental draws */
+    size_t frame_bytes;
+    uint64_t last_event_id;
+    size_t mem_used;
+} LuaRunCtx;
+
+static LuaRunCtx *lua_get_ctx(lua_State *L) {
+    return (LuaRunCtx *)lua_touserdata(L, lua_upvalueindex(1));
+}
+
+static bool ctx_still_running(const LuaRunCtx *ctx) {
+    if (atomic_load_explicit(&g_stop_flag, memory_order_relaxed)) return false;
+    return display_is_program_owned(ctx->disp, ctx->program_id);
+}
+
+static void ctx_commit_frame(LuaRunCtx *ctx) {
     pthread_mutex_lock(&g_lock);
-    Weather wx = g_wx;
-    bool fahrenheit = g_opts.weather_fahrenheit;
+    if (ctx->gen == g_gen && !atomic_load_explicit(&g_stop_flag, memory_order_relaxed)) {
+        if (g_frame_bytes != ctx->frame_bytes) {
+            free(g_frame);
+            g_frame = malloc(ctx->frame_bytes);
+            g_frame_bytes = g_frame ? ctx->frame_bytes : 0;
+        }
+        if (g_frame && g_frame_bytes == ctx->frame_bytes) {
+            memcpy(g_frame, ctx->local_buf, ctx->frame_bytes);
+            g_has_frame = true;
+        }
+        if (!g_first_frame) {
+            g_first_frame = true;
+            pthread_cond_broadcast(&g_cond);
+        }
+    }
     pthread_mutex_unlock(&g_lock);
-
-    const int w = disp->width, h = disp->height;
-    Ops o = {.n = 0};
-    ops_raw(&o, "[{\"op\":\"clear\"}");
-    if (!wx.have) {
-        ops_text(&o, -1, 1, "WEATHER", "6x8", 0xc8d0dc);
-        ops_text(&o, -1, 10, wx.status, "3x5", 0x9aa4b0);
-        ops_render(disp, &o, buf);
-        return;
-    }
-    const char *label = "";
-    WxKind kind = wx_condition(wx.code, &label);
-    wx_picture(&o, kind, wx.day);
-    char temp[16];
-    snprintf(temp, sizeof(temp), "%ld%c", lround(wx.temp), fahrenheit ? 'F' : 'C');
-    ops_text(&o, 17, 1, temp, "6x8", temp_rgb(wx.temp, fahrenheit));
-    ops_text(&o, 17, 10, label, "3x5", 0x9aa4b0);
-
-    /* Right: 12-hour temperature sparkline above rain-chance bars. */
-    int gx = 45, gw = w - 45;
-    if (gw >= 8 && wx.ntemps >= 2) {
-        double hi = wx.temps[0];
-        ops_raw(&o, ",{\"op\":\"sparkline\",\"values\":[");
-        for (int i = 0; i < wx.ntemps; i++) {
-            if (wx.temps[i] > hi) hi = wx.temps[i];
-            ops_raw(&o, "%s%.1f", i ? "," : "", wx.temps[i]);
-        }
-        ops_raw(&o, "],\"x\":%d,\"y\":0,\"w\":%d,\"h\":%d,\"color\":\"#%06x\"}", gx, gw, h - 6,
-                (unsigned)temp_rgb(hi, fahrenheit));
-        ops_rect(&o, gx, h - 1, gw, 1, 0x0a1a30);
-        for (int i = 0; i < wx.nrain; i++) {
-            int bar = (int)lround(wx.rain[i] / 100.0 * 5.0);
-            if (!bar) continue;
-            int x0 = gx + i * gw / wx.nrain;
-            int bw = gx + (i + 1) * gw / wx.nrain - x0 - 1;
-            ops_rect(&o, x0, h - bar, bw > 1 ? bw : 1, bar, 0x3c8cff);
-        }
-    }
-    ops_render(disp, &o, buf);
 }
 
-/* Runs curl with argv and returns its stdout (NUL-terminated, caller frees), or NULL on failure.
- * *spawn_failed is set when curl could not be started at all. */
-static char *wx_curl(char *const argv[], bool *spawn_failed) {
-    *spawn_failed = false;
+static double monotonic_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static void add_timespec_sec(struct timespec *ts, double sec) {
+    if (sec < 0.0) sec = 0.0;
+    time_t whole = (time_t)sec;
+    long nsec = (long)((sec - (double)whole) * 1e9);
+    ts->tv_sec += whole;
+    ts->tv_nsec += nsec;
+    if (ts->tv_nsec >= 1000000000L) {
+        ts->tv_sec += 1;
+        ts->tv_nsec -= 1000000000L;
+    }
+}
+
+/* Interruptible sleep returning true if still running, false if stopped/replaced. */
+static bool ctx_sleep(LuaRunCtx *ctx, double seconds) {
+    if (!ctx_still_running(ctx)) return false;
+    if (seconds <= 0.0) return true;
+    double deadline = monotonic_now() + seconds;
+    for (;;) {
+        double rem = deadline - monotonic_now();
+        if (rem <= 0.0) return ctx_still_running(ctx);
+        double slice = rem > 0.25 ? 0.25 : rem;
+
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        add_timespec_sec(&until, slice);
+
+        pthread_mutex_lock(&g_lock);
+        bool stopped = atomic_load_explicit(&g_stop_flag, memory_order_relaxed) || ctx->gen != g_gen;
+        if (!stopped) {
+            (void)pthread_cond_timedwait(&g_cond, &g_lock, &until);
+            stopped = atomic_load_explicit(&g_stop_flag, memory_order_relaxed) || ctx->gen != g_gen;
+        }
+        pthread_mutex_unlock(&g_lock);
+
+        if (stopped || !display_is_program_owned(ctx->disp, ctx->program_id)) return false;
+    }
+}
+
+/* ---- Safe curl HTTPS GET helper (no shell, interruptible on shutdown) ---- */
+
+static bool valid_https_url(const char *u) {
+    if (!u || strncmp(u, "https://", 8) != 0) return false;
+    size_t len = strlen(u);
+    if (len <= 8 || len > 512) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)u[i];
+        if (c <= 0x20 || c >= 0x7f) return false;
+    }
+    return true;
+}
+
+static bool valid_printable(const char *s, size_t max_len) {
+    if (!s) return false;
+    size_t len = strlen(s);
+    if (len > max_len) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f) return false;
+    }
+    return true;
+}
+
+static char *run_curl(LuaRunCtx *ctx, char *const argv[], const char **out_err) {
+    *out_err = NULL;
     int fds[2];
-    if (pipe(fds) != 0) return NULL;
+    if (pipe(fds) != 0) {
+        *out_err = "offline";
+        return NULL;
+    }
     (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
@@ -406,14 +628,15 @@ static char *wx_curl(char *const argv[], bool *spawn_failed) {
 
     pid_t pid = 0;
     pthread_mutex_lock(&g_lock);
-    int rc = g_wx_stop ? ECANCELED : posix_spawnp(&pid, "curl", &fa, NULL, argv, environ);
-    if (rc == 0) g_wx_child = pid;
+    bool stopped = atomic_load_explicit(&g_stop_flag, memory_order_relaxed) || ctx->gen != g_gen;
+    int rc = stopped ? ECANCELED : posix_spawnp(&pid, "curl", &fa, NULL, argv, environ);
+    if (rc == 0) g_child_pid = pid;
     pthread_mutex_unlock(&g_lock);
     posix_spawn_file_actions_destroy(&fa);
     close(fds[1]);
     if (rc != 0) {
         close(fds[0]);
-        *spawn_failed = rc != ECANCELED;
+        *out_err = (rc == ECANCELED) ? "cancelled" : "no_curl";
         return NULL;
     }
 
@@ -422,7 +645,7 @@ static char *wx_curl(char *const argv[], bool *spawn_failed) {
     bool ok = out != NULL;
     while (ok) {
         if (len + 1 >= cap) {
-            if (cap >= WX_MAX_REPLY) {
+            if (cap >= LUA_HTTP_MAX_REPLY) {
                 ok = false;
                 break;
             }
@@ -442,236 +665,772 @@ static char *wx_curl(char *const argv[], bool *spawn_failed) {
     close(fds[0]);
 
     pthread_mutex_lock(&g_lock);
-    g_wx_child = 0;  /* from here on the pid may be reaped and reused, so it must not be killed */
+    g_child_pid = 0;
+    bool was_stopped = atomic_load_explicit(&g_stop_flag, memory_order_relaxed) || ctx->gen != g_gen;
     pthread_mutex_unlock(&g_lock);
+
     if (!ok) kill(pid, SIGTERM);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
     if (!ok || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         free(out);
+        *out_err = was_stopped ? "cancelled" : "offline";
         return NULL;
     }
     out[len] = '\0';
     return out;
 }
 
-static JsonValue *wx_get_json(char *const argv[], bool *spawn_failed) {
-    char *body = wx_curl(argv, spawn_failed);
-    if (!body) return NULL;
-    JsonValue *root = json_parse(body, strlen(body), NULL, 0);
-    free(body);
-    if (root && root->type != JSON_OBJECT) {
-        json_free(root);
-        root = NULL;
-    }
-    return root;
+/* ---- Lua `markee.*` host functions ---- */
+
+static int l_markee_size(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    lua_pushinteger(L, ctx->disp->width);
+    lua_pushinteger(L, ctx->disp->height);
+    return 2;
 }
 
-typedef enum { WX_OK, WX_OFFLINE, WX_NOT_FOUND, WX_NO_CURL } WxResult;
+static int l_markee_running(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    lua_pushboolean(L, ctx_still_running(ctx) ? 1 : 0);
+    return 1;
+}
 
-static WxResult wx_geocode(const char *city, double *lat, double *lon) {
-    char name_arg[128];
-    snprintf(name_arg, sizeof(name_arg), "name=%s", city);  /* curl URL-encodes the value */
-    char *argv[] = {"curl", "-fsS", "--proto", "=https", "--max-time", "15", "-A", "markee",
-                    "--get", "https://geocoding-api.open-meteo.com/v1/search",
-                    "--data-urlencode", name_arg, "-d", "count=1", "-d", "language=en",
-                    "-d", "format=json", NULL};
-    bool spawn_failed = false;
-    JsonValue *root = wx_get_json(argv, &spawn_failed);
-    if (!root) return spawn_failed ? WX_NO_CURL : WX_OFFLINE;
-    const JsonValue *results = json_obj_get(root, "results");
-    WxResult res = WX_NOT_FOUND;
-    if (results && results->type == JSON_ARRAY && results->u.arr.count > 0) {
-        const JsonValue *top = results->u.arr.items[0];
-        if (json_as_double(json_obj_get(top, "latitude"), lat) &&
-            json_as_double(json_obj_get(top, "longitude"), lon)) {
-            res = WX_OK;
+static int l_markee_sleep(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    double sec = (double)luaL_checknumber(L, 1);
+    lua_pushboolean(L, ctx_sleep(ctx, sec) ? 1 : 0);
+    return 1;
+}
+
+static int l_markee_now(lua_State *L) {
+    lua_pushnumber(L, monotonic_now());
+    return 1;
+}
+
+static int l_markee_wall_time(lua_State *L) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    lua_pushinteger(L, (lua_Integer)ts.tv_sec);
+    lua_pushinteger(L, (lua_Integer)ts.tv_nsec);
+    return 2;
+}
+
+static int l_markee_clear(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    if (!ctx_still_running(ctx)) return 0;
+    uint8_t r = 0, g = 0, b = 0;
+    if (!lua_isnoneornil(L, 1)) {
+        const char *cs = luaL_checkstring(L, 1);
+        MarkeeColor mc = {0, 0, 0};
+        if (draw_parse_color_string(cs, &mc)) {
+            r = mc.r;
+            g = mc.g;
+            b = mc.b;
         }
     }
-    json_free(root);
-    return res;
-}
-
-static WxResult wx_fetch(double lat, double lon, bool fahrenheit, Weather *out) {
-    char lat_arg[48], lon_arg[48];
-    snprintf(lat_arg, sizeof(lat_arg), "latitude=%.4f", lat);
-    snprintf(lon_arg, sizeof(lon_arg), "longitude=%.4f", lon);
-    char *argv[] = {"curl", "-fsS", "--proto", "=https", "--max-time", "15", "-A", "markee",
-                    "--get", "https://api.open-meteo.com/v1/forecast",
-                    "-d", lat_arg, "-d", lon_arg, "-d", "timezone=auto", "-d", "forecast_days=2",
-                    "-d", "current=temperature_2m,weather_code,is_day",
-                    "-d", "hourly=temperature_2m,precipitation_probability",
-                    "-d", fahrenheit ? "temperature_unit=fahrenheit" : "temperature_unit=celsius",
-                    NULL};
-    bool spawn_failed = false;
-    JsonValue *root = wx_get_json(argv, &spawn_failed);
-    if (!root) return spawn_failed ? WX_NO_CURL : WX_OFFLINE;
-
-    WxResult res = WX_OFFLINE;
-    const JsonValue *cur = json_obj_get(root, "current");
-    const JsonValue *hourly = json_obj_get(root, "hourly");
-    const JsonValue *times = json_obj_get(hourly, "time");
-    const JsonValue *temps = json_obj_get(hourly, "temperature_2m");
-    const JsonValue *rain = json_obj_get(hourly, "precipitation_probability");
-    const char *now = json_as_string(json_obj_get(cur, "time"));
-    double code = 0.0, is_day = 1.0;
-    memset(out, 0, sizeof(*out));
-    if (json_as_double(json_obj_get(cur, "temperature_2m"), &out->temp) &&
-        json_as_double(json_obj_get(cur, "weather_code"), &code)) {
-        (void)json_as_double(json_obj_get(cur, "is_day"), &is_day);
-        out->code = code >= 0.0 && code <= 999.0 ? (int)code : 3;  /* untrusted: out of range is UB */
-        out->day = is_day != 0.0;
-        out->have = true;
-        res = WX_OK;
-        /* Hourly series start at midnight; begin at the current hour ("YYYY-MM-DDTHH:00"). */
-        size_t start = 0;
-        if (now && strlen(now) >= 13 && times && times->type == JSON_ARRAY) {
-            for (size_t i = 0; i < times->u.arr.count; i++) {
-                const char *s = json_as_string(times->u.arr.items[i]);
-                if (s && strncmp(s, now, 13) == 0 && strcmp(s + 13, ":00") == 0) {
-                    start = i;
-                    break;
-                }
-            }
-        }
-        for (size_t i = start; temps && temps->type == JSON_ARRAY && i < temps->u.arr.count &&
-                               i < start + WX_HOURS; i++) {
-            double v = 0.0;
-            if (json_as_double(temps->u.arr.items[i], &v)) out->temps[out->ntemps++] = v;
-        }
-        for (size_t i = start; rain && rain->type == JSON_ARRAY && i < rain->u.arr.count &&
-                               i < start + WX_HOURS; i++) {
-            double v = 0.0;
-            if (!json_as_double(rain->u.arr.items[i], &v)) v = 0.0;
-            out->rain[out->nrain++] = (int)(v < 0.0 ? 0.0 : v > 100.0 ? 100.0 : v);
+    if (r == 0 && g == 0 && b == 0) {
+        memset(ctx->local_buf, 0, ctx->frame_bytes);
+    } else {
+        for (size_t i = 0; i + 2 < ctx->frame_bytes; i += 3) {
+            ctx->local_buf[i + 0] = r;
+            ctx->local_buf[i + 1] = g;
+            ctx->local_buf[i + 2] = b;
         }
     }
-    json_free(root);
-    return res;
+    ctx_commit_frame(ctx);
+    return 0;
 }
 
-/* Waits up to seconds; false once this run should stop (stopped, replaced, or display taken). */
-static bool wx_wait(unsigned gen, MarkeeDisplay *disp, int seconds) {
-    for (int i = 0; i <= seconds; i++) {
-        pthread_mutex_lock(&g_lock);
-        bool stop = g_wx_stop || gen != g_wx_gen;
-        if (!stop && i < seconds) {
-            struct timespec until;
-            clock_gettime(CLOCK_REALTIME, &until);
-            until.tv_sec += 1;
-            (void)pthread_cond_timedwait(&g_cond, &g_lock, &until);
-            stop = g_wx_stop || gen != g_wx_gen;
-        }
-        pthread_mutex_unlock(&g_lock);
-        if (stop || display_get_program(disp) != MARKEE_PROG_WEATHER) return false;
+static int l_markee_draw(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    if (!ctx_still_running(ctx)) {
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, "stopped");
+        return 2;
     }
-    return true;
+
+    const char *json = NULL;
+    size_t json_len = 0;
+    StrBuf sb = {0};
+
+    if (lua_type(L, 1) == LUA_TSTRING) {
+        json = lua_tolstring(L, 1, &json_len);
+    } else if (lua_type(L, 1) == LUA_TTABLE) {
+        if (!lua_to_json(L, 1, &sb, 0) || !sb.data) {
+            free(sb.data);
+            lua_pushboolean(L, 0);
+            lua_pushstring(L, "failed to encode draw ops");
+            return 2;
+        }
+        json = sb.data;
+        json_len = sb.len;
+    } else {
+        return luaL_argerror(L, 1, "expected table of draw ops or JSON string");
+    }
+
+    char err[160] = {0};
+    bool ok = draw_render_json_buf(ctx->disp, json, json_len, ctx->local_buf, err, sizeof(err));
+    free(sb.data);
+    if (!ok) {
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, err[0] ? err : "draw failed");
+        return 2;
+    }
+    ctx_commit_frame(ctx);
+    lua_pushboolean(L, 1);
+    return 1;
 }
 
-static void wx_set_status(unsigned gen, const char *status) {
-    pthread_mutex_lock(&g_lock);
-    if (gen == g_wx_gen) snprintf(g_wx.status, sizeof(g_wx.status), "%s", status);
-    pthread_mutex_unlock(&g_lock);
+static int l_markee_frame(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    size_t len = 0;
+    const char *data = luaL_checklstring(L, 1, &len);
+    if (!ctx_still_running(ctx)) {
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, "stopped");
+        return 2;
+    }
+    if (len != ctx->frame_bytes) {
+        lua_pushboolean(L, 0);
+        lua_pushfstring(L, "expected %d RGB bytes, got %d", (int)ctx->frame_bytes, (int)len);
+        return 2;
+    }
+    memcpy(ctx->local_buf, data, ctx->frame_bytes);
+    ctx_commit_frame(ctx);
+    lua_pushboolean(L, 1);
+    return 1;
 }
 
-static void *wx_thread(void *arg) {
-    unsigned gen = (unsigned)(uintptr_t)arg;
-    pthread_mutex_lock(&g_lock);
-    MarkeeDisplay *disp = g_wx_disp;
-    char city[sizeof(g_opts.weather_city)];
-    snprintf(city, sizeof(city), "%s", g_opts.weather_city);
-    bool fahrenheit = g_opts.weather_fahrenheit;
-    pthread_mutex_unlock(&g_lock);
+static const char *event_type_str(MarkeeEventType t) {
+    switch (t) {
+        case MARKEE_EVT_CLICK:  return "click";
+        case MARKEE_EVT_BUTTON: return "button";
+        case MARKEE_EVT_FRAME:  return "frame";
+        default:                return "unknown";
+    }
+}
 
-    double lat = 0.0, lon = 0.0;
-    bool located = false;
+static int l_markee_events(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    double timeout = lua_isnoneornil(L, 1) ? 0.0 : (double)luaL_checknumber(L, 1);
+    if (timeout < 0.0) timeout = 0.0;
+
+    MarkeeEvent evs[32];
+    size_t n = 0;
+    double deadline = monotonic_now() + timeout;
+
     for (;;) {
-        int wait = WX_RETRY_SEC;
-        WxResult res = located ? WX_OK : wx_geocode(city, &lat, &lon);
-        if (res == WX_OK) {
-            located = true;
-            Weather wx;
-            res = wx_fetch(lat, lon, fahrenheit, &wx);
-            if (res == WX_OK) {
-                pthread_mutex_lock(&g_lock);
-                if (gen == g_wx_gen) g_wx = wx;
-                pthread_mutex_unlock(&g_lock);
-                wait = WX_REFRESH_SEC;
+        if (!ctx_still_running(ctx)) break;
+        n = display_get_events_since(ctx->disp, ctx->last_event_id, evs, 32);
+        if (n > 0) {
+            ctx->last_event_id = evs[n - 1].id;
+            break;
+        }
+        double rem = deadline - monotonic_now();
+        if (rem <= 0.0) break;
+        double slice = rem > 0.02 ? 0.02 : rem;
+        if (!ctx_sleep(ctx, slice)) break;
+    }
+
+    lua_createtable(L, (int)n, 0);
+    for (size_t i = 0; i < n; i++) {
+        lua_createtable(L, 0, 5);
+        lua_pushinteger(L, (lua_Integer)evs[i].id);
+        lua_setfield(L, -2, "id");
+        lua_pushstring(L, event_type_str(evs[i].type));
+        lua_setfield(L, -2, "type");
+        lua_pushinteger(L, evs[i].x);
+        lua_setfield(L, -2, "x");
+        lua_pushinteger(L, evs[i].y);
+        lua_setfield(L, -2, "y");
+        lua_pushstring(L, evs[i].detail);
+        lua_setfield(L, -2, "detail");
+        lua_rawseti(L, -2, (lua_Integer)(i + 1));
+    }
+    return 1;
+}
+
+static int l_markee_sound(lua_State *L) {
+    const char *name = luaL_checkstring(L, 1);
+    lua_Integer vol = luaL_optinteger(L, 2, 75);
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
+
+    pthread_mutex_lock(&g_lock);
+    MarkeeAudio *audio = g_audio;
+    pthread_mutex_unlock(&g_lock);
+
+    bool ok = false;
+    if (audio) {
+        int id = audio_parse_alert_id(name);
+        if (id > 0) {
+            ok = audio_trigger(audio, id, (uint8_t)vol);
+        } else {
+            const char *sys = audio_parse_system_sound(name);
+            if (sys) {
+                bool played = false;
+                ok = audio_trigger_system(audio, sys, (uint8_t)vol, &played);
             }
         }
-        if (res == WX_NOT_FOUND) {
-            wx_set_status(gen, "CITY NOT FOUND");
-            wait = WX_REFRESH_SEC;
-        } else if (res == WX_NO_CURL) {
-            wx_set_status(gen, "NEEDS CURL");
-            wait = WX_REFRESH_SEC;
-        } else if (res == WX_OFFLINE) {
-            wx_set_status(gen, "OFFLINE");  /* keeps showing older data if there is any */
-        }
-        if (!wx_wait(gen, disp, wait)) break;
     }
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+static int l_markee_melody(lua_State *L) {
+    const char *notes = luaL_checkstring(L, 1);
+    lua_Integer vol = luaL_optinteger(L, 2, 75);
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
+
+    pthread_mutex_lock(&g_lock);
+    MarkeeAudio *audio = g_audio;
+    pthread_mutex_unlock(&g_lock);
+
+    bool ok = false;
+    if (audio) {
+        bool played = false;
+        ok = audio_trigger_melody(audio, notes, (uint8_t)vol, &played);
+    }
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+static int l_markee_config(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    lua_createtable(L, 0, 5);
+    lua_pushstring(L, ctx->opts.weather_city);
+    lua_setfield(L, -2, "weather_city");
+    lua_pushboolean(L, ctx->opts.weather_fahrenheit ? 1 : 0);
+    lua_setfield(L, -2, "weather_fahrenheit");
+    lua_pushboolean(L, ctx->opts.clock_24h ? 1 : 0);
+    lua_setfield(L, -2, "clock_24h");
+    if (ctx->opts.has_sky_coords) {
+        lua_pushnumber(L, ctx->opts.sky_lat);
+        lua_setfield(L, -2, "sky_lat");
+        lua_pushnumber(L, ctx->opts.sky_lon);
+        lua_setfield(L, -2, "sky_lon");
+    }
+    return 1;
+}
+
+static int l_markee_http_get(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    const char *url = luaL_checkstring(L, 1);
+    if (!valid_https_url(url)) {
+        lua_pushnil(L);
+        lua_pushstring(L, "invalid_url");
+        return 2;
+    }
+
+    char *param_bufs[LUA_HTTP_MAX_PARAMS];
+    size_t nparams = 0;
+    if (!lua_isnoneornil(L, 2)) {
+        luaL_checktype(L, 2, LUA_TTABLE);
+        lua_pushnil(L);
+        while (lua_next(L, 2) != 0) {
+            if (nparams >= LUA_HTTP_MAX_PARAMS) {
+                lua_pop(L, 2);
+                for (size_t i = 0; i < nparams; i++) free(param_bufs[i]);
+                lua_pushnil(L);
+                lua_pushstring(L, "too_many_params");
+                return 2;
+            }
+            if (lua_type(L, -2) == LUA_TSTRING &&
+                (lua_type(L, -1) == LUA_TSTRING || lua_type(L, -1) == LUA_TNUMBER)) {
+                const char *k = lua_tostring(L, -2);
+                lua_pushvalue(L, -1);
+                const char *v = lua_tostring(L, -1);
+                lua_pop(L, 1);
+                if (!valid_printable(k, 64) || !valid_printable(v, 256) || strchr(k, '=') != NULL) {
+                    lua_pop(L, 2);
+                    for (size_t i = 0; i < nparams; i++) free(param_bufs[i]);
+                    lua_pushnil(L);
+                    lua_pushstring(L, "invalid_param");
+                    return 2;
+                }
+                size_t need = strlen(k) + 1 + strlen(v) + 1;
+                char *kv = malloc(need);
+                if (!kv) {
+                    lua_pop(L, 2);
+                    for (size_t i = 0; i < nparams; i++) free(param_bufs[i]);
+                    lua_pushnil(L);
+                    lua_pushstring(L, "oom");
+                    return 2;
+                }
+                snprintf(kv, need, "%s=%s", k, v);
+                param_bufs[nparams++] = kv;
+            }
+            lua_pop(L, 1);
+        }
+    }
+
+    /* Build curl argv: curl -fsS --proto =https --max-time 15 -A markee --get <url> [--data-urlencode k=v ...] */
+    char *argv[12 + LUA_HTTP_MAX_PARAMS * 2];
+    size_t ac = 0;
+    argv[ac++] = "curl";
+    argv[ac++] = "-fsS";
+    argv[ac++] = "--proto";
+    argv[ac++] = "=https";
+    argv[ac++] = "--max-time";
+    argv[ac++] = "15";
+    argv[ac++] = "-A";
+    argv[ac++] = "markee";
+    if (nparams > 0) argv[ac++] = "--get";
+    argv[ac++] = (char *)url;
+    for (size_t i = 0; i < nparams; i++) {
+        argv[ac++] = "--data-urlencode";
+        argv[ac++] = param_bufs[i];
+    }
+    argv[ac] = NULL;
+
+    const char *err = NULL;
+    char *body = run_curl(ctx, argv, &err);
+    for (size_t i = 0; i < nparams; i++) free(param_bufs[i]);
+
+    if (!body) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "offline");
+        return 2;
+    }
+    lua_pushstring(L, body);
+    free(body);
+    return 1;
+}
+
+static int l_markee_json_decode(lua_State *L) {
+    size_t len = 0;
+    const char *s = luaL_checklstring(L, 1, &len);
+    char err[128] = {0};
+    JsonValue *root = json_parse(s, len, err, sizeof(err));
+    if (!root) {
+        lua_pushnil(L);
+        lua_pushstring(L, err[0] ? err : "invalid json");
+        return 2;
+    }
+    json_push_lua(L, root, 0);
+    json_free(root);
+    return 1;
+}
+
+static void hsv_unit_to_rgb(double h, double s, double v, int *r, int *g, int *b) {
+    h = fmod(h, 1.0);
+    if (h < 0.0) h += 1.0;
+    if (s < 0.0) s = 0.0;
+    if (s > 1.0) s = 1.0;
+    if (v < 0.0) v = 0.0;
+    if (v > 1.0) v = 1.0;
+    double h6 = h * 6.0;
+    int i = (int)floor(h6) % 6;
+    double f = h6 - floor(h6);
+    double p = v * (1.0 - s);
+    double q = v * (1.0 - s * f);
+    double t = v * (1.0 - s * (1.0 - f));
+    double rf = 0.0, gf = 0.0, bf = 0.0;
+    switch (i) {
+        case 0: rf = v; gf = t; bf = p; break;
+        case 1: rf = q; gf = v; bf = p; break;
+        case 2: rf = p; gf = v; bf = t; break;
+        case 3: rf = p; gf = q; bf = v; break;
+        case 4: rf = t; gf = p; bf = v; break;
+        default: rf = v; gf = p; bf = q; break;
+    }
+    *r = (int)lround(rf * 255.0);
+    *g = (int)lround(gf * 255.0);
+    *b = (int)lround(bf * 255.0);
+}
+
+static int l_markee_hsv(lua_State *L) {
+    double h = (double)luaL_checknumber(L, 1);
+    double s = (double)luaL_checknumber(L, 2);
+    double v = (double)luaL_checknumber(L, 3);
+    int r, g, b;
+    hsv_unit_to_rgb(h, s, v, &r, &g, &b);
+    lua_pushinteger(L, r);
+    lua_pushinteger(L, g);
+    lua_pushinteger(L, b);
+    return 3;
+}
+
+static int l_markee_hsv_hex(lua_State *L) {
+    double h = (double)luaL_checknumber(L, 1);
+    double s = (double)luaL_checknumber(L, 2);
+    double v = (double)luaL_checknumber(L, 3);
+    int r, g, b;
+    hsv_unit_to_rgb(h, s, v, &r, &g, &b);
+    char buf[16];
+    snprintf(buf, sizeof(buf), "#%02x%02x%02x", r, g, b);
+    lua_pushstring(L, buf);
+    return 1;
+}
+
+/* ---- Sandboxed Lua VM setup & worker thread ---- */
+
+static void *lua_bounded_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
+    size_t *used = ud;
+    size_t old_bytes = ptr ? osize : 0;
+    if (nsize == 0) {
+        if (*used >= old_bytes) *used -= old_bytes;
+        free(ptr);
+        return NULL;
+    }
+    if (nsize > old_bytes) {
+        size_t delta = nsize - old_bytes;
+        if (delta > LUA_MEM_LIMIT || *used > LUA_MEM_LIMIT - delta) return NULL;
+        *used += delta;
+    } else {
+        *used -= (old_bytes - nsize);
+    }
+    void *res = realloc(ptr, nsize);
+    if (!res) {
+        /* Roll back accounting on realloc failure. */
+        if (nsize > old_bytes) *used -= (nsize - old_bytes);
+        else *used += (old_bytes - nsize);
+    }
+    return res;
+}
+
+static void lua_abort_hook(lua_State *L, lua_Debug *ar) {
+    (void)ar;
+    if (atomic_load_explicit(&g_stop_flag, memory_order_relaxed)) {
+        luaL_error(L, "__markee_stop__");
+    }
+}
+
+static void lua_open_sandbox(lua_State *L, LuaRunCtx *ctx) {
+    luaL_requiref(L, LUA_GNAME, luaopen_base, 1);
+    lua_pop(L, 1);
+    /* Remove filesystem loaders from base library. */
+    lua_pushnil(L);
+    lua_setglobal(L, "dofile");
+    lua_pushnil(L);
+    lua_setglobal(L, "loadfile");
+
+    luaL_requiref(L, LUA_TABLIBNAME, luaopen_table, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_STRLIBNAME, luaopen_string, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_UTF8LIBNAME, luaopen_utf8, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_MATHLIBNAME, luaopen_math, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_COLIBNAME, luaopen_coroutine, 1);
+    lua_pop(L, 1);
+
+    /* Safe os subset: only time/date/difftime/clock (no execute/remove/exit/getenv). */
+    luaopen_os(L);
+    lua_createtable(L, 0, 4);
+    static const char *const SAFE_OS[] = {"time", "date", "difftime", "clock"};
+    for (size_t i = 0; i < sizeof(SAFE_OS) / sizeof(SAFE_OS[0]); i++) {
+        lua_getfield(L, -2, SAFE_OS[i]);
+        lua_setfield(L, -2, SAFE_OS[i]);
+    }
+    lua_setglobal(L, "os");
+    lua_pop(L, 1);
+
+    /* Register global `markee` module with ctx upvalue. */
+    static const luaL_Reg MARKEE_FUNCS[] = {
+        {"size",        l_markee_size},
+        {"running",     l_markee_running},
+        {"sleep",       l_markee_sleep},
+        {"now",         l_markee_now},
+        {"wall_time",   l_markee_wall_time},
+        {"clear",       l_markee_clear},
+        {"draw",        l_markee_draw},
+        {"frame",       l_markee_frame},
+        {"events",      l_markee_events},
+        {"sound",       l_markee_sound},
+        {"melody",      l_markee_melody},
+        {"config",      l_markee_config},
+        {"http_get",    l_markee_http_get},
+        {"json_decode", l_markee_json_decode},
+        {"hsv",         l_markee_hsv},
+        {"hsv_hex",     l_markee_hsv_hex},
+        {NULL,          NULL},
+    };
+    lua_createtable(L, 0, (int)(sizeof(MARKEE_FUNCS) / sizeof(MARKEE_FUNCS[0])));
+    lua_pushlightuserdata(L, ctx);
+    luaL_setfuncs(L, MARKEE_FUNCS, 1);
+    lua_setglobal(L, "markee");
+}
+
+static void render_lua_error(LuaRunCtx *ctx, const char *msg) {
+    if (!ctx_still_running(ctx)) return;
+    char short_msg[32];
+    size_t j = 0;
+    const char *p = msg ? msg : "RUNTIME ERROR";
+    /* Strip leading "[string ...]:line: " prefix if present so the error fits on the matrix. */
+    const char *colon = strstr(p, ": ");
+    if (colon) p = colon + 2;
+    for (; *p && j + 1 < sizeof(short_msg); p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\') {
+            short_msg[j++] = (char)toupper(c);
+        }
+    }
+    short_msg[j] = '\0';
+    if (!short_msg[0]) snprintf(short_msg, sizeof(short_msg), "SCRIPT ERROR");
+
+    char ops[256];
+    snprintf(ops, sizeof(ops),
+             "[{\"op\":\"clear\"},"
+             "{\"op\":\"text\",\"y\":1,\"text\":\"LUA ERROR\",\"font\":\"6x8\",\"color\":\"#ff4433\"},"
+             "{\"op\":\"text\",\"y\":10,\"text\":\"%s\",\"font\":\"3x5\",\"color\":\"#ffb000\"}]",
+             short_msg);
+    char err[64];
+    if (draw_render_json_buf(ctx->disp, ops, strlen(ops), ctx->local_buf, err, sizeof(err))) {
+        ctx_commit_frame(ctx);
+    }
+}
+
+static void *lua_worker_main(void *arg) {
+    LuaRunCtx *ctx = arg;
+
+    lua_State *L = lua_newstate(lua_bounded_alloc, &ctx->mem_used);
+    if (L) {
+        lua_open_sandbox(L, ctx);
+        lua_sethook(L, lua_abort_hook, LUA_MASKCOUNT, 2000);
+
+        char chunk_name[80];
+        snprintf(chunk_name, sizeof(chunk_name), "@%s.lua", ctx->name);
+        int status = luaL_loadbufferx(L, ctx->code, ctx->code_len, chunk_name, "t");
+        if (status == LUA_OK) {
+            status = lua_pcall(L, 0, 0, 0);
+        }
+        if (status != LUA_OK) {
+            const char *err = lua_tostring(L, -1);
+            if (!err || strstr(err, "__markee_stop__") == NULL) {
+                fprintf(stderr, "markee lua (%s): %s\n", ctx->name, err ? err : "error");
+                render_lua_error(ctx, err);
+            }
+            lua_pop(L, 1);
+        }
+        lua_close(L);
+    }
+
+    pthread_mutex_lock(&g_lock);
+    if (ctx->gen == g_gen) {
+        g_worker_done = true;
+        pthread_cond_broadcast(&g_cond);
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    free(ctx->local_buf);
+    free(ctx->code);
+    free(ctx);
     return NULL;
 }
 
-/* Stops and joins the weather thread. Caller holds g_run_lock. */
-static void wx_stop_thread(void) {
+/* Stops and joins any running Lua worker. Caller holds g_run_lock. */
+static void stop_worker_locked(void) {
     pthread_mutex_lock(&g_lock);
-    bool started = g_wx_started;
-    g_wx_stop = true;
-    if (g_wx_child > 0) kill(g_wx_child, SIGTERM);
+    bool started = g_worker_started;
+    atomic_store_explicit(&g_stop_flag, true, memory_order_relaxed);
+    if (g_child_pid > 0) kill(g_child_pid, SIGTERM);
     pthread_cond_broadcast(&g_cond);
     pthread_mutex_unlock(&g_lock);
-    if (started) pthread_join(g_wx_thread, NULL);
+
+    if (started) pthread_join(g_worker_thread, NULL);
+
     pthread_mutex_lock(&g_lock);
-    g_wx_started = false;
-    g_wx_stop = false;
+    g_worker_started = false;
+    g_worker_done = false;
+    g_first_frame = false;
+    g_has_frame = false;
+    g_running_name[0] = '\0';
+    g_running_path[0] = '\0';
+    atomic_store_explicit(&g_stop_flag, false, memory_order_relaxed);
     pthread_mutex_unlock(&g_lock);
 }
 
-/* ---- Running programs ---- */
+/* Starts a Lua script from memory. Caller holds g_run_lock and has already stopped old worker. */
+static bool start_lua_locked(MarkeeDisplay *disp, int program_id, const char *name,
+                             const char *title, const char *path,
+                             const char *code, size_t code_len,
+                             const MarkeeProgramOptions *opts) {
+    LuaRunCtx *ctx = calloc(1, sizeof(*ctx));
+    if (!ctx) return false;
+    ctx->code = malloc(code_len + 1);
+    ctx->local_buf = calloc(1, disp->frame_bytes);
+    if (!ctx->code || !ctx->local_buf) {
+        free(ctx->code);
+        free(ctx->local_buf);
+        free(ctx);
+        return false;
+    }
+    memcpy(ctx->code, code, code_len);
+    ctx->code[code_len] = '\0';
+    ctx->code_len = code_len;
+    ctx->disp = disp;
+    ctx->program_id = program_id;
+    ctx->frame_bytes = disp->frame_bytes;
+    ctx->last_event_id = display_get_last_event_id(disp);
+    snprintf(ctx->name, sizeof(ctx->name), "%s", name ? name : "script");
+    snprintf(ctx->title, sizeof(ctx->title), "%s", title ? title : ctx->name);
+
+    pthread_mutex_lock(&g_lock);
+    ctx->opts = opts ? *opts : g_defaults;
+    g_gen++;
+    ctx->gen = g_gen;
+    g_first_frame = false;
+    g_worker_done = false;
+    g_has_frame = false;
+    snprintf(g_running_name, sizeof(g_running_name), "%s", ctx->name);
+    snprintf(g_running_path, sizeof(g_running_path), "%s", path ? path : "");
+    pthread_mutex_unlock(&g_lock);
+
+    display_set_program(disp, program_id, render_lua_frame, ctx->title);
+
+    pthread_mutex_lock(&g_lock);
+    bool ok = pthread_create(&g_worker_thread, NULL, lua_worker_main, ctx) == 0;
+    g_worker_started = ok;
+    if (!ok) {
+        g_running_name[0] = '\0';
+        g_running_path[0] = '\0';
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    if (!ok) {
+        free(ctx->local_buf);
+        free(ctx->code);
+        free(ctx);
+        return false;
+    }
+
+    /* Wait briefly for the first rendered frame (typically <1 ms) so callers and tests
+     * immediately see the applet's initial display without flickering black. */
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    add_timespec_sec(&until, 0.25);
+    pthread_mutex_lock(&g_lock);
+    while (!g_first_frame && !g_worker_done) {
+        if (pthread_cond_timedwait(&g_cond, &g_lock, &until) == ETIMEDOUT) break;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return true;
+}
+
+/* ---- Running programs & scripts ---- */
 
 bool programs_run(MarkeeDisplay *disp, int program, const MarkeeProgramOptions *opts) {
     if (!disp || program < 0 || program >= MARKEE_PROG_COUNT) return false;
     pthread_mutex_lock(&g_run_lock);
-    wx_stop_thread();
+    stop_worker_locked();
 
-    uint64_t last_event = display_get_last_event_id(disp);
-    pthread_mutex_lock(&g_lock);
-    g_opts = opts ? *opts : g_defaults;
-    g_wx_gen++;
-    unsigned gen = g_wx_gen;
-    g_clock_since = last_event;  /* ignore presses from before the clock started */
-    memset(&g_wx, 0, sizeof(g_wx));
-    snprintf(g_wx.status, sizeof(g_wx.status), "%s", g_opts.weather_city[0] ? "LOADING" : "SET CITY");
-    g_wx_disp = disp;
-    bool fetch = program == MARKEE_PROG_WEATHER && g_opts.weather_city[0];
-    pthread_mutex_unlock(&g_lock);
-
-    switch (program) {
-        case MARKEE_PROG_CLOCK:
-            display_set_program(disp, program, render_clock, "LED clock");
-            break;
-        case MARKEE_PROG_WEATHER:
-            display_set_program(disp, program, render_weather, "Weather");
-            break;
-        default:
-            display_set_program(disp, MARKEE_PROG_DEMO, NULL, "Demo animation");
-            break;
-    }
-
-    if (fetch) {
-        pthread_mutex_lock(&g_lock);
-        g_wx_started = pthread_create(&g_wx_thread, NULL, wx_thread, (void *)(uintptr_t)gen) == 0;
-        if (!g_wx_started) snprintf(g_wx.status, sizeof(g_wx.status), "ERROR");
-        pthread_mutex_unlock(&g_lock);
+    bool ok = true;
+    if (program == MARKEE_PROG_DEMO) {
+        display_set_program(disp, MARKEE_PROG_DEMO, NULL, "Demo animation");
+    } else {
+        const BuiltinLuaSource *src = &BUILTIN_LUA[program];
+        ok = start_lua_locked(disp, program, PROGRAM_NAMES[program], PROGRAM_TITLES[program],
+                              NULL, (const char *)src->code, src->len, opts);
     }
     pthread_mutex_unlock(&g_run_lock);
-    return true;
+    return ok;
+}
+
+bool programs_run_file(MarkeeDisplay *disp, const char *path, const MarkeeProgramOptions *opts,
+                       char *err_buf, size_t err_size) {
+    if (err_buf && err_size > 0) err_buf[0] = '\0';
+    if (!disp || !path || !*path) {
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "invalid script path");
+        return false;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "script file not found");
+        return false;
+    }
+    if (st.st_size < 0 || (size_t)st.st_size > LUA_MAX_SCRIPT_SIZE) {
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "script file too large (max 256 KB)");
+        return false;
+    }
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "cannot open script file");
+        return false;
+    }
+    size_t sz = (size_t)st.st_size;
+    char *code = malloc(sz + 1);
+    if (!code) {
+        fclose(fp);
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "out of memory");
+        return false;
+    }
+    size_t got = sz > 0 ? fread(code, 1, sz, fp) : 0;
+    fclose(fp);
+    code[got] = '\0';
+
+    /* Derive stem & title from path. */
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    char stem[64];
+    size_t blen = strlen(base);
+    if (blen > 4 && strcasecmp(base + blen - 4, ".lua") == 0) blen -= 4;
+    if (blen >= sizeof(stem)) blen = sizeof(stem) - 1;
+    memcpy(stem, base, blen);
+    stem[blen] = '\0';
+    if (!stem[0]) snprintf(stem, sizeof(stem), "script");
+
+    char title[96];
+    extract_script_title(path, stem, title, sizeof(title));
+
+    pthread_mutex_lock(&g_run_lock);
+    stop_worker_locked();
+    bool ok = start_lua_locked(disp, MARKEE_PROG_SCRIPT, stem, title, path, code, got, opts);
+    pthread_mutex_unlock(&g_run_lock);
+    free(code);
+
+    if (!ok && err_buf && err_size > 0) {
+        snprintf(err_buf, err_size, "failed to start Lua script");
+    }
+    return ok;
+}
+
+bool programs_run_name(MarkeeDisplay *disp, const char *name, const MarkeeProgramOptions *opts,
+                       char *err_buf, size_t err_size) {
+    if (err_buf && err_size > 0) err_buf[0] = '\0';
+    if (!disp || !name || !*name) {
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "missing app name");
+        return false;
+    }
+    int prog = programs_parse(name);
+    if (prog >= 0) {
+        return programs_run(disp, prog, opts);
+    }
+    /* Otherwise check ~/.config/markee/scripts/<name>.lua (strict stem validation). */
+    size_t nlen = strlen(name);
+    if (nlen > 4 && strcasecmp(name + nlen - 4, ".lua") == 0) nlen -= 4;
+    if (!valid_script_stem(name, nlen)) {
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "unknown app '%s'", name);
+        return false;
+    }
+    char dir[448];
+    if (!programs_user_scripts_dir(dir, sizeof(dir))) {
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "unknown app '%s'", name);
+        return false;
+    }
+    char stem[64];
+    memcpy(stem, name, nlen);
+    stem[nlen] = '\0';
+    char full[512];
+    int n = snprintf(full, sizeof(full), "%s/%s.lua", dir, stem);
+    if (n <= 0 || (size_t)n >= sizeof(full)) {
+        if (err_buf && err_size > 0) snprintf(err_buf, err_size, "unknown app '%s'", name);
+        return false;
+    }
+    return programs_run_file(disp, full, opts, err_buf, err_size);
 }
 
 void programs_shutdown(void) {
     pthread_mutex_lock(&g_run_lock);
-    wx_stop_thread();
+    stop_worker_locked();
+    pthread_mutex_lock(&g_lock);
+    free(g_frame);
+    g_frame = NULL;
+    g_frame_bytes = 0;
+    pthread_mutex_unlock(&g_lock);
     pthread_mutex_unlock(&g_run_lock);
 }

@@ -722,7 +722,13 @@ int main(int argc, char **argv) {
     bool wake_on_draw = cfg.wake_on_draw;
     bool start_demo = cfg.start_demo;
     bool mute = cfg.mute;
-    MarkeeProgramOptions prog_opts = {.weather_fahrenheit = cfg.weather_fahrenheit, .clock_24h = cfg.clock_24h};
+    MarkeeProgramOptions prog_opts = {
+        .weather_fahrenheit = cfg.weather_fahrenheit,
+        .clock_24h = cfg.clock_24h,
+        .has_sky_coords = cfg.has_sky_lat && cfg.has_sky_lon,
+        .sky_lat = cfg.sky_lat,
+        .sky_lon = cfg.sky_lon,
+    };
     snprintf(prog_opts.weather_city, sizeof(prog_opts.weather_city), "%s", cfg.weather_city);
     programs_set_defaults(&prog_opts);
     bool headless = cfg.headless;

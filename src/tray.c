@@ -180,7 +180,7 @@ typedef struct {
     int arg;
 } MenuItem;
 
-#define MAX_ITEMS 48
+#define MAX_ITEMS 64
 #define ICON_PX 32
 
 struct MarkeeTray {

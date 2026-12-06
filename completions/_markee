@@ -12,7 +12,7 @@ _markee() {
         'draw:Send a raw /draw JSON op list (file, stdin, or inline)'
         'clear:Clear the LED matrix to black'
         'demo:Start or stop the built-in demo animation'
-        'run:Run a built-in program (demo, clock, weather)'
+        'run:Run a built-in Lua program (demo, clock, weather, life, shapes, jump, pomodoro, sky)'
         'info:Show server status and capabilities JSON'
         'discover:Find mDNS/Bonjour markee displays on the local network'
         'claude-hook:Built-in Claude Code lifecycle hook (reads stdin JSON)'
@@ -178,7 +178,9 @@ _markee() {
                     '--units[Temperature units]:units:(c f)' \
                     '(--12h)--24h[24-hour LED clock]' \
                     '(--24h)--12h[12-hour LED clock]' \
-                    '1:program:(demo clock weather)'
+                    '--lat[Latitude for Sun & Moon (-90..90)]:latitude:' \
+                    '--lon[Longitude for Sun & Moon (-180..180)]:longitude:' \
+                    '1:program:(demo clock weather life shapes jump pomodoro sky)'
                 return
                 ;;
             discover)

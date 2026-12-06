@@ -146,9 +146,9 @@ _markee() {
                 ;;
             run)
                 if [[ "$cur" == -* ]]; then
-                    COMPREPLY=( $(compgen -W "$common_client --city --units --24h --12h" -- "$cur") )
+                    COMPREPLY=( $(compgen -W "$common_client --city --units --24h --12h --lat --lon" -- "$cur") )
                 else
-                    COMPREPLY=( $(compgen -W "demo clock weather" -- "$cur") )
+                    COMPREPLY=( $(compgen -W "demo clock weather life shapes jump pomodoro sky" -- "$cur") )
                 fi
                 ;;
             discover)

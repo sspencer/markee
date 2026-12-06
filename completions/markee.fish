@@ -23,7 +23,7 @@ complete -c markee -n "__fish_use_subcommand" -a alert -d "Play a synthesized al
 complete -c markee -n "__fish_use_subcommand" -a draw -d "Send a raw /draw JSON op list"
 complete -c markee -n "__fish_use_subcommand" -a clear -d "Clear the LED matrix to black"
 complete -c markee -n "__fish_use_subcommand" -a demo -d "Start or stop the built-in demo animation"
-complete -c markee -n "__fish_use_subcommand" -a run -d "Run a built-in program (demo, clock, weather)"
+complete -c markee -n "__fish_use_subcommand" -a run -d "Run a built-in Lua program (demo, clock, weather, life, shapes, jump, pomodoro, sky)"
 complete -c markee -n "__fish_use_subcommand" -a info -d "Show server status and capabilities JSON"
 complete -c markee -n "__fish_use_subcommand" -a discover -d "Find mDNS/Bonjour markee displays on LAN"
 complete -c markee -n "__fish_use_subcommand" -a claude-hook -d "Built-in Claude Code lifecycle hook (stdin JSON)"
@@ -163,11 +163,13 @@ complete -c markee -n "__fish_seen_subcommand_from draw" -l transition-ms -x -a 
 complete -c markee -n "__fish_seen_subcommand_from demo" -a "on off" -d "Demo state"
 
 # run
-complete -c markee -n "__fish_seen_subcommand_from run" -a "demo clock weather" -d "Built-in program"
+complete -c markee -n "__fish_seen_subcommand_from run" -a "demo clock weather life shapes jump pomodoro sky" -d "Built-in program"
 complete -c markee -n "__fish_seen_subcommand_from run" -l city -x -d "City for the weather program"
 complete -c markee -n "__fish_seen_subcommand_from run" -l units -x -a "c f" -d "Temperature units"
 complete -c markee -n "__fish_seen_subcommand_from run" -l 24h -d "24-hour LED clock"
 complete -c markee -n "__fish_seen_subcommand_from run" -l 12h -d "12-hour LED clock"
+complete -c markee -n "__fish_seen_subcommand_from run" -l lat -x -d "Latitude for Sun & Moon (-90..90)"
+complete -c markee -n "__fish_seen_subcommand_from run" -l lon -x -d "Longitude for Sun & Moon (-180..180)"
 
 # discover
 complete -c markee -n "__fish_seen_subcommand_from discover" -l json -d "Output discovered displays as JSON"

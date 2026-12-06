@@ -249,6 +249,8 @@ void display_set_program(MarkeeDisplay *disp, int program, MarkeeProgramRender r
                          const char *accessible_text);
 /* The running built-in program, or -1 if none. */
 int display_get_program(MarkeeDisplay *disp);
+/* True while program owns the display (including while paused behind a transient notification). */
+bool display_is_program_owned(MarkeeDisplay *disp, int program);
 uint64_t display_get_frames_received(MarkeeDisplay *disp);
 
 /* PNG I/O: check PNG header signature, decode an exact WxH PNG into the framebuffer, decode any PNG

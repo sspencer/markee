@@ -217,6 +217,7 @@ Each line is `key = value`. Lines starting with `#` or `;` are comments, `[secti
 | `weather_city` | `markee run weather --city` | `Portland` |
 | `weather_units` | `markee run weather --units` | `c` or `f` (default `c`) |
 | `clock_24h` | `markee run clock --24h` / `--12h` | `true` (default `false`) |
+| `sky_lat`, `sky_lon` | `markee run sky --lat --lon` | `45.52`, `-122.68` |
 | `mute` | `--mute` | `true` |
 | `headless` | `--headless` | `false` |
 | `save_position` | `--save-position` | `true` |
@@ -271,7 +272,7 @@ cat examples/ops.json | ./markee draw              # ...or piped on stdin
 | `draw [file\|-\|json]` | Sends a raw [`/draw`](docs/API.md#post-draw) JSON op list from a file, stdin (`-`, or no argument when piped), or an inline argument starting with `[` or `{`; up to 1 MiB (`POST /draw`) | `--transition fade\|dip\|slide-left\|slide-right\|slide-up\|slide-down\|wipe\|wipe-left\|wipe-up\|wipe-down\|split\|center-out\|blinds\|dissolve`, `--transition-ms 50..5000` (default `250`) |
 | `clear` | Clears the display | — |
 | `demo [on\|off]` | Starts (default) or stops the built-in demo animation (`POST /demo`) | — |
-| `run [demo\|clock\|weather]` | Runs a [built-in program](docs/API.md#post-run) (`POST /run`). With no name, prints the programs and the one running (`GET /run`) | `--city <name>`, `--units c\|f`, `--24h`/`--12h` |
+| `run [app]` | Runs a [built-in Lua program](docs/API.md#post-run) (`demo`, `clock`, `weather`, `life`, `shapes`, `jump`, `pomodoro`, `sky`) or a user script in `~/.config/markee/scripts/` (`POST /run`). With no name, prints available apps and the one running (`GET /run`) | `--city <name>`, `--units c\|f`, `--24h`/`--12h`, `--lat <deg>`, `--lon <deg>` |
 | `info` | Prints the `GET /info` JSON | — |
 | `discover` | Finds mDNS/Bonjour `_markee._tcp.local.` displays on the LAN | `--timeout <ms>` (default `1200`), `--json` |
 | `claude-hook` | Built-in Claude Code lifecycle hook (reads hook JSON from stdin, always exits 0; alias `claude-hooks`) | `--url <url>`, `--mute`, `--speed <px/s>` (default `26`), `--max-chars <n>` (default `140`), `--clear-after <sec>` (default `30`, `0` disables) |
@@ -299,7 +300,7 @@ The hooks find the display the same way the other client subcommands do, and als
 
 ### Linux tray icon
 
-On Linux desktops with a system tray (Waybar, KDE Plasma, Quickshell, GNOME with the AppIndicator extension, …), the GUI shows a **Markee** tray icon. Its menu has Show Window, Demo Animation, a Run submenu (Demo Animation, LED Clock, Weather), Monochrome, Keep Above Other Windows, Pixel Style and Case submenus, Brighter/Dimmer, Clear Display, Record GIF, Save Snapshot, Open Web Playground, Edit Config File, Save Display as Default and Quit. Check marks follow the live state. Left-click raises the window, middle-click toggles the demo, and scrolling over the icon changes brightness. It is a StatusNotifierItem with a `com.canonical.dbusmenu` menu, using `libdbus-1` loaded at run time, so there is no build dependency. Turn it off with `--no-tray` or `tray = false`.
+On Linux desktops with a system tray (Waybar, KDE Plasma, Quickshell, GNOME with the AppIndicator extension, …), the GUI shows a **Markee** tray icon. Its menu has Show Window, Demo Animation, a Run submenu (Demo Animation, LED Clock, Weather, Game of Life, Random Shapes, Jump Game, Pomodoro Timer, Sun & Moon), Monochrome, Keep Above Other Windows, Pixel Style and Case submenus, Brighter/Dimmer, Clear Display, Record GIF, Save Snapshot, Open Web Playground, Edit Config File, Save Display as Default and Quit. Check marks follow the live state. Left-click raises the window, middle-click toggles the demo, and scrolling over the icon changes brightness. It is a StatusNotifierItem with a `com.canonical.dbusmenu` menu, using `libdbus-1` loaded at run time, so there is no build dependency. Turn it off with `--no-tray` or `tray = false`.
 
 ### Wayland desktop widget (layer-shell)
 
@@ -333,7 +334,7 @@ Available when running in GUI mode:
 
 Shortcuts are ignored while Ctrl, Cmd or Alt is held, so terminal keys like Ctrl-S or Cmd-C pressed while the markee window has focus do nothing. `ESC` and closing the window always quit.
 
-Shortcut changes last until markee quits; they are not written to `config.ini`. On macOS the same actions are in the **View** and **Controls** menus, the **Run** menu starts a built-in program (choose it again to stop it), with checkmarks for the current pixel style, case, monochrome, keep-on-top and demo state. **View → Save Display as Default** (⌘S) writes the current pixel style, case, monochrome and always-on-top to `config.ini`. **Help → Markee Help** (⌘?) shows a quick guide, and the Help menu also opens the Web Playground, the API reference and the config file. When opened from `Markee.app` in Finder or the Dock, `Q` and `ESC` do nothing and ⌘Q quits, as in other Mac apps.
+Shortcut changes last until markee quits; they are not written to `config.ini`. On macOS the same actions are in the **View** and **Controls** menus, the **Run** menu starts any built-in Lua applet or user `.lua` script from `~/.config/markee/scripts/` (plus **Run Lua Script…**, **Open Scripts Folder**, and drag-and-drop `.lua` onto the window; choose an active item again to stop it), with checkmarks for the current pixel style, case, monochrome, keep-on-top and demo state. **View → Save Display as Default** (⌘S) writes the current pixel style, case, monochrome and always-on-top to `config.ini`. **Help → Markee Help** (⌘?) shows a quick guide, and the Help menu also opens the Web Playground, the API reference and the config file. When opened from `Markee.app` in Finder or the Dock, `Q` and `ESC` do nothing and ⌘Q quits, as in other Mac apps.
 
 `Markee.app` on macOS, and the installed `markee.desktop` on Linux, register the `markee://` URL scheme (Shortcuts, Raycast, Alfred, `open`, `xdg-open`, launchers, `markee 'markee://...'`) without needing a port or auth token — e.g. `open 'markee://say?text=Build+passed&color=green'`, `open 'markee://notify?text=Done&ttl=5&sound=chime'`, `open 'markee://timer/5m'`, `open 'markee://clock'`, `open 'markee://alert/ding'`, `open 'markee://clear'`. Also supports `demo`, `brightness`, `shape`, `case`, `monochrome`, and `draw?ops=...`. See [docs/URL-SCHEME.md](docs/URL-SCHEME.md) for every action and parameter.
 
@@ -341,7 +342,7 @@ Shortcut changes last until markee quits; they are not written to `config.ini`. 
 
 `markee` serves an HTTP/1.1 API on `http://127.0.0.1:7433` by default, with persistent Keep-Alive connections and open CORS. Start with `--token <secret>` to require `Authorization: Bearer <secret>` on every request (see [Security note](docs/API.md#security-note)). Any write to the framebuffer automatically stops the demo animation if it is running.
 
-**See [`docs/API.md`](docs/API.md) for the complete reference**—including every parameter, draw op, font, scrolling rule, color format, protocol limit, and client recipe.
+**See [`docs/API.md`](docs/API.md) for the complete reference**—including every parameter, draw op, font, scrolling rule, color format, protocol limit, embedded Lua `markee.*` API, and client recipe. For standalone multi-language HTTP scripting examples (Node.js, Python, Go, and Ruby — stdlib only), see [`examples/clients/README.md`](examples/clients/README.md).
 
 | Method | Path | Purpose |
 |---|---|---|

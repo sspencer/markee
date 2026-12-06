@@ -4510,12 +4510,18 @@ static void test_run_programs(void) {
     MarkeeConfig cfg;
     markee_config_defaults(&cfg);
     char err[256];
-    assert(markee_config_parse_string("[programs]\nweather_city = San Francisco\nweather_units = f\nclock_24h = true\n",
-                                      &cfg, err, sizeof(err)));
+    assert(markee_config_parse_string(
+        "[programs]\nweather_city = San Francisco\nweather_units = f\nclock_24h = true\n"
+        "sky_lat = 45.52\nsky_lon = -122.68\n",
+        &cfg, err, sizeof(err)));
     assert(strcmp(cfg.weather_city, "San Francisco") == 0 && cfg.weather_fahrenheit && cfg.clock_24h);
+    assert(cfg.has_sky_lat && cfg.has_sky_lon && cfg.sky_lat > 45.5 && cfg.sky_lon < -122.6);
     assert(!markee_config_parse_string("weather_units = kelvin\n", &cfg, err, sizeof(err)));
+    assert(!markee_config_parse_string("sky_lat = 95.0\n", &cfg, err, sizeof(err)));
+    assert(!markee_config_parse_string("sky_lon = 200.0\n", &cfg, err, sizeof(err)));
 
-    assert(programs_parse("Clock") == MARKEE_PROG_CLOCK && programs_parse("nope") == -1);
+    assert(programs_parse("Clock") == MARKEE_PROG_CLOCK && programs_parse("life") == MARKEE_PROG_LIFE);
+    assert(programs_parse("nope") == -1);
     assert(strcmp(programs_name(MARKEE_PROG_WEATHER), "weather") == 0 && programs_name(MARKEE_PROG_COUNT) == NULL);
     MarkeeProgramOptions none = {.weather_city = ""};
     programs_set_defaults(&none);  /* no city: weather must not start curl */
@@ -4532,10 +4538,11 @@ static void test_run_programs(void) {
     free(r.body);
     r = do_request(port, "GET", "/run", NULL, NULL, 0);
     assert(r.status == 200);
-    assert(strstr((char *)r.body, "\"running\":null") && strstr((char *)r.body, "\"demo\",\"clock\",\"weather\""));
+    assert(strstr((char *)r.body, "\"running\":null") &&
+           strstr((char *)r.body, "\"demo\",\"clock\",\"weather\",\"life\",\"shapes\",\"jump\",\"pomodoro\",\"sky\""));
     free(r.body);
 
-    /* clock draws lit segments and shows up as running */
+    /* clock (Lua) draws lit segments and shows up as running */
     r = do_request(port, "POST", "/run?app=clock&24h=1", NULL, NULL, 0);
     assert(r.status == 200 && strstr((char *)r.body, "\"running\":\"clock\""));
     free(r.body);
@@ -4546,21 +4553,99 @@ static void test_run_programs(void) {
     assert(strstr((char *)r.body, "\"running\":\"clock\""));
     free(r.body);
 
-    /* weather without a city asks for one */
+    /* transient notification pauses clock and resumes it after TTL without stopping the Lua worker */
+    r = do_request(port, "POST", "/notify", "application/json", "{\"text\":\"PING\",\"ttl\":1}", 23);
+    assert(r.status == 200);
+    free(r.body);
+    display_tick(&disp, 1.5);
+    display_tick(&disp, 3.0);
+    assert(display_get_program(&disp) == MARKEE_PROG_CLOCK);
+    assert(frame_has_lit_pixel(&disp));
+
+    /* weather (Lua) without a city asks for one */
     r = do_request(port, "POST", "/run?app=weather&units=f", NULL, NULL, 0);
     assert(r.status == 200);
     free(r.body);
     assert(display_get_program(&disp) == MARKEE_PROG_WEATHER);
-    display_tick(&disp, 2.0);
+    display_tick(&disp, 3.5);
     assert(frame_has_lit_pixel(&disp));
 
+    /* remaining built-in Lua applets: life, shapes, jump, pomodoro, sky (with & without coords) */
+    const struct { const char *query; int prog; } lua_apps[] = {
+        {"/run?app=life", MARKEE_PROG_LIFE},
+        {"/run?app=shapes", MARKEE_PROG_SHAPES},
+        {"/run?app=jump", MARKEE_PROG_JUMP},
+        {"/run?app=pomodoro", MARKEE_PROG_POMODORO},
+        {"/run?app=sky", MARKEE_PROG_SKY},
+        {"/run?app=sky&lat=45.52&lon=-122.68", MARKEE_PROG_SKY},
+    };
+    for (size_t i = 0; i < sizeof(lua_apps) / sizeof(lua_apps[0]); i++) {
+        r = do_request(port, "POST", lua_apps[i].query, NULL, NULL, 0);
+        assert(r.status == 200);
+        free(r.body);
+        assert(display_get_program(&disp) == lua_apps[i].prog);
+        display_tick(&disp, 4.0 + (double)i);
+        assert(frame_has_lit_pixel(&disp));
+    }
+
+    /* custom Lua script file: sandbox check, json_decode, sound, melody, draw */
+    char tmp_dir[] = "/tmp/markee-lua-XXXXXX";
+    assert(mkdtemp(tmp_dir) != NULL);
+    char script_path[256];
+    snprintf(script_path, sizeof(script_path), "%s/custom_test.lua", tmp_dir);
+    FILE *fp = fopen(script_path, "wb");
+    assert(fp != NULL);
+    const char *test_script =
+        "-- title: Custom Test\n"
+        "assert(io == nil, 'io must be sandboxed')\n"
+        "assert(package == nil, 'package must be sandboxed')\n"
+        "assert(dofile == nil and loadfile == nil, 'file loaders must be sandboxed')\n"
+        "assert(os.execute == nil and os.remove == nil, 'os.execute must be sandboxed')\n"
+        "local obj = markee.json_decode('{\"n\":42,\"ok\":true}')\n"
+        "assert(obj.n == 42 and obj.ok == true)\n"
+        "markee.sound('ding', 50)\n"
+        "markee.melody('C5:80,E5:80', 50)\n"
+        "local r, g, b = markee.hsv(0.0, 1.0, 1.0)\n"
+        "assert(r == 255 and g == 0 and b == 0)\n"
+        "markee.draw({{op='clear'},{op='rect',x=0,y=0,w=10,h=10,fill='#00ff00'}})\n"
+        "while markee.running() do if not markee.sleep(0.5) then break end end\n";
+    fwrite(test_script, 1, strlen(test_script), fp);
+    fclose(fp);
+
+    uint64_t triggers_before = audio_get_trigger_count(audio);
+    assert(programs_run_file(&disp, script_path, NULL, err, sizeof(err)));
+    assert(display_get_program(&disp) == MARKEE_PROG_SCRIPT);
+    char rname[64];
+    assert(programs_get_running_name(&disp, rname, sizeof(rname)) && strcmp(rname, "custom_test") == 0);
+    display_tick(&disp, 11.0);
+    assert(frame_has_lit_pixel(&disp));
+    assert(audio_get_trigger_count(audio) >= triggers_before + 2);
+
+    /* runaway Lua loop aborts cleanly when replaced or shut down */
+    char loop_path[256];
+    snprintf(loop_path, sizeof(loop_path), "%s/loop.lua", tmp_dir);
+    fp = fopen(loop_path, "wb");
+    assert(fp != NULL);
+    const char *loop_script =
+        "markee.draw({{op='clear'},{op='pixel',x=0,y=0,color='#ff0000'}})\n"
+        "while true do end\n";
+    fwrite(loop_script, 1, strlen(loop_script), fp);
+    fclose(fp);
+    assert(programs_run_file(&disp, loop_path, NULL, err, sizeof(err)));
     r = do_request(port, "POST", "/run?app=demo", NULL, NULL, 0);
     assert(r.status == 200);
     free(r.body);
     assert(display_get_program(&disp) == MARKEE_PROG_DEMO && display_is_demo_active(&disp));
 
-    /* bad input */
-    const char *bad[] = {"/run", "/run?app=bogus", "/run?app=weather&units=k", "/run?app=clock&24h=maybe",
+    unlink(script_path);
+    unlink(loop_path);
+    rmdir(tmp_dir);
+
+    /* bad input (including path traversal and bad sky lat/lon) */
+    const char *bad[] = {"/run", "/run?app=bogus", "/run?app=../etc/passwd",
+                         "/run?app=weather&units=k", "/run?app=clock&24h=maybe",
+                         "/run?app=sky&lat=45.0", "/run?app=sky&lat=99&lon=0",
+                         "/run?app=sky&lat=0&lon=190",
                          "/run?app=weather&city=a%01b",
                          "/run?app=weather&city=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"};
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -4585,7 +4670,7 @@ static void test_run_programs(void) {
     server_stop(srv);
     audio_destroy(audio);
     display_destroy(&disp);
-    printf("[PASS] built-in programs (/run, clock, weather without city, config keys)\n");
+    printf("[PASS] built-in Lua programs (/run, all 7 Lua applets, sandbox, user scripts, notify pause, config)\n");
 }
 
 int main(void) {

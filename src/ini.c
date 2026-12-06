@@ -498,6 +498,34 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                            line_no, key, val);
                 ok = false;
             }
+        } else if (strcasecmp(key, "sky_lat") == 0) {
+            char *end = NULL;
+            double v = strtod(val, &end);
+            if (!end || *end != '\0' || v < -90.0 || v > 90.0) {
+                cfg->has_sky_lat = false;
+                cfg->sky_lat = 0.0;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid sky_lat '%s' (must be -90..90)",
+                           line_no, val);
+                ok = false;
+            } else {
+                cfg->sky_lat = v;
+                cfg->has_sky_lat = true;
+            }
+        } else if (strcasecmp(key, "sky_lon") == 0) {
+            char *end = NULL;
+            double v = strtod(val, &end);
+            if (!end || *end != '\0' || v < -180.0 || v > 180.0) {
+                cfg->has_sky_lon = false;
+                cfg->sky_lon = 0.0;
+                append_err(err_buf, err_size, &err_len,
+                           "line %d: invalid sky_lon '%s' (must be -180..180)",
+                           line_no, val);
+                ok = false;
+            } else {
+                cfg->sky_lon = v;
+                cfg->has_sky_lon = true;
+            }
         } else if (strcasecmp(key, "mute") == 0) {
             if (!parse_bool_val(val, &cfg->mute)) {
                 cfg->mute = def.mute;

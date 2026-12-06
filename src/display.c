@@ -1053,6 +1053,15 @@ int display_get_program(MarkeeDisplay *disp) {
     return program;
 }
 
+bool display_is_program_owned(MarkeeDisplay *disp, int program) {
+    if (!disp || program < 0) return false;
+    pthread_mutex_lock(&disp->lock);
+    bool owned = (disp->demo_active || (disp->notify.active && disp->notify.saved_demo_active)) &&
+                 disp->program == program;
+    pthread_mutex_unlock(&disp->lock);
+    return owned;
+}
+
 bool display_is_demo_active(MarkeeDisplay *disp) {
     if (!disp) return false;
     pthread_mutex_lock(&disp->lock);

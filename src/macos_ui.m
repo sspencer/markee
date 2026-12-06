@@ -272,6 +272,10 @@ static BOOL loadFilePathToDisplay(NSString *path) {
     if (!path.length) return NO;
     BOOL isDir = NO;
     if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir] || isDir) return NO;
+    if ([path.pathExtension.lowercaseString isEqualToString:@"lua"]) {
+        if (!gUI.display) return NO;
+        return programs_run_file(gUI.display, path.UTF8String, NULL, NULL, 0) ? YES : NO;
+    }
     NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
     if ([attrs fileSize] > MARKEE_GIF_MAX_BYTES) return NO;
     NSData *data = [NSData dataWithContentsOfFile:path];
@@ -1260,6 +1264,15 @@ static MarkeeSettingsController *gController;
     if (item.action == @selector(installCLI:)) {
         return isAppBundle();
     }
+    if (item.action == @selector(runUserScript:)) {
+        NSString *path = item.representedObject;
+        char running_path[512];
+        BOOL on = (gUI.display && path.length &&
+                   programs_get_running_path(gUI.display, running_path, sizeof(running_path)) &&
+                   strcmp(running_path, path.UTF8String) == 0);
+        item.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+        return gUI.display != NULL;
+    }
     if (item.action != @selector(runCommand:)) return YES;
     MarkeeAppState s = {0};
     gUI.state(&s, gUI.user);
@@ -1458,6 +1471,97 @@ static NSString *esc(NSString *s) {
     return menu;
 }
 
+- (void)populateRunMenu:(NSMenu *)m {
+    [m removeAllItems];
+    for (int i = 0; i < MARKEE_PROG_COUNT; i++) {
+        [self add:m title:@(programs_title(i)) cmd:MARKEE_CMD_RUN arg:i key:nil];
+    }
+    MarkeeUserScript scripts[32];
+    size_t count = programs_list_user_scripts(scripts, 32);
+    if (count > 0) {
+        [m addItem:NSMenuItem.separatorItem];
+        for (size_t i = 0; i < count; i++) {
+            NSMenuItem *it = [m addItemWithTitle:@(scripts[i].title)
+                                          action:@selector(runUserScript:)
+                                   keyEquivalent:@""];
+            it.target = self;
+            it.representedObject = @(scripts[i].path);
+        }
+    }
+    [m addItem:NSMenuItem.separatorItem];
+    NSMenuItem *openItem = [m addItemWithTitle:@"Run Lua Script…"
+                                        action:@selector(openLuaScript:)
+                                 keyEquivalent:@""];
+    openItem.target = self;
+    NSMenuItem *folderItem = [m addItemWithTitle:@"Open Scripts Folder"
+                                          action:@selector(openScriptsFolder:)
+                                   keyEquivalent:@""];
+    folderItem.target = self;
+}
+
+- (void)runUserScript:(NSMenuItem *)sender {
+    if (!gUI.display) return;
+    NSString *path = sender.representedObject;
+    if (!path.length) return;
+    char running_path[512];
+    if (programs_get_running_path(gUI.display, running_path, sizeof(running_path)) &&
+        strcmp(running_path, path.UTF8String) == 0) {
+        display_clear(gUI.display, true);
+        return;
+    }
+    char err[160] = {0};
+    if (!programs_run_file(gUI.display, path.UTF8String, NULL, err, sizeof(err))) {
+        NSAlert *alert = [NSAlert new];
+        alert.alertStyle = NSAlertStyleWarning;
+        alert.messageText = @"Could not run Lua script";
+        alert.informativeText = err[0] ? @(err) : @"Failed to load script.";
+        [alert runModal];
+    }
+}
+
+- (void)openLuaScript:(id)sender {
+    (void)sender;
+    if (!gUI.display) return;
+    [NSApp activateIgnoringOtherApps:YES];
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.title = @"Run Lua Script";
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = NO;
+    UTType *luaType = [UTType typeWithFilenameExtension:@"lua"];
+    if (luaType) panel.allowedContentTypes = @[luaType];
+    char dir[448];
+    if (programs_user_scripts_dir(dir, sizeof(dir))) {
+        NSString *dirStr = @(dir);
+        if ([NSFileManager.defaultManager fileExistsAtPath:dirStr]) {
+            panel.directoryURL = [NSURL fileURLWithPath:dirStr isDirectory:YES];
+        }
+    }
+    NSWindow *dw = resolveDisplayWindow();
+    if (dw && dw.level >= NSModalPanelWindowLevel) panel.level = dw.level + 1;
+    if ([panel runModal] != NSModalResponseOK || !panel.URL) return;
+    char err[160] = {0};
+    if (!programs_run_file(gUI.display, panel.URL.path.UTF8String, NULL, err, sizeof(err))) {
+        NSAlert *alert = [NSAlert new];
+        alert.alertStyle = NSAlertStyleWarning;
+        alert.messageText = @"Could not run Lua script";
+        alert.informativeText = err[0] ? @(err) : @"Failed to load script.";
+        [alert runModal];
+    }
+}
+
+- (void)openScriptsFolder:(id)sender {
+    (void)sender;
+    char dir[448];
+    if (!programs_user_scripts_dir(dir, sizeof(dir))) return;
+    NSString *dirStr = @(dir);
+    [NSFileManager.defaultManager createDirectoryAtPath:dirStr
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+    [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:dirStr isDirectory:YES]];
+}
+
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     if ([menu.title isEqualToString:@"Edit"]) {
         BOOL onDisplay = (NSApp.keyWindow != nil && NSApp.keyWindow == resolveDisplayWindow());
@@ -1465,6 +1569,8 @@ static NSString *esc(NSString *s) {
             if (it.action == @selector(copy:)) it.title = onDisplay ? @"Copy Frame" : @"Copy";
             else if (it.action == @selector(paste:)) it.title = onDisplay ? @"Paste to Display" : @"Paste";
         }
+    } else if ([menu.title isEqualToString:@"Run"]) {
+        [self populateRunMenu:menu];
     }
 }
 
@@ -1526,9 +1632,8 @@ static NSString *esc(NSString *s) {
 
 - (NSMenu *)runMenu {
     NSMenu *m = [[NSMenu alloc] initWithTitle:@"Run"];
-    for (int i = 0; i < MARKEE_PROG_COUNT; i++) {
-        [self add:m title:@(programs_title(i)) cmd:MARKEE_CMD_RUN arg:i key:nil];
-    }
+    m.delegate = self;
+    [self populateRunMenu:m];
     return m;
 }
 

@@ -57,6 +57,10 @@ typedef struct {
     char weather_city[96];  /* Built-in weather program: place to look up; default none */
     bool weather_fahrenheit;/* Built-in weather program: Fahrenheit instead of Celsius; default false */
     bool clock_24h;         /* Built-in LED clock: 24-hour time; default false (12-hour + PM dot) */
+    bool has_sky_lat;       /* Built-in Sun & Moon: latitude was configured */
+    bool has_sky_lon;       /* Built-in Sun & Moon: longitude was configured */
+    double sky_lat;         /* Built-in Sun & Moon: latitude (-90..90) */
+    double sky_lon;         /* Built-in Sun & Moon: longitude (-180..180) */
 } MarkeeConfig;
 
 /* Parse a WxH matrix resolution string (each axis MARKEE_MIN_DIM..MARKEE_MAX_DIM). */

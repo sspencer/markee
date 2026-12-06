@@ -114,7 +114,7 @@ curl -o capture.png http://127.0.0.1:7433/frame
 | | `DELETE` | [`/monochrome`](#delete-monochrome) (`/mono`) | Disable the monochrome tint filter |
 | | `POST` | [`/demo`](#post-demo) | Turn the built-in demo animation on or off |
 | | `GET` | [`/run`](#get-run) | List built-in programs and which one is running |
-| | `POST` | [`/run`](#post-run) | Run a built-in program: demo, LED clock, or weather |
+| | `POST` | [`/run`](#post-run) | Run a built-in Lua program (`demo`, `clock`, `weather`, `life`, `shapes`, `jump`, `pomodoro`, `sky`) or a user Lua script |
 | **Alerts** | `GET` | [`/alert`](#get-alert) (`/alerts`, `/api/alert`, `/api/alerts`) | List built-in alert sounds and audio status |
 | | `POST` | [`/alert`](#post-alert), `/alert/<id\|name>` (`/api/alert`) | Play one of the 3 gentle alert sounds or a custom `melody` |
 | **Events** | `GET` | [`/events`](#get-events) (`/api/events`) | Poll or stream (SSE) display click, bezel button, and frame update events |
@@ -894,40 +894,67 @@ curl -X POST "http://127.0.0.1:7433/demo?enabled=0"
 
 **Methods:** `GET`
 
-Lists the built-in programs and the one that is running (`null` if none).
+Lists the built-in programs, any user `.lua` scripts in `~/.config/markee/scripts/`, and the one that is running (`null` if none).
 
 ```json
-{"running":"clock","apps":["demo","clock","weather"]}
+{"running":"clock","apps":["demo","clock","weather","life","shapes","jump","pomodoro","sky"],"scripts":[]}
 ```
 
 ### POST /run
 
 **Methods:** `POST`
 
-Runs a built-in program in place of whatever is shown. These are native versions of some `examples/` scripts and need no Python. One program runs at a time. Like the demo, any framebuffer write stops it, and a `/notify` pauses it and then resumes it.
+Runs a built-in program or user Lua script in place of whatever is shown. All built-in applets (except `demo`) run on Markee's embedded **Lua 5.4** runtime — zero Python or external dependencies required. One program runs at a time. Like the demo, any framebuffer write stops it, and a `/notify` pauses it and then resumes it.
 
 | Program | What it shows |
 |---|---|
 | `demo` | The built-in demo animation (same as `POST /demo`) |
-| `clock` | A big seven-segment LED clock. Click the display or press the action button to change its color |
-| `weather` | Current conditions, temperature, a 12-hour temperature line and rain-chance bars from [Open-Meteo](https://open-meteo.com) (no API key). Refreshes every 10 minutes. Runs the system `curl`, so `curl` must be installed |
+| `clock` | Big seven-segment LED clock (`examples/lua/clock.lua`). Click or press action button to cycle colors |
+| `weather` | Current conditions, temperature, 12-hour sparkline and rain bars from [Open-Meteo](https://open-meteo.com) (`examples/lua/weather.lua`; uses system `curl`) |
+| `life` | Conway's Game of Life with aging color trails and auto-resow (`examples/lua/life.lua`). Click to re-seed |
+| `shapes` | Vivid randomly placed rectangles, rounded rects, and ovals (`examples/lua/shapes.lua`). Click to clear |
+| `jump` | One-button runner game at 30 FPS (`examples/lua/jump.lua`). Press Space/Enter or click to jump |
+| `pomodoro` | Focus / Pomodoro timer (`examples/lua/pomodoro.lua`) with icons, cycle dots, chimes, and click-to-skip |
+| `sky` | Tonight's moon phase, sunrise/sunset, day length, and daylight bar (`examples/lua/sky.lua`) |
+| `<script>` | Any `<script>.lua` file in `$XDG_CONFIG_HOME/markee/scripts/` (or `~/.config/markee/scripts/`) |
 
 | Parameter | Values | Default |
 |---|---|---|
-| `app` | `demo`, `clock`, `weather` (required) | — |
-| `city` | City name for `weather`, at most 95 printable characters | `weather_city` in `config.ini` |
+| `app` | Built-in program name or user script stem (required) | — |
+| `city` | City name for `weather` (and `sky` fallback), at most 95 printable characters | `weather_city` in `config.ini` |
 | `units` | `c` or `f` (also `celsius`, `fahrenheit`) | `weather_units` in `config.ini`, else `c` |
 | `24h` | `1`/`true` for a 24-hour clock, `0`/`false` for 12-hour | `clock_24h` in `config.ini`, else 12-hour |
+| `lat`, `lon` | Coordinates for `sky` (`lat` in `-90..90`, `lon` in `-180..180`; pass both) | `sky_lat`/`sky_lon` in `config.ini` |
 
 With no city, `weather` shows `SET CITY`. While it fetches it shows `LOADING`. It can also show `CITY NOT FOUND`, `OFFLINE` or `NEEDS CURL`. An unknown `app` or a bad parameter returns `400`.
 
 ```bash
 curl -X POST "http://127.0.0.1:7433/run?app=weather&city=Portland&units=f"
+curl -X POST "http://127.0.0.1:7433/run?app=sky&lat=45.52&lon=-122.68"
+curl -X POST "http://127.0.0.1:7433/run?app=life"
 ```
 
 ```json
 {"ok":true,"running":"weather"}
 ```
+
+#### Embedded Lua scripting API (`markee.*`)
+
+Custom `.lua` scripts placed in `~/.config/markee/scripts/` (or opened via **Run → Run Lua Script…** / drag-and-drop on macOS) run in a sandboxed Lua 5.4 VM (16 MiB memory cap, no `io`/`os.execute`/`package`) with the global `markee` module:
+
+* `markee.size()` → `w, h`
+* `markee.draw(ops)` — table of `/draw` op objects (or JSON string)
+* `markee.frame(rgb_bytes)` — raw `w * h * 3` RGB24 byte string
+* `markee.clear([color])` — clear frame to black or a color string
+* `markee.running()` / `markee.sleep(sec)` — interruptible lifecycle loop
+* `markee.events([timeout_sec])` — returns `{ {id, type, x, y, detail}, ... }`
+* `markee.sound(name [, vol])` / `markee.melody(notes [, vol])` — play audio alerts
+* `markee.now()` / `markee.wall_time()` — monotonic seconds / realtime `(sec, nsec)`
+* `markee.config()` — `{ weather_city, weather_fahrenheit, clock_24h, sky_lat, sky_lon }`
+* `markee.http_get(https_url [, params])` / `markee.json_decode(str)` — HTTPS GET via `curl` & JSON decoding
+* `markee.hsv(h, s, v)` / `markee.hsv_hex(h, s, v)` — HSV (0..1) color helpers
+
+Add `-- title: My Widget` in the first few lines of a user script to customize its label in the **Run** menu.
 
 ---
 

@@ -370,6 +370,8 @@ int cli_run(int argc, char **argv) {
     const char *city = NULL;            /* run weather */
     const char *units = NULL;           /* run weather: c or f */
     int clock_24h = -1;                 /* run clock: -1 = config default */
+    const char *lat = NULL;             /* run sky: latitude */
+    const char *lon = NULL;             /* run sky: longitude */
     const char *transition = NULL;
     int transition_ms = 0;              /* 0 = server default (250 ms) */
     double ttl = 5.0;
@@ -481,6 +483,10 @@ int cli_run(int argc, char **argv) {
             units = argv[++i];
         } else if (strcmp(argv[i], "--24h") == 0 || strcmp(argv[i], "--12h") == 0) {
             clock_24h = strcmp(argv[i], "--24h") == 0;
+        } else if (strcmp(argv[i], "--lat") == 0 && i + 1 < argc) {
+            lat = argv[++i];
+        } else if (strcmp(argv[i], "--lon") == 0 && i + 1 < argc) {
+            lon = argv[++i];
         } else if (strcmp(argv[i], "--transition") == 0 && i + 1 < argc) {
             transition = argv[++i];
         } else if (strcmp(argv[i], "--transition-ms") == 0 && i + 1 < argc) {
@@ -607,6 +613,14 @@ int cli_run(int argc, char **argv) {
         }
         if (clock_24h >= 0 && n > 0 && (size_t)n < sizeof(path)) {
             n += snprintf(path + n, sizeof(path) - (size_t)n, "&24h=%d", clock_24h);
+        }
+        if (lat && n > 0 && (size_t)n < sizeof(path)) {
+            url_enc(lat, enc, sizeof(enc));
+            n += snprintf(path + n, sizeof(path) - (size_t)n, "&lat=%s", enc);
+        }
+        if (lon && n > 0 && (size_t)n < sizeof(path)) {
+            url_enc(lon, enc, sizeof(enc));
+            n += snprintf(path + n, sizeof(path) - (size_t)n, "&lon=%s", enc);
         }
         if (n < 0 || (size_t)n >= sizeof(path)) {
             fprintf(stderr, "markee run: arguments too long\n");
