@@ -65,9 +65,18 @@ LUA_PROGS     := examples/lua/clock.lua \
                  examples/lua/weather.lua \
                  examples/lua/life.lua \
                  examples/lua/shapes.lua \
+                 examples/lua/plasma.lua \
                  examples/lua/jump.lua \
                  examples/lua/pomodoro.lua \
-                 examples/lua/sky.lua
+                 examples/lua/sky.lua \
+                 examples/lua/sysmon.lua \
+                 examples/lua/carousel.lua \
+                 examples/lua/now_playing.lua \
+                 examples/lua/uptime.lua \
+                 examples/lua/next_meeting.lua \
+                 examples/lua/git_watch.lua \
+                 examples/lua/pr_watch.lua \
+                 examples/lua/log_watch.lua
 LUA_GEN_H     := $(BUILD_DIR)/lua_programs_gen.h
 
 OBJS          := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS)) $(LUA_OBJ)

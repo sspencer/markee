@@ -372,6 +372,13 @@ int cli_run(int argc, char **argv) {
     int clock_24h = -1;                 /* run clock: -1 = config default */
     const char *lat = NULL;             /* run sky: latitude */
     const char *lon = NULL;             /* run sky: longitude */
+    const char *targets = NULL;         /* run uptime: targets */
+    const char *ics = NULL;             /* run next_meeting: .ics path or URL */
+    const char *repo = NULL;            /* run git_watch / pr_watch: repo */
+    const char *github = NULL;          /* run git_watch: owner/repo */
+    const char *pr_num = NULL;          /* run pr_watch: PR number or branch */
+    const char *log_path = NULL;        /* run log_watch: log file path */
+    const char *log_match = NULL;       /* run log_watch: Lua match pattern */
     const char *transition = NULL;
     int transition_ms = 0;              /* 0 = server default (250 ms) */
     double ttl = 5.0;
@@ -487,6 +494,20 @@ int cli_run(int argc, char **argv) {
             lat = argv[++i];
         } else if (strcmp(argv[i], "--lon") == 0 && i + 1 < argc) {
             lon = argv[++i];
+        } else if (strcmp(argv[i], "--targets") == 0 && i + 1 < argc) {
+            targets = argv[++i];
+        } else if (strcmp(argv[i], "--ics") == 0 && i + 1 < argc) {
+            ics = argv[++i];
+        } else if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc) {
+            repo = argv[++i];
+        } else if (strcmp(argv[i], "--github") == 0 && i + 1 < argc) {
+            github = argv[++i];
+        } else if (strcmp(argv[i], "--pr") == 0 && i + 1 < argc) {
+            pr_num = argv[++i];
+        } else if (strcmp(argv[i], "--path") == 0 && i + 1 < argc) {
+            log_path = argv[++i];
+        } else if (strcmp(argv[i], "--match") == 0 && i + 1 < argc) {
+            log_match = argv[++i];
         } else if (strcmp(argv[i], "--transition") == 0 && i + 1 < argc) {
             transition = argv[++i];
         } else if (strcmp(argv[i], "--transition-ms") == 0 && i + 1 < argc) {
@@ -600,7 +621,7 @@ int cli_run(int argc, char **argv) {
     }
     if (strcmp(cmd, "run") == 0) {
         if (!positional) return http_call(host, port, token, "GET", "/run", NULL, NULL, 0);
-        char path[512], enc[320];
+        char path[1024], enc[512];
         url_enc(positional, enc, sizeof(enc));
         int n = snprintf(path, sizeof(path), "/run?app=%s", enc);
         if (city && n > 0 && (size_t)n < sizeof(path)) {
@@ -621,6 +642,16 @@ int cli_run(int argc, char **argv) {
         if (lon && n > 0 && (size_t)n < sizeof(path)) {
             url_enc(lon, enc, sizeof(enc));
             n += snprintf(path + n, sizeof(path) - (size_t)n, "&lon=%s", enc);
+        }
+        const struct { const char *k; const char *v; } extra[] = {
+            {"targets", targets}, {"ics", ics}, {"repo", repo}, {"github", github},
+            {"pr", pr_num}, {"path", log_path}, {"match", log_match},
+        };
+        for (size_t ei = 0; ei < sizeof(extra) / sizeof(extra[0]); ei++) {
+            if (extra[ei].v && n > 0 && (size_t)n < sizeof(path)) {
+                url_enc(extra[ei].v, enc, sizeof(enc));
+                n += snprintf(path + n, sizeof(path) - (size_t)n, "&%s=%s", extra[ei].k, enc);
+            }
         }
         if (n < 0 || (size_t)n >= sizeof(path)) {
             fprintf(stderr, "markee run: arguments too long\n");

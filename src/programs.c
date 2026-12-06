@@ -1,4 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 
 #include "programs.h"
 
@@ -6,7 +9,11 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <math.h>
+#include <net/if.h>
+#include <netdb.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
@@ -16,10 +23,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
 
 #include "lauxlib.h"
 #include "lua.h"
@@ -39,12 +51,17 @@ extern char **environ;
 #define LUA_HTTP_MAX_PARAMS 24
 
 static const char *const PROGRAM_NAMES[MARKEE_PROG_COUNT] = {
-    "demo", "clock", "weather", "life", "shapes", "jump", "pomodoro", "sky",
+    "demo", "clock", "weather", "life", "shapes", "plasma", "jump", "pomodoro",
+    "sky", "sysmon", "carousel", "now_playing", "uptime", "next_meeting",
+    "git_watch", "pr_watch", "log_watch",
 };
 
 static const char *const PROGRAM_TITLES[MARKEE_PROG_COUNT] = {
     "Demo Animation", "LED Clock", "Weather", "Game of Life",
-    "Random Shapes", "Jump Game", "Pomodoro Timer", "Sun & Moon",
+    "Random Shapes", "Plasma", "Jump Game", "Pomodoro Timer",
+    "Sun & Moon", "System Monitor", "Carousel", "Now Playing",
+    "Uptime Monitor", "Next Meeting", "Git Watcher", "PR Watcher",
+    "Log Watcher",
 };
 
 typedef struct {
@@ -53,14 +70,23 @@ typedef struct {
 } BuiltinLuaSource;
 
 static const BuiltinLuaSource BUILTIN_LUA[MARKEE_PROG_COUNT] = {
-    [MARKEE_PROG_DEMO]     = {NULL, 0},
-    [MARKEE_PROG_CLOCK]    = {LUA_PROG_CLOCK, sizeof(LUA_PROG_CLOCK) - 1},
-    [MARKEE_PROG_WEATHER]  = {LUA_PROG_WEATHER, sizeof(LUA_PROG_WEATHER) - 1},
-    [MARKEE_PROG_LIFE]     = {LUA_PROG_LIFE, sizeof(LUA_PROG_LIFE) - 1},
-    [MARKEE_PROG_SHAPES]   = {LUA_PROG_SHAPES, sizeof(LUA_PROG_SHAPES) - 1},
-    [MARKEE_PROG_JUMP]     = {LUA_PROG_JUMP, sizeof(LUA_PROG_JUMP) - 1},
-    [MARKEE_PROG_POMODORO] = {LUA_PROG_POMODORO, sizeof(LUA_PROG_POMODORO) - 1},
-    [MARKEE_PROG_SKY]      = {LUA_PROG_SKY, sizeof(LUA_PROG_SKY) - 1},
+    [MARKEE_PROG_DEMO]         = {NULL, 0},
+    [MARKEE_PROG_CLOCK]        = {LUA_PROG_CLOCK, sizeof(LUA_PROG_CLOCK) - 1},
+    [MARKEE_PROG_WEATHER]      = {LUA_PROG_WEATHER, sizeof(LUA_PROG_WEATHER) - 1},
+    [MARKEE_PROG_LIFE]         = {LUA_PROG_LIFE, sizeof(LUA_PROG_LIFE) - 1},
+    [MARKEE_PROG_SHAPES]       = {LUA_PROG_SHAPES, sizeof(LUA_PROG_SHAPES) - 1},
+    [MARKEE_PROG_PLASMA]       = {LUA_PROG_PLASMA, sizeof(LUA_PROG_PLASMA) - 1},
+    [MARKEE_PROG_JUMP]         = {LUA_PROG_JUMP, sizeof(LUA_PROG_JUMP) - 1},
+    [MARKEE_PROG_POMODORO]     = {LUA_PROG_POMODORO, sizeof(LUA_PROG_POMODORO) - 1},
+    [MARKEE_PROG_SKY]          = {LUA_PROG_SKY, sizeof(LUA_PROG_SKY) - 1},
+    [MARKEE_PROG_SYSMON]       = {LUA_PROG_SYSMON, sizeof(LUA_PROG_SYSMON) - 1},
+    [MARKEE_PROG_CAROUSEL]     = {LUA_PROG_CAROUSEL, sizeof(LUA_PROG_CAROUSEL) - 1},
+    [MARKEE_PROG_NOW_PLAYING]  = {LUA_PROG_NOW_PLAYING, sizeof(LUA_PROG_NOW_PLAYING) - 1},
+    [MARKEE_PROG_UPTIME]       = {LUA_PROG_UPTIME, sizeof(LUA_PROG_UPTIME) - 1},
+    [MARKEE_PROG_NEXT_MEETING] = {LUA_PROG_NEXT_MEETING, sizeof(LUA_PROG_NEXT_MEETING) - 1},
+    [MARKEE_PROG_GIT_WATCH]    = {LUA_PROG_GIT_WATCH, sizeof(LUA_PROG_GIT_WATCH) - 1},
+    [MARKEE_PROG_PR_WATCH]     = {LUA_PROG_PR_WATCH, sizeof(LUA_PROG_PR_WATCH) - 1},
+    [MARKEE_PROG_LOG_WATCH]    = {LUA_PROG_LOG_WATCH, sizeof(LUA_PROG_LOG_WATCH) - 1},
 };
 
 /* Lock order:
@@ -511,6 +537,12 @@ typedef struct {
     size_t frame_bytes;
     uint64_t last_event_id;
     size_t mem_used;
+    bool has_prev_cpu;
+    uint64_t prev_cpu_total;
+    uint64_t prev_cpu_idle;
+    bool has_prev_net;
+    uint64_t prev_net_bytes;
+    double prev_net_time;
 } LuaRunCtx;
 
 static LuaRunCtx *lua_get_ctx(lua_State *L) {
@@ -610,11 +642,27 @@ static bool valid_printable(const char *s, size_t max_len) {
     return true;
 }
 
-static char *run_curl(LuaRunCtx *ctx, char *const argv[], const char **out_err) {
+static bool valid_http_or_https_url(const char *u) {
+    if (!u) return false;
+    bool ok = (strncmp(u, "https://", 8) == 0 && u[8] != '\0') ||
+              (strncmp(u, "http://", 7) == 0 && u[7] != '\0');
+    if (!ok) return false;
+    size_t len = strlen(u);
+    if (len > 512) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)u[i];
+        if (c <= 0x20 || c >= 0x7f) return false;
+    }
+    return true;
+}
+
+static char *run_process(LuaRunCtx *ctx, const char *prog, char *const argv[],
+                         bool require_zero, int *out_exit_code, const char **out_err) {
+    if (out_exit_code) *out_exit_code = -1;
     *out_err = NULL;
     int fds[2];
     if (pipe(fds) != 0) {
-        *out_err = "offline";
+        *out_err = "pipe_failed";
         return NULL;
     }
     (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
@@ -629,14 +677,14 @@ static char *run_curl(LuaRunCtx *ctx, char *const argv[], const char **out_err) 
     pid_t pid = 0;
     pthread_mutex_lock(&g_lock);
     bool stopped = atomic_load_explicit(&g_stop_flag, memory_order_relaxed) || ctx->gen != g_gen;
-    int rc = stopped ? ECANCELED : posix_spawnp(&pid, "curl", &fa, NULL, argv, environ);
+    int rc = stopped ? ECANCELED : posix_spawnp(&pid, prog, &fa, NULL, argv, environ);
     if (rc == 0) g_child_pid = pid;
     pthread_mutex_unlock(&g_lock);
     posix_spawn_file_actions_destroy(&fa);
     close(fds[1]);
     if (rc != 0) {
         close(fds[0]);
-        *out_err = (rc == ECANCELED) ? "cancelled" : "no_curl";
+        *out_err = (rc == ECANCELED) ? "cancelled" : "spawn_failed";
         return NULL;
     }
 
@@ -673,13 +721,26 @@ static char *run_curl(LuaRunCtx *ctx, char *const argv[], const char **out_err) 
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
-    if (!ok || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (out_exit_code) *out_exit_code = code;
+    if (!ok || was_stopped || (require_zero && code != 0)) {
         free(out);
-        *out_err = was_stopped ? "cancelled" : "offline";
+        *out_err = was_stopped ? "cancelled" : "failed";
         return NULL;
     }
     out[len] = '\0';
     return out;
+}
+
+static char *run_curl(LuaRunCtx *ctx, char *const argv[], const char **out_err) {
+    const char *perr = NULL;
+    char *body = run_process(ctx, "curl", argv, true, NULL, &perr);
+    if (!body) {
+        if (perr && strcmp(perr, "spawn_failed") == 0) *out_err = "no_curl";
+        else if (perr && strcmp(perr, "cancelled") == 0) *out_err = "cancelled";
+        else *out_err = "offline";
+    }
+    return body;
 }
 
 /* ---- Lua `markee.*` host functions ---- */
@@ -900,7 +961,7 @@ static int l_markee_melody(lua_State *L) {
 
 static int l_markee_config(lua_State *L) {
     LuaRunCtx *ctx = lua_get_ctx(L);
-    lua_createtable(L, 0, 5);
+    lua_createtable(L, 0, 13);
     lua_pushstring(L, ctx->opts.weather_city);
     lua_setfield(L, -2, "weather_city");
     lua_pushboolean(L, ctx->opts.weather_fahrenheit ? 1 : 0);
@@ -913,7 +974,518 @@ static int l_markee_config(lua_State *L) {
         lua_pushnumber(L, ctx->opts.sky_lon);
         lua_setfield(L, -2, "sky_lon");
     }
+    lua_pushstring(L, ctx->opts.uptime_targets);
+    lua_setfield(L, -2, "uptime_targets");
+    lua_pushstring(L, ctx->opts.meeting_ics);
+    lua_setfield(L, -2, "meeting_ics");
+    lua_pushstring(L, ctx->opts.git_repo);
+    lua_setfield(L, -2, "git_repo");
+    lua_pushstring(L, ctx->opts.git_github);
+    lua_setfield(L, -2, "git_github");
+    lua_pushstring(L, ctx->opts.pr_repo);
+    lua_setfield(L, -2, "pr_repo");
+    lua_pushstring(L, ctx->opts.pr_number);
+    lua_setfield(L, -2, "pr_number");
+    lua_pushstring(L, ctx->opts.log_path);
+    lua_setfield(L, -2, "log_path");
+    lua_pushstring(L, ctx->opts.log_match);
+    lua_setfield(L, -2, "log_match");
     return 1;
+}
+
+static int l_markee_platform(lua_State *L) {
+#ifdef __APPLE__
+    lua_pushstring(L, "macos");
+#else
+    lua_pushstring(L, "linux");
+#endif
+    return 1;
+}
+
+static int l_markee_notify(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+    if (!ctx_still_running(ctx)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    lua_getfield(L, 1, "text");
+    const char *text = luaL_optstring(L, -1, "");
+    lua_getfield(L, 1, "color");
+    const char *color = luaL_optstring(L, -1, "warmwhite");
+    lua_getfield(L, 1, "bg");
+    const char *bg = luaL_optstring(L, -1, "#000000");
+    lua_getfield(L, 1, "border");
+    const char *border = lua_isstring(L, -1) ? lua_tostring(L, -1) : NULL;
+    lua_getfield(L, 1, "font");
+    const char *font = luaL_optstring(L, -1, "6x8");
+    lua_getfield(L, 1, "ttl");
+    double ttl = luaL_optnumber(L, -1, 4.0);
+    lua_getfield(L, 1, "sound");
+    const char *sound = lua_isstring(L, -1) ? lua_tostring(L, -1) : NULL;
+    lua_getfield(L, 1, "scroll");
+    bool scroll = lua_toboolean(L, -1) != 0;
+    lua_getfield(L, 1, "speed");
+    double speed = luaL_optnumber(L, -1, 30.0);
+
+    if (ttl < 0.2) ttl = 0.2;
+    if (ttl > 30.0) ttl = 30.0;
+    if (speed < 5.0) speed = 5.0;
+    if (speed > 120.0) speed = 120.0;
+
+    char etext[512], ecolor[64], ebg[64], efont[32], eborder[64];
+    json_escape(text, etext, sizeof(etext));
+    json_escape(color, ecolor, sizeof(ecolor));
+    json_escape(bg, ebg, sizeof(ebg));
+    json_escape(font, efont, sizeof(efont));
+    if (border && *border) json_escape(border, eborder, sizeof(eborder));
+    else eborder[0] = '\0';
+
+    int w = ctx->disp->width;
+    int h = ctx->disp->height;
+    int y = (h >= 16) ? 4 : 1;
+    char json[1024];
+    int n = snprintf(json, sizeof(json), "[{\"op\":\"clear\",\"color\":\"%s\"}", ebg);
+    if (eborder[0] && n > 0 && (size_t)n < sizeof(json)) {
+        n += snprintf(json + n, sizeof(json) - (size_t)n,
+                      ",{\"op\":\"rect\",\"x\":0,\"y\":0,\"w\":%d,\"h\":%d,\"color\":\"%s\"}",
+                      w, h, eborder);
+    }
+    if (n > 0 && (size_t)n < sizeof(json)) {
+        if (scroll) {
+            n += snprintf(json + n, sizeof(json) - (size_t)n,
+                          ",{\"op\":\"text\",\"y\":%d,\"text\":\"%s\",\"color\":\"%s\","
+                          "\"font\":\"%s\",\"scroll\":true,\"speed\":%.1f,\"clip\":[2,1,%d,%d]}]",
+                          y, etext, ecolor, efont, speed, w > 4 ? w - 4 : w, h > 2 ? h - 2 : h);
+        } else {
+            n += snprintf(json + n, sizeof(json) - (size_t)n,
+                          ",{\"op\":\"text\",\"y\":%d,\"text\":\"%s\",\"color\":\"%s\","
+                          "\"font\":\"%s\",\"align\":\"center\"}]",
+                          y, etext, ecolor, efont);
+        }
+    }
+    char err[128] = {0};
+    bool ok = (n > 0 && (size_t)n < sizeof(json)) &&
+              draw_exec_json_ttl(ctx->disp, json, (size_t)n, ttl, NULL, err, sizeof(err));
+
+    if (ok && sound && *sound) {
+        pthread_mutex_lock(&g_lock);
+        MarkeeAudio *audio = g_audio;
+        pthread_mutex_unlock(&g_lock);
+        if (audio) {
+            int id = audio_parse_alert_id(sound);
+            if (id > 0) (void)audio_trigger(audio, id, 75);
+        }
+    }
+
+    lua_pop(L, 9);
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+static int l_markee_sys_stats(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    double cpu_pct = 0.0;
+    double mem_pct = 0.0;
+    double net_kbps = 0.0;
+
+#ifdef __APPLE__
+    /* CPU percentage from Mach host_statistics delta. */
+    host_cpu_load_info_data_t cpuinfo;
+    mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
+    if (host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&cpuinfo, &count) == KERN_SUCCESS) {
+        uint64_t total = (uint64_t)cpuinfo.cpu_ticks[CPU_STATE_USER] +
+                         (uint64_t)cpuinfo.cpu_ticks[CPU_STATE_SYSTEM] +
+                         (uint64_t)cpuinfo.cpu_ticks[CPU_STATE_IDLE] +
+                         (uint64_t)cpuinfo.cpu_ticks[CPU_STATE_NICE];
+        uint64_t idle = (uint64_t)cpuinfo.cpu_ticks[CPU_STATE_IDLE];
+        if (ctx->has_prev_cpu && total > ctx->prev_cpu_total) {
+            uint64_t dt = total - ctx->prev_cpu_total;
+            uint64_t di = idle >= ctx->prev_cpu_idle ? (idle - ctx->prev_cpu_idle) : 0;
+            cpu_pct = (double)(dt - di) * 100.0 / (double)dt;
+        } else {
+            double load[1] = {0.0};
+            long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+            if (ncpu < 1) ncpu = 1;
+            if (getloadavg(load, 1) == 1) cpu_pct = (load[0] / (double)ncpu) * 100.0;
+        }
+        ctx->prev_cpu_total = total;
+        ctx->prev_cpu_idle = idle;
+        ctx->has_prev_cpu = true;
+    }
+
+    /* Memory percentage from sysctl hw.memsize + Mach VM stats. */
+    uint64_t total_mem = 0;
+    size_t sz = sizeof(total_mem);
+    if (sysctlbyname("hw.memsize", &total_mem, &sz, NULL, 0) == 0 && total_mem > 0) {
+        vm_size_t page_size = 4096;
+        host_page_size(mach_host_self(), &page_size);
+        vm_statistics64_data_t vm;
+        mach_msg_type_number_t vmc = HOST_VM_INFO64_COUNT;
+        if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &vmc) == KERN_SUCCESS) {
+            uint64_t used_pages = (uint64_t)vm.active_count +
+                                  (uint64_t)vm.wire_count +
+                                  (uint64_t)vm.compressor_page_count;
+            mem_pct = (double)(used_pages * (uint64_t)page_size) * 100.0 / (double)total_mem;
+        }
+    }
+
+    /* Network throughput via getifaddrs() AF_LINK counters. */
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) == 0) {
+        uint64_t net_total = 0;
+        for (struct ifaddrs *ifa = ifap; ifa; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_LINK || !ifa->ifa_data) continue;
+            if (ifa->ifa_name && strncmp(ifa->ifa_name, "lo", 2) == 0) continue;
+            const struct if_data *d = (const struct if_data *)ifa->ifa_data;
+            net_total += (uint64_t)d->ifi_ibytes + (uint64_t)d->ifi_obytes;
+        }
+        freeifaddrs(ifap);
+        double now = monotonic_now();
+        if (ctx->has_prev_net && now > ctx->prev_net_time && net_total >= ctx->prev_net_bytes) {
+            net_kbps = ((double)(net_total - ctx->prev_net_bytes) / 1024.0) / (now - ctx->prev_net_time);
+        }
+        ctx->prev_net_bytes = net_total;
+        ctx->prev_net_time = now;
+        ctx->has_prev_net = true;
+    }
+#else
+    /* Linux /proc/stat CPU delta. */
+    FILE *fp = fopen("/proc/stat", "r");
+    if (fp) {
+        char line[256];
+        if (fgets(line, (int)sizeof(line), fp)) {
+            unsigned long long u = 0, ni = 0, s = 0, id = 0, io = 0, irq = 0, sirq = 0, st = 0;
+            if (sscanf(line, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+                       &u, &ni, &s, &id, &io, &irq, &sirq, &st) >= 4) {
+                uint64_t total = (uint64_t)(u + ni + s + id + io + irq + sirq + st);
+                uint64_t idle = (uint64_t)(id + io);
+                if (ctx->has_prev_cpu && total > ctx->prev_cpu_total) {
+                    uint64_t dt = total - ctx->prev_cpu_total;
+                    uint64_t di = idle >= ctx->prev_cpu_idle ? (idle - ctx->prev_cpu_idle) : 0;
+                    cpu_pct = (double)(dt - di) * 100.0 / (double)dt;
+                }
+                ctx->prev_cpu_total = total;
+                ctx->prev_cpu_idle = idle;
+                ctx->has_prev_cpu = true;
+            }
+        }
+        fclose(fp);
+    }
+
+    /* Linux /proc/meminfo. */
+    fp = fopen("/proc/meminfo", "r");
+    if (fp) {
+        char line[128];
+        unsigned long long mem_total = 0, mem_avail = 0, mem_free = 0;
+        while (fgets(line, (int)sizeof(line), fp)) {
+            unsigned long long v = 0;
+            if (sscanf(line, "MemTotal: %llu kB", &v) == 1) mem_total = v;
+            else if (sscanf(line, "MemAvailable: %llu kB", &v) == 1) mem_avail = v;
+            else if (sscanf(line, "MemFree: %llu kB", &v) == 1) mem_free = v;
+        }
+        fclose(fp);
+        if (mem_total > 0) {
+            unsigned long long av = mem_avail ? mem_avail : mem_free;
+            if (av <= mem_total) mem_pct = (double)(mem_total - av) * 100.0 / (double)mem_total;
+        }
+    }
+
+    /* Linux /proc/net/dev. */
+    fp = fopen("/proc/net/dev", "r");
+    if (fp) {
+        char line[256];
+        uint64_t net_total = 0;
+        int lineno = 0;
+        while (fgets(line, (int)sizeof(line), fp)) {
+            if (++lineno <= 2) continue;
+            char *colon = strchr(line, ':');
+            if (!colon) continue;
+            char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (strncmp(p, "lo:", 3) == 0) continue;
+            unsigned long long rx = 0, d1 = 0, d2 = 0, d3 = 0, d4 = 0, d5 = 0, d6 = 0, d7 = 0, tx = 0;
+            if (sscanf(colon + 1, "%llu %llu %llu %llu %llu %llu %llu %llu %llu",
+                       &rx, &d1, &d2, &d3, &d4, &d5, &d6, &d7, &tx) == 9) {
+                net_total += (uint64_t)(rx + tx);
+            }
+        }
+        fclose(fp);
+        double now = monotonic_now();
+        if (ctx->has_prev_net && now > ctx->prev_net_time && net_total >= ctx->prev_net_bytes) {
+            net_kbps = ((double)(net_total - ctx->prev_net_bytes) / 1024.0) / (now - ctx->prev_net_time);
+        }
+        ctx->prev_net_bytes = net_total;
+        ctx->prev_net_time = now;
+        ctx->has_prev_net = true;
+    }
+#endif
+
+    if (cpu_pct < 0.0) cpu_pct = 0.0;
+    if (cpu_pct > 100.0) cpu_pct = 100.0;
+    if (mem_pct < 0.0) mem_pct = 0.0;
+    if (mem_pct > 100.0) mem_pct = 100.0;
+    if (net_kbps < 0.0) net_kbps = 0.0;
+
+    lua_createtable(L, 0, 3);
+    lua_pushnumber(L, cpu_pct);
+    lua_setfield(L, -2, "cpu");
+    lua_pushnumber(L, mem_pct);
+    lua_setfield(L, -2, "mem");
+    lua_pushnumber(L, net_kbps);
+    lua_setfield(L, -2, "net_kbps");
+    return 1;
+}
+
+static int l_markee_tcp_probe(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    const char *host = luaL_checkstring(L, 1);
+    lua_Integer port = luaL_checkinteger(L, 2);
+    double timeout = luaL_optnumber(L, 3, 5.0);
+    if (port < 1 || port > 65535 || !valid_printable(host, 255)) {
+        lua_pushboolean(L, 0);
+        lua_pushnumber(L, 0.0);
+        lua_pushstring(L, "invalid_target");
+        return 3;
+    }
+    if (timeout < 0.1) timeout = 0.1;
+    if (timeout > 15.0) timeout = 15.0;
+
+    char pstr[16];
+    snprintf(pstr, sizeof(pstr), "%lld", (long long)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+
+    double t0 = monotonic_now();
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(host, pstr, &hints, &res) != 0 || !res) {
+        lua_pushboolean(L, 0);
+        lua_pushnumber(L, (monotonic_now() - t0) * 1000.0);
+        lua_pushstring(L, "dns_failed");
+        return 3;
+    }
+
+    bool ok = false;
+    const char *detail = "refused";
+    for (struct addrinfo *ai = res; ai && ctx_still_running(ctx); ai = ai->ai_next) {
+        int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        int rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (rc == 0) {
+            ok = true;
+            detail = "open";
+            close(fd);
+            break;
+        }
+        if (errno == EINPROGRESS) {
+            double deadline = t0 + timeout;
+            while (ctx_still_running(ctx)) {
+                double rem = deadline - monotonic_now();
+                if (rem <= 0.0) {
+                    detail = "timeout";
+                    break;
+                }
+                int wait_ms = (int)(rem * 1000.0);
+                if (wait_ms > 100) wait_ms = 100;
+                if (wait_ms < 1) wait_ms = 1;
+                struct pollfd pfd = {.fd = fd, .events = POLLOUT};
+                int pr = poll(&pfd, 1, wait_ms);
+                if (pr > 0) {
+                    int err = 0;
+                    socklen_t elen = sizeof(err);
+                    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) {
+                        ok = true;
+                        detail = "open";
+                    }
+                    break;
+                }
+                if (pr < 0 && errno != EINTR) break;
+            }
+        }
+        close(fd);
+        if (ok) break;
+    }
+    freeaddrinfo(res);
+    lua_pushboolean(L, ok ? 1 : 0);
+    lua_pushnumber(L, (monotonic_now() - t0) * 1000.0);
+    lua_pushstring(L, detail);
+    return 3;
+}
+
+static int l_markee_http_probe(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    const char *url = luaL_checkstring(L, 1);
+    double timeout = luaL_optnumber(L, 2, 5.0);
+    if (!valid_http_or_https_url(url)) {
+        lua_pushboolean(L, 0);
+        lua_pushnumber(L, 0.0);
+        lua_pushstring(L, "invalid_url");
+        return 3;
+    }
+    if (timeout < 0.5) timeout = 0.5;
+    if (timeout > 15.0) timeout = 15.0;
+
+    char tbuf[16];
+    snprintf(tbuf, sizeof(tbuf), "%.1f", timeout);
+    char *argv[] = {"curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}",
+                    "--proto", "=http,https", "--max-time", tbuf, "-A", "markee",
+                    (char *)url, NULL};
+    double t0 = monotonic_now();
+    int code = -1;
+    const char *err = NULL;
+    char *out = run_process(ctx, "curl", argv, false, &code, &err);
+    double ms = (monotonic_now() - t0) * 1000.0;
+    if (!out) {
+        lua_pushboolean(L, 0);
+        lua_pushnumber(L, ms);
+        lua_pushstring(L, err ? err : "offline");
+        return 3;
+    }
+    int status = atoi(out);
+    free(out);
+    bool up = (code == 0 && status >= 200 && status < 400);
+    char detail[32];
+    if (status > 0) snprintf(detail, sizeof(detail), "HTTP %d", status);
+    else snprintf(detail, sizeof(detail), "offline");
+    lua_pushboolean(L, up ? 1 : 0);
+    lua_pushnumber(L, ms);
+    lua_pushstring(L, detail);
+    return 3;
+}
+
+static int l_markee_read_file(lua_State *L) {
+    const char *raw_path = luaL_checkstring(L, 1);
+    lua_Integer offset = luaL_optinteger(L, 2, 0);
+    lua_Integer max_bytes = luaL_optinteger(L, 3, (lua_Integer)LUA_HTTP_MAX_REPLY);
+    if (max_bytes < 0) max_bytes = 0;
+    if ((size_t)max_bytes > LUA_HTTP_MAX_REPLY) max_bytes = (lua_Integer)LUA_HTTP_MAX_REPLY;
+
+    char path[512];
+    if (raw_path[0] == '~' && (raw_path[1] == '/' || raw_path[1] == '\0')) {
+        const char *home = getenv("HOME");
+        if (!home || !*home) {
+            lua_pushnil(L);
+            lua_pushstring(L, "no_home");
+            return 2;
+        }
+        int n = snprintf(path, sizeof(path), "%s%s", home, raw_path + 1);
+        if (n <= 0 || (size_t)n >= sizeof(path)) {
+            lua_pushnil(L);
+            lua_pushstring(L, "path_too_long");
+            return 2;
+        }
+    } else {
+        int n = snprintf(path, sizeof(path), "%s", raw_path);
+        if (n <= 0 || (size_t)n >= sizeof(path)) {
+            lua_pushnil(L);
+            lua_pushstring(L, "path_too_long");
+            return 2;
+        }
+    }
+
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        lua_pushnil(L);
+        lua_pushstring(L, "not_found");
+        return 2;
+    }
+    lua_Integer fsize = (lua_Integer)st.st_size;
+    lua_Integer ino = (lua_Integer)st.st_ino;
+    if (offset < 0) offset = 0;
+    if (offset >= fsize || max_bytes == 0) {
+        lua_pushlstring(L, "", 0);
+        lua_pushinteger(L, fsize);
+        lua_pushinteger(L, ino);
+        return 3;
+    }
+
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        lua_pushnil(L);
+        lua_pushstring(L, "open_failed");
+        return 2;
+    }
+    if (offset > 0 && fseeko(fp, (off_t)offset, SEEK_SET) != 0) {
+        fclose(fp);
+        lua_pushnil(L);
+        lua_pushstring(L, "seek_failed");
+        return 2;
+    }
+    size_t want = (size_t)(fsize - offset);
+    if (want > (size_t)max_bytes) want = (size_t)max_bytes;
+    char *buf = malloc(want ? want : 1);
+    if (!buf) {
+        fclose(fp);
+        lua_pushnil(L);
+        lua_pushstring(L, "oom");
+        return 2;
+    }
+    size_t got = want > 0 ? fread(buf, 1, want, fp) : 0;
+    fclose(fp);
+    lua_pushlstring(L, buf, got);
+    free(buf);
+    lua_pushinteger(L, fsize);
+    lua_pushinteger(L, ino);
+    return 3;
+}
+
+static bool exec_tool_allowed(const char *tool) {
+    return tool && (strcmp(tool, "git") == 0 || strcmp(tool, "gh") == 0 ||
+                    strcmp(tool, "osascript") == 0 || strcmp(tool, "playerctl") == 0);
+}
+
+static int l_markee_exec(lua_State *L) {
+    LuaRunCtx *ctx = lua_get_ctx(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_Integer n = (lua_Integer)luaL_len(L, 1);
+    if (n < 1 || n > 24) {
+        lua_pushnil(L);
+        lua_pushstring(L, "invalid_argv");
+        return 2;
+    }
+    char *argv[25];
+    for (lua_Integer i = 1; i <= n; i++) {
+        lua_rawgeti(L, 1, i);
+        if (lua_type(L, -1) != LUA_TSTRING) {
+            lua_pop(L, 1);
+            lua_pushnil(L);
+            lua_pushstring(L, "invalid_arg");
+            return 2;
+        }
+        size_t len = 0;
+        const char *s = lua_tolstring(L, -1, &len);
+        if (!s || len > 2048 || strlen(s) != len) {
+            lua_pop(L, 1);
+            lua_pushnil(L);
+            lua_pushstring(L, "invalid_arg");
+            return 2;
+        }
+        argv[i - 1] = (char *)s;
+        lua_pop(L, 1);
+    }
+    argv[n] = NULL;
+    if (!exec_tool_allowed(argv[0])) {
+        lua_pushnil(L);
+        lua_pushstring(L, "disallowed");
+        return 2;
+    }
+    int code = -1;
+    const char *err = NULL;
+    char *out = run_process(ctx, argv[0], argv, false, &code, &err);
+    if (!out) {
+        lua_pushnil(L);
+        lua_pushstring(L, err ? err : "failed");
+        return 2;
+    }
+    lua_pushstring(L, out);
+    lua_pushinteger(L, code);
+    free(out);
+    return 2;
 }
 
 static int l_markee_http_get(lua_State *L) {
@@ -1143,8 +1715,15 @@ static void lua_open_sandbox(lua_State *L, LuaRunCtx *ctx) {
         {"events",      l_markee_events},
         {"sound",       l_markee_sound},
         {"melody",      l_markee_melody},
+        {"notify",      l_markee_notify},
         {"config",      l_markee_config},
+        {"platform",    l_markee_platform},
+        {"sys_stats",   l_markee_sys_stats},
         {"http_get",    l_markee_http_get},
+        {"http_probe",  l_markee_http_probe},
+        {"tcp_probe",   l_markee_tcp_probe},
+        {"read_file",   l_markee_read_file},
+        {"exec",        l_markee_exec},
         {"json_decode", l_markee_json_decode},
         {"hsv",         l_markee_hsv},
         {"hsv_hex",     l_markee_hsv_hex},

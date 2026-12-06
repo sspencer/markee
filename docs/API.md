@@ -114,7 +114,7 @@ curl -o capture.png http://127.0.0.1:7433/frame
 | | `DELETE` | [`/monochrome`](#delete-monochrome) (`/mono`) | Disable the monochrome tint filter |
 | | `POST` | [`/demo`](#post-demo) | Turn the built-in demo animation on or off |
 | | `GET` | [`/run`](#get-run) | List built-in programs and which one is running |
-| | `POST` | [`/run`](#post-run) | Run a built-in Lua program (`demo`, `clock`, `weather`, `life`, `shapes`, `jump`, `pomodoro`, `sky`) or a user Lua script |
+| | `POST` | [`/run`](#post-run) | Run any built-in Lua applet (`demo`, `clock`, `weather`, `life`, `shapes`, `plasma`, `jump`, `pomodoro`, `sky`, `sysmon`, `carousel`, `now_playing`, `uptime`, `next_meeting`, `git_watch`, `pr_watch`, `log_watch`) or a user Lua script |
 | **Alerts** | `GET` | [`/alert`](#get-alert) (`/alerts`, `/api/alert`, `/api/alerts`) | List built-in alert sounds and audio status |
 | | `POST` | [`/alert`](#post-alert), `/alert/<id\|name>` (`/api/alert`) | Play one of the 3 gentle alert sounds or a custom `melody` |
 | **Events** | `GET` | [`/events`](#get-events) (`/api/events`) | Poll or stream (SSE) display click, bezel button, and frame update events |
@@ -897,7 +897,7 @@ curl -X POST "http://127.0.0.1:7433/demo?enabled=0"
 Lists the built-in programs, any user `.lua` scripts in `~/.config/markee/scripts/`, and the one that is running (`null` if none).
 
 ```json
-{"running":"clock","apps":["demo","clock","weather","life","shapes","jump","pomodoro","sky"],"scripts":[]}
+{"running":"clock","apps":["demo","clock","weather","life","shapes","plasma","jump","pomodoro","sky","sysmon","carousel","now_playing","uptime","next_meeting","git_watch","pr_watch","log_watch"],"scripts":[]}
 ```
 
 ### POST /run
@@ -913,25 +913,40 @@ Runs a built-in program or user Lua script in place of whatever is shown. All bu
 | `weather` | Current conditions, temperature, 12-hour sparkline and rain bars from [Open-Meteo](https://open-meteo.com) (`examples/lua/weather.lua`; uses system `curl`) |
 | `life` | Conway's Game of Life with aging color trails and auto-resow (`examples/lua/life.lua`). Click to re-seed |
 | `shapes` | Vivid randomly placed rectangles, rounded rects, and ovals (`examples/lua/shapes.lua`). Click to clear |
+| `plasma` | Smooth 30 Hz 24-bit RGB plasma animation (`examples/lua/plasma.lua`) |
 | `jump` | One-button runner game at 30 FPS (`examples/lua/jump.lua`). Press Space/Enter or click to jump |
 | `pomodoro` | Focus / Pomodoro timer (`examples/lua/pomodoro.lua`) with icons, cycle dots, chimes, and click-to-skip |
 | `sky` | Tonight's moon phase, sunrise/sunset, day length, and daylight bar (`examples/lua/sky.lua`) |
+| `sysmon` | Live CPU sparkline, memory bar, and network throughput (`examples/lua/sysmon.lua`) |
+| `carousel` | Rotating status cards (clock, date, sys, git, weather) with Space/click advance (`examples/lua/carousel.lua`) |
+| `now_playing` | Spotify/Apple Music (macOS) or `playerctl` (Linux) track display with clickable play/pause & next controls (`examples/lua/now_playing.lua`) |
+| `uptime` | HTTP/HTTPS and TCP `host:port` uptime checks with strip & change notifications (`examples/lua/uptime.lua`) |
+| `next_meeting` | Next meeting from an `.ics` file or URL with countdown, 2-min bell, and start chime (`examples/lua/next_meeting.lua`) |
+| `git_watch` | Local git branch/dirty monitor or GitHub Actions CI watcher (`examples/lua/git_watch.lua`) |
+| `pr_watch` | GitHub PR review & CI check strip via `gh` CLI (`examples/lua/pr_watch.lua`) |
+| `log_watch` | Log file tailer (survives rotation/truncation) flashing matching lines (`examples/lua/log_watch.lua`) |
 | `<script>` | Any `<script>.lua` file in `$XDG_CONFIG_HOME/markee/scripts/` (or `~/.config/markee/scripts/`) |
 
 | Parameter | Values | Default |
 |---|---|---|
 | `app` | Built-in program name or user script stem (required) | — |
-| `city` | City name for `weather` (and `sky` fallback), at most 95 printable characters | `weather_city` in `config.ini` |
+| `city` | City name for `weather` (and `sky`/`carousel` fallback), at most 95 printable characters | `weather_city` in `config.ini` |
 | `units` | `c` or `f` (also `celsius`, `fahrenheit`) | `weather_units` in `config.ini`, else `c` |
 | `24h` | `1`/`true` for a 24-hour clock, `0`/`false` for 12-hour | `clock_24h` in `config.ini`, else 12-hour |
 | `lat`, `lon` | Coordinates for `sky` (`lat` in `-90..90`, `lon` in `-180..180`; pass both) | `sky_lat`/`sky_lon` in `config.ini` |
+| `targets` | Comma-separated `URL` or `host:port` (optional `NAME=...`) for `uptime` | `uptime_targets` in `config.ini` |
+| `ics` | Path or `https://`/`webcal://` URL for `next_meeting` | `meeting_ics` in `config.ini` |
+| `repo` | Local git repo path (`git_watch`/`carousel`) or `owner/repo` (`pr_watch`) | `git_repo`/`pr_repo` in `config.ini` |
+| `github` | GitHub `owner/repo` for Actions in `git_watch` | `git_github` in `config.ini` |
+| `pr` | PR number or branch for `pr_watch` | `pr_number` in `config.ini` |
+| `path`, `match` | Log file path and optional Lua match pattern for `log_watch` | `log_path`/`log_match` in `config.ini` |
 
 With no city, `weather` shows `SET CITY`. While it fetches it shows `LOADING`. It can also show `CITY NOT FOUND`, `OFFLINE` or `NEEDS CURL`. An unknown `app` or a bad parameter returns `400`.
 
 ```bash
 curl -X POST "http://127.0.0.1:7433/run?app=weather&city=Portland&units=f"
 curl -X POST "http://127.0.0.1:7433/run?app=sky&lat=45.52&lon=-122.68"
-curl -X POST "http://127.0.0.1:7433/run?app=life"
+curl -X POST "http://127.0.0.1:7433/run?app=sysmon"
 ```
 
 ```json
@@ -946,12 +961,18 @@ Custom `.lua` scripts placed in `~/.config/markee/scripts/` (or opened via **Run
 * `markee.draw(ops)` — table of `/draw` op objects (or JSON string)
 * `markee.frame(rgb_bytes)` — raw `w * h * 3` RGB24 byte string
 * `markee.clear([color])` — clear frame to black or a color string
+* `markee.notify(opts)` — transient notification banner (`{text, color, bg, border, ttl, sound, scroll, speed}`)
 * `markee.running()` / `markee.sleep(sec)` — interruptible lifecycle loop
 * `markee.events([timeout_sec])` — returns `{ {id, type, x, y, detail}, ... }`
 * `markee.sound(name [, vol])` / `markee.melody(notes [, vol])` — play audio alerts
 * `markee.now()` / `markee.wall_time()` — monotonic seconds / realtime `(sec, nsec)`
-* `markee.config()` — `{ weather_city, weather_fahrenheit, clock_24h, sky_lat, sky_lon }`
-* `markee.http_get(https_url [, params])` / `markee.json_decode(str)` — HTTPS GET via `curl` & JSON decoding
+* `markee.platform()` — `"macos"` or `"linux"`
+* `markee.sys_stats()` — `{ cpu, mem, net_kbps }`
+* `markee.config()` — active `[programs]` options from `config.ini` and `/run` query params
+* `markee.http_get(https_url [, params])` / `markee.http_probe(url [, timeout])` / `markee.tcp_probe(host, port [, timeout])`
+* `markee.read_file(path [, offset, max_bytes])` → `data, size, inode` (read-only)
+* `markee.exec(argv)` — run allowlisted local tools (`git`, `gh`, `osascript`, `playerctl`) without a shell
+* `markee.json_decode(str)` — JSON decoder
 * `markee.hsv(h, s, v)` / `markee.hsv_hex(h, s, v)` — HSV (0..1) color helpers
 
 Add `-- title: My Widget` in the first few lines of a user script to customize its label in the **Run** menu.
@@ -1159,7 +1180,7 @@ for n in range(600):                                    # ~10 seconds
     time.sleep(max(0, t0 + (n + 1) / 60 - time.monotonic()))
 ```
 
-See [`examples/demo.py`](../examples/demo.py) for a complete example that discovers resolution from `/info`, uploads and reads back a PNG, and streams a 60 FPS plasma animation.
+See [`examples/lua/plasma.lua`](../examples/lua/plasma.lua) for the built-in plasma animation, and [`examples/clients/`](../examples/clients/README.md) for zero-dependency HTTP client examples in Node.js, Python, Go, and Ruby.
 
 ### Upload a PNG rendered with Pillow
 

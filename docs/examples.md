@@ -1,17 +1,17 @@
 # Examples
 
-Every script in [`examples/`](../examples) is plain Python 3 with no dependencies outside the standard library. Start markee first (`./markee`), then run any of them from the repository root. The Claude Code and Antigravity hooks are the exception: they are built into the `markee` binary (see [Built-in agent hooks](#built-in-agent-hooks)).
+All 16 display applets in [`examples/lua/`](../examples/lua) run directly inside `markee` on its embedded **Lua 5.4** runtime — start any of them from the native **Run** menu, `markee run <app>`, or `POST /run?app=<app>`, with no Python required. The Claude Code and Antigravity hooks are also built directly into the `markee` binary (see [Built-in agent hooks](#built-in-agent-hooks)).
 
-All scripts except `demo.py` find markee through `--url` (or the `MARKEE_URL` environment variable, or `MARKEE_HOST` + `MARKEE_PORT`; the default is `http://127.0.0.1:7433`) and take `--token` (or `MARKEE_TOKEN`) when markee runs with `--token`. They read the display size from `GET /info`, so they adapt to any `--resolution`; the layouts are designed for 72×16. Run any script with `--help` for every option.
+For external scripting over HTTP from Node.js, Python, Go, or Ruby, see [`examples/clients/`](../examples/clients/README.md). Standalone external bridges (`run.py`, `notify_bridge.py`, `mcp_server.py`) remain in [`examples/`](../examples).
 
 The screenshots are 72×16 frames read back from markee with `GET /frame?format=raw`.
 
 | | |
 |---|---|
 | **Agent hooks (built in)** | [markee claude-hook](#markee-claude-hook) · [markee antigravity-hook](#markee-antigravity-hook) |
-| **Status and alerts** | [markee-status skill](#skillsmarkee-status) · [run](#runpy) · [git_watch](#git_watchpy) · [pr_watch](#pr_watchpy) · [uptime](#uptimepy) · [log_watch](#log_watchpy) · [notify_bridge](#notify_bridgepy) · [mcp_server](#mcp_serverpy) |
-| **Everyday info** | [led_clock](#led_clockpy) · [weather](#weatherpy) · [sky](#skypy) · [next_meeting](#next_meetingpy) · [pomodoro](#pomodoropy) · [now_playing](#now_playingpy) · [sysmon](#sysmonpy) · [carousel](#carouselpy) |
-| **Graphics and play** | [demo](#demopy) · [life](#lifepy) · [shapes](#shapespy) · [jump](#jumppy) · [ops.json](#opsjson) |
+| **Status and alerts** | [markee-status skill](#skillsmarkee-status) · [run](#runpy) · [git_watch](#git_watchlua) · [pr_watch](#pr_watchlua) · [uptime](#uptimelua) · [log_watch](#log_watchlua) · [notify_bridge](#notify_bridgepy) · [mcp_server](#mcp_serverpy) |
+| **Everyday info** | [clock](#clocklua) · [weather](#weatherlua) · [sky](#skylua) · [next_meeting](#next_meetinglua) · [pomodoro](#pomodorolua) · [now_playing](#now_playinglua) · [sysmon](#sysmonlua) · [carousel](#carousellua) |
+| **Graphics and play** | [plasma](#plasmalua) · [life](#lifelua) · [shapes](#shapeslua) · [jump](#jumplua) · [ops.json](#opsjson) |
 
 ---
 
@@ -66,8 +66,6 @@ echo '{"hook_event_name":"PostToolUse","cwd":"/src/myapp","session_id":"t","tool
 ```
 
 Add `--mute` for silent updates, `--label <name>` to identify the machine, `--discover` (or `MARKEE_HOST=auto`) for LAN discovery, `--speed <px/s>`, `--max-chars <n>`, or `--clear-after <sec>` (default `30`, `0` disables auto-clear on `Stop`). Run `markee claude-hook --help` for every option.
-
-[`examples/claude_hook.py`](../examples/claude_hook.py) is the original Python version, kept as a reference. It takes the same events and options (`python3 /path/to/markee/examples/claude_hook.py`).
 
 ### markee antigravity-hook
 
@@ -130,8 +128,6 @@ echo '{"hookEventName":"PostToolUse","cwd":"/src/myapp","conversationId":"t","to
 
 Add `--mute` for silent updates, `--label <name>` (or `MARKEE_LABEL` / `config.ini` `label`) to prefix the header with the computer name (`LABEL:PROJECT`), `--discover` (or `MARKEE_HOST=auto`) to auto-discover a LAN display broadcast with `markee --advertise`, `--speed <px/s>` to tune the single-pass scroll speed, `--max-chars <n>` to cap long lines, or `--clear-after <sec>` to change the `Stop` auto-clear delay (default `30`, `0` disables). Run `markee antigravity-hook --help` for every option.
 
-[`examples/antigravity_hook.py`](../examples/antigravity_hook.py) is the original Python version, kept as a reference. It takes the same events and options (`python3 /path/to/markee/examples/antigravity_hook.py`).
-
 ## Status and alerts
 
 ### skills/markee-status
@@ -168,50 +164,46 @@ python3 examples/run.py --label DEPLOY -- ./deploy.sh production
 python3 examples/run.py --mute -- cargo build --release
 ```
 
-### git_watch.py
+### git_watch.lua
 
-![git_watch.py: check mark, branch name, PASS 0.0S](examples/git_watch.png)
+![git_watch.lua: check mark, branch name, PASS 0.0S](examples/git_watch.png)
 
-Watches a local Git repository and reruns a test command when it changes (`--cmd`), or follows GitHub Actions runs (`--github owner/repo`), with pass/fail notifications and melodies.
+Built-in Lua applet ([`examples/lua/git_watch.lua`](../examples/lua/git_watch.lua)). Watches a local Git repository (`--repo` / `git_repo`) or GitHub Actions runs (`--github owner/repo` / `git_github`), with pass/fail notifications.
 
 ```bash
-python3 examples/git_watch.py --cmd "make test"
-python3 examples/git_watch.py --github owner/repo
+markee run git_watch --repo /path/to/repo
+markee run git_watch --github owner/repo
 ```
 
-### pr_watch.py
+### pr_watch.lua
 
-![pr_watch.py: PR title, MERGED, all checks green](examples/pr_watch.png)
+![pr_watch.lua: PR title, MERGED, all checks green](examples/pr_watch.png)
 
-Follows a GitHub pull request through the `gh` CLI: title (scrolled once), review state, a CI summary, and one strip segment per check (green pass, red fail, amber running). Plays a sound when CI finishes or the PR merges. Needs `gh auth login`.
+Built-in Lua applet ([`examples/lua/pr_watch.lua`](../examples/lua/pr_watch.lua)). Follows a GitHub pull request through the `gh` CLI: title, review state, CI summary, and one strip segment per check (green pass, red fail, amber running). Needs `gh auth login`.
 
 ```bash
-python3 examples/pr_watch.py 42
-python3 examples/pr_watch.py 42 --repo owner/repo --interval 30
+markee run pr_watch --repo owner/repo --pr 42
 ```
 
-### uptime.py
+### uptime.lua
 
-![uptime.py: check mark, 3/3 UP, AVG 47MS, three green segments](examples/uptime.png)
+![uptime.lua: check mark, 3/3 UP, AVG 47MS, three green segments](examples/uptime.png)
 
-Checks websites and services in parallel every 30 seconds. URLs are up when they answer with a status below 400; `host:port` targets are up when a TCP connection opens. The display shows how many are up, the names of the ones that are down (or the average response time), and one green or red strip segment per target. A target going down or coming back flashes a notification with a sound. Name targets with `NAME=target`.
+Built-in Lua applet ([`examples/lua/uptime.lua`](../examples/lua/uptime.lua)). Checks HTTP/HTTPS URLs and TCP `host:port` targets every 30 seconds, showing up counts, latency or down names, a per-target strip, and notifications on changes.
 
 ```bash
-python3 examples/uptime.py https://example.com https://github.com
-python3 examples/uptime.py SITE=https://example.com DB=db.internal:5432 SSH=10.0.0.5:22
-python3 examples/uptime.py --interval 60 --timeout 3 --once https://example.com   # exit 1 if anything is down
+markee run uptime --targets "SITE=https://example.com,DB=db.internal:5432,SSH=10.0.0.5:22"
 ```
 
-### log_watch.py
+### log_watch.lua
 
-![log_watch.py: bell, APP.LOG, match count and time of the last match](examples/log_watch.png)
+![log_watch.lua: bell, APP.LOG, match count and time of the last match](examples/log_watch.png)
 
-Follows a log file like `tail -F` (it survives rotation and truncation). When a new line matches, it flashes the line as a scrolling red notification and plays a bell (at most once per `--cooldown` seconds). Otherwise it shows the file name, the match count and the time of the last match. The default pattern matches error, fatal, exception and traceback in any case; `--match` takes Python regular expressions and can be repeated.
+Built-in Lua applet ([`examples/lua/log_watch.lua`](../examples/lua/log_watch.lua)). Follows a log file (survives rotation and truncation) and flashes matching lines as scrolling red notifications with a bell.
 
 ```bash
-python3 examples/log_watch.py /var/log/system.log
-python3 examples/log_watch.py app.log --match "deploy (finished|failed)" --match " 5[0-9][0-9] "
-python3 examples/log_watch.py build.log --from-start --cooldown 30
+markee run log_watch --path /var/log/system.log
+markee run log_watch --path app.log --match "deploy"
 ```
 
 ### notify_bridge.py
@@ -245,7 +237,7 @@ WantedBy=graphical-session.target
 
 ![mcp_server.py: markee_say with a check icon and TESTS PASS](examples/mcp_server.png)
 
-A stdio [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI agents use the display through the tools `markee_say`, `markee_notify`, `markee_progress`, `markee_draw`, `markee_timer`, `markee_clock`, `markee_alert`, `markee_clear` and `markee_info`. Register it with your MCP client (see the [README](../README.md#python-applets--mcp-server)), or try it by hand:
+A stdio [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI agents use the display through the tools `markee_say`, `markee_notify`, `markee_progress`, `markee_draw`, `markee_timer`, `markee_clock`, `markee_alert`, `markee_clear` and `markee_info`. Register it with your MCP client (see the [README](../README.md#built-in-lua-applets-multi-language-clients--bridges)), or try it by hand:
 
 ```bash
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
@@ -257,140 +249,132 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
 
 ## Everyday info
 
-### led_clock.py
+### clock.lua
 
-![led_clock.py: red seven-segment 2:58 with the PM dot](examples/led_clock.png)
+![clock.lua: red seven-segment 2:58 with the PM dot](examples/led_clock.png)
 
-A clock as large as the display allows, drawn in a seven-segment font like an old LED alarm clock, with faint unlit segments and a colon that blinks every second. In 12-hour mode (the default) a small dot after the time means PM; no dot means AM. Click the display, press `Space` or `Enter` in the markee window, or tap the bezel to cycle the color: red, green, amber, blue, white.
+Built-in Lua applet ([`examples/lua/clock.lua`](../examples/lua/clock.lua)). A seven-segment LED alarm clock with faint unlit segments, a blinking colon, and a PM dot in 12-hour mode. Click the display or press `Space`/`Enter` to cycle colors (red, green, amber, blue, white).
 
 ```bash
-python3 examples/led_clock.py
-python3 examples/led_clock.py --24h --color green   # colors: red, green, amber, blue, white
+markee run clock
+markee run clock --24h
 ```
 
-### weather.py
+### weather.lua
 
-![weather.py: cloud, 10C, CLOUDY, 12-hour temperature line and rain bars](examples/weather.png)
+![weather.lua: cloud, 10C, CLOUDY, 12-hour temperature line and rain bars](examples/weather.png)
 
-Current conditions from [Open-Meteo](https://open-meteo.com) (free, no API key): a weather picture (sun or moon by time of day), the temperature colored from blue to red, the condition, a line of the next 12 hours of temperature, and rain-chance bars beneath it. Give a place with `--city` or `--lat`/`--lon`; nothing is guessed from your IP address. Refreshes every 10 minutes and redraws only when something changes.
+Built-in Lua applet ([`examples/lua/weather.lua`](../examples/lua/weather.lua)). Current conditions from [Open-Meteo](https://open-meteo.com) (free, no API key) with a condition picture, color-ramped temperature, 12-hour temperature sparkline, and rain-chance bars.
 
 ```bash
-python3 examples/weather.py --city London
-python3 examples/weather.py --city "San Francisco" --units f
-python3 examples/weather.py --lat 48.86 --lon 2.35 --interval 900
+markee run weather --city London
+markee run weather --city "San Francisco" --units f
 ```
 
-### sky.py
+### sky.lua
 
-![sky.py: waning moon, sunrise and sunset times, day length, daylight bar](examples/sky.png)
+![sky.lua: waning moon, sunrise and sunset times, day length, daylight bar](examples/sky.png)
 
-Today's sunrise and sunset (in your computer's time zone), the length of the day, a bar that fills as the day goes by, and the moon as it looks tonight (flipped for the southern hemisphere). Computed locally from your coordinates with the standard sunrise equation, so it needs no network beyond markee. Near the poles it shows MIDNIGHT SUN or POLAR NIGHT.
+Built-in Lua applet ([`examples/lua/sky.lua`](../examples/lua/sky.lua)). Today's sunrise and sunset, day length, daylight progress bar, and tonight's moon phase (falls back to geocoding `weather_city` if coordinates aren't set).
 
 ```bash
-python3 examples/sky.py --lat 51.48 --lon 0.0       # Greenwich
-python3 examples/sky.py --lat -33.87 --lon 151.21   # Sydney
+markee run sky --lat 51.48 --lon 0.0
+markee run sky --lat -33.87 --lon 151.21
 ```
 
-### next_meeting.py
+### next_meeting.lua
 
-![next_meeting.py: clock icon, DESIGN REVIEW, 20:53 countdown](examples/next_meeting.png)
+![next_meeting.lua: clock icon, DESIGN REVIEW, 20:53 countdown](examples/next_meeting.png)
 
-Your next meeting from any iCalendar (`.ics`) file or URL. More than an hour out, it shows the start time (`AT 14:30` or `TUE 09:30`). Within the hour it becomes a live countdown, red in the last five minutes, with a bell two minutes before and a chime at the start. During a meeting it counts down to the end in green. Long titles scroll. Handles time zones, cancelled events, and daily and weekly repeats with exceptions; all-day events are skipped. The calendar is re-read every 5 minutes.
+Built-in Lua applet ([`examples/lua/next_meeting.lua`](../examples/lua/next_meeting.lua)). Reads any iCalendar (`.ics`) file or `https://`/`webcal://` URL, handles daily/weekly repeats with `EXDATE`, switches to a live countdown within the hour, flashes a 2-minute bell warning, and chimes at the start.
 
 ```bash
-python3 examples/next_meeting.py --ics ~/calendar.ics
-python3 examples/next_meeting.py --ics "https://calendar.google.com/calendar/ical/.../basic.ics"
+markee run next_meeting --ics ~/calendar.ics
+markee run next_meeting --ics "https://calendar.google.com/calendar/ical/.../basic.ics"
 ```
 
-Where to find a calendar's URL: Google Calendar, Settings › your calendar › *Secret address in iCal format*; Outlook, Settings › Calendar › Shared calendars › *Publish a calendar*; Apple Calendar, File › Export.
+### pomodoro.lua
 
-### pomodoro.py
+![pomodoro.lua: flame icon, F1, 24:58 countdown with bar](examples/pomodoro.png)
 
-![pomodoro.py: flame icon, F1, 24:58 countdown with bar](examples/pomodoro.png)
-
-A focus timer: work and break countdowns with a progress bar, a color shift as time runs out, melodies at each change, and `Space`/bezel to skip ahead.
+Built-in Lua applet ([`examples/lua/pomodoro.lua`](../examples/lua/pomodoro.lua)). Focus/break countdowns with icons, cycle dots, color shifts, chimes/melodies, and click/`Space` to skip phases.
 
 ```bash
-python3 examples/pomodoro.py --work 25 --short-break 5 --long-break 15 --cycles 4
+markee run pomodoro
 ```
 
-### now_playing.py
+### now_playing.lua
 
-![now_playing.py: track title, artist and album lines, play/pause and next buttons, progress bar](examples/now_playing.png)
+![now_playing.lua: track title, artist and album lines, play/pause and next buttons, progress bar](examples/now_playing.png)
 
-The current track from Spotify or Apple Music on macOS, or `playerctl` on Linux: the song title on the top line and "Artist - Album" on the second, a progress bar tinted to the album art, and clickable play/pause and next buttons (`Space`/bezel also toggles play/pause). Text never scrolls continuously: a line too long to fit scrolls through once every 30 seconds (`--scroll-every`), and clicking it scrolls it now. `--demo` simulates a player.
+Built-in Lua applet ([`examples/lua/now_playing.lua`](../examples/lua/now_playing.lua)). Shows Spotify or Apple Music on macOS (`osascript`), or MPRIS on Linux (`playerctl`), with a live progress bar and clickable play/pause and next-track controls on the right edge.
 
 ```bash
-python3 examples/now_playing.py
-python3 examples/now_playing.py --demo
-python3 examples/now_playing.py --scroll-every 20 --speed 30
+markee run now_playing
 ```
 
-### sysmon.py
+### sysmon.lua
 
-![sysmon.py: CPU 36 with sparkline, MEM 69 meter, NET](examples/sysmon.png)
+![sysmon.lua: CPU 36 with sparkline, MEM 69 meter, NET](examples/sysmon.png)
 
-Live CPU sparkline, memory meter and network activity for macOS and Linux.
+Built-in Lua applet ([`examples/lua/sysmon.lua`](../examples/lua/sysmon.lua)). Live CPU sparkline, memory meter, and network throughput for macOS and Linux (sampled natively in C with zero subprocess overhead).
 
 ```bash
-python3 examples/sysmon.py
-python3 examples/sysmon.py --interval 2
+markee run sysmon
 ```
 
-### carousel.py
+### carousel.lua
 
-![carousel.py: clock card](examples/carousel.png)
+![carousel.lua: clock card](examples/carousel.png)
 
-A rotating set of status cards (`clock`, `date`, `sys`, `git`, `weather`, or your own with `--card`) with transitions between them; `Space` or a bezel tap advances.
+Built-in Lua applet ([`examples/lua/carousel.lua`](../examples/lua/carousel.lua)). Rotates through `clock`, `date`, `sys`, and optional `git`/`weather` cards; click or press `Space` to advance immediately.
 
 ```bash
-python3 examples/carousel.py --cards clock,date,sys,git
+markee run carousel
 ```
 
 ---
 
 ## Graphics and play
 
-### demo.py
+### plasma.lua
 
-![demo.py: full-screen color plasma](examples/demo.png)
+![plasma.lua: full-screen color plasma](examples/demo.png)
 
-A tour of the low-level API: reads `/info`, round-trips a PNG, then streams a 60 FPS plasma as raw RGB24 frames. Unlike the others it takes `--host` and `--port`.
+Built-in Lua applet ([`examples/lua/plasma.lua`](../examples/lua/plasma.lua)). Smooth 30 Hz 24-bit RGB plasma animation streamed as raw frames directly inside Markee.
 
 ```bash
-python3 examples/demo.py --seconds 8 --save readback.png
+markee run plasma
 ```
 
-### life.py
+### life.lua
 
-![life.py: Conway's Game of Life with fading trails](examples/life.png)
+![life.lua: Conway's Game of Life with fading trails](examples/life.png)
 
-Conway's Game of Life on a wrap-around grid, streamed as whole frames with `PUT /frame.rgb` over one keep-alive connection. Live cells are colored by age, dead ones leave a fading trail, and a fresh random soup starts when the board dies out or starts repeating.
+Built-in Lua applet ([`examples/lua/life.lua`](../examples/lua/life.lua)). Conway's Game of Life on a toroidal grid with aging hues, fading trails, and loop detection. Click to sow a fresh soup.
 
 ```bash
-python3 examples/life.py
-python3 examples/life.py --rate 30 --density 0.25 --seed 7 --seconds 60
+markee run life
 ```
 
-### shapes.py
+### shapes.lua
 
-![shapes.py: random colored rectangles and ovals](examples/shapes.png)
+![shapes.lua: random colored rectangles and ovals](examples/shapes.png)
 
-Random rectangles and ovals with random fill and outline colors, added at a steady rate; the oldest is removed once the count is reached.
+Built-in Lua applet ([`examples/lua/shapes.lua`](../examples/lua/shapes.lua)). Randomly placed colored rectangles, rounded rects, and ovals; click to clear.
 
 ```bash
-python3 examples/shapes.py --count 25 --rate 10   # count 1..1000, rate 1..60 per second
+markee run shapes
 ```
 
-### jump.py
+### jump.lua
 
-![jump.py: runner, a pillar ahead, score 1](examples/jump.png)
+![jump.lua: runner, a pillar ahead, score 1](examples/jump.png)
 
-A one-button runner game. Press `Space` or `Enter` in the markee window, tap the bezel, or click the display to jump over the pillars; it speeds up as your score grows. It shows how to build something interactive: frames go out through `POST /draw` at 30 FPS on a keep-alive connection while a thread long-polls `GET /events` for presses.
+Built-in Lua applet ([`examples/lua/jump.lua`](../examples/lua/jump.lua)). One-button 30 FPS runner game with `Space`/click jump and a game-over melody.
 
 ```bash
-python3 examples/jump.py
-python3 examples/jump.py --mute
+markee run jump
 ```
 
 From a script or a headless markee, press the button with `curl -X POST http://127.0.0.1:7433/events -d '{"type":"button","detail":"action"}'`.

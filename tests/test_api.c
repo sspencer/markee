@@ -4539,7 +4539,7 @@ static void test_run_programs(void) {
     r = do_request(port, "GET", "/run", NULL, NULL, 0);
     assert(r.status == 200);
     assert(strstr((char *)r.body, "\"running\":null") &&
-           strstr((char *)r.body, "\"demo\",\"clock\",\"weather\",\"life\",\"shapes\",\"jump\",\"pomodoro\",\"sky\""));
+           strstr((char *)r.body, "\"demo\",\"clock\",\"weather\",\"life\",\"shapes\",\"plasma\",\"jump\",\"pomodoro\",\"sky\",\"sysmon\",\"carousel\",\"now_playing\",\"uptime\",\"next_meeting\",\"git_watch\",\"pr_watch\",\"log_watch\""));
     free(r.body);
 
     /* clock (Lua) draws lit segments and shows up as running */
@@ -4570,14 +4570,23 @@ static void test_run_programs(void) {
     display_tick(&disp, 3.5);
     assert(frame_has_lit_pixel(&disp));
 
-    /* remaining built-in Lua applets: life, shapes, jump, pomodoro, sky (with & without coords) */
+    /* remaining built-in Lua applets: all 14 additional applets render immediately without error */
     const struct { const char *query; int prog; } lua_apps[] = {
         {"/run?app=life", MARKEE_PROG_LIFE},
         {"/run?app=shapes", MARKEE_PROG_SHAPES},
+        {"/run?app=plasma", MARKEE_PROG_PLASMA},
         {"/run?app=jump", MARKEE_PROG_JUMP},
         {"/run?app=pomodoro", MARKEE_PROG_POMODORO},
         {"/run?app=sky", MARKEE_PROG_SKY},
         {"/run?app=sky&lat=45.52&lon=-122.68", MARKEE_PROG_SKY},
+        {"/run?app=sysmon", MARKEE_PROG_SYSMON},
+        {"/run?app=carousel", MARKEE_PROG_CAROUSEL},
+        {"/run?app=now_playing", MARKEE_PROG_NOW_PLAYING},
+        {"/run?app=uptime", MARKEE_PROG_UPTIME},
+        {"/run?app=next_meeting", MARKEE_PROG_NEXT_MEETING},
+        {"/run?app=git_watch", MARKEE_PROG_GIT_WATCH},
+        {"/run?app=pr_watch", MARKEE_PROG_PR_WATCH},
+        {"/run?app=log_watch", MARKEE_PROG_LOG_WATCH},
     };
     for (size_t i = 0; i < sizeof(lua_apps) / sizeof(lua_apps[0]); i++) {
         r = do_request(port, "POST", lua_apps[i].query, NULL, NULL, 0);
@@ -4601,6 +4610,11 @@ static void test_run_programs(void) {
         "assert(package == nil, 'package must be sandboxed')\n"
         "assert(dofile == nil and loadfile == nil, 'file loaders must be sandboxed')\n"
         "assert(os.execute == nil and os.remove == nil, 'os.execute must be sandboxed')\n"
+        "local out, err = markee.exec({'sh', '-c', 'echo nope'})\n"
+        "assert(out == nil and err == 'disallowed', 'exec allowlist must reject sh')\n"
+        "local st = markee.sys_stats()\n"
+        "assert(type(st.cpu) == 'number' and type(st.mem) == 'number' and type(st.net_kbps) == 'number')\n"
+        "assert(markee.platform() == 'macos' or markee.platform() == 'linux')\n"
         "local obj = markee.json_decode('{\"n\":42,\"ok\":true}')\n"
         "assert(obj.n == 42 and obj.ok == true)\n"
         "markee.sound('ding', 50)\n"

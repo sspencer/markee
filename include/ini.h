@@ -61,6 +61,14 @@ typedef struct {
     bool has_sky_lon;       /* Built-in Sun & Moon: longitude was configured */
     double sky_lat;         /* Built-in Sun & Moon: latitude (-90..90) */
     double sky_lon;         /* Built-in Sun & Moon: longitude (-180..180) */
+    char uptime_targets[256]; /* Built-in Uptime Monitor: comma-separated targets */
+    char meeting_ics[256];    /* Built-in Next Meeting: .ics file path or URL */
+    char git_repo[256];       /* Built-in Git Watcher / Carousel: local git repo path */
+    char git_github[128];     /* Built-in Git Watcher: GitHub owner/repo for Actions */
+    char pr_repo[128];        /* Built-in PR Watcher: GitHub owner/repo */
+    char pr_number[32];       /* Built-in PR Watcher: PR number or branch */
+    char log_path[256];       /* Built-in Log Watcher: log file path to follow */
+    char log_match[128];      /* Built-in Log Watcher: Lua pattern to match */
 } MarkeeConfig;
 
 /* Parse a WxH matrix resolution string (each axis MARKEE_MIN_DIM..MARKEE_MAX_DIM). */

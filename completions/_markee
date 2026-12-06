@@ -12,7 +12,7 @@ _markee() {
         'draw:Send a raw /draw JSON op list (file, stdin, or inline)'
         'clear:Clear the LED matrix to black'
         'demo:Start or stop the built-in demo animation'
-        'run:Run a built-in Lua program (demo, clock, weather, life, shapes, jump, pomodoro, sky)'
+        'run:Run a built-in Lua applet or user script'
         'info:Show server status and capabilities JSON'
         'discover:Find mDNS/Bonjour markee displays on the local network'
         'claude-hook:Built-in Claude Code lifecycle hook (reads stdin JSON)'
@@ -180,7 +180,14 @@ _markee() {
                     '(--24h)--12h[12-hour LED clock]' \
                     '--lat[Latitude for Sun & Moon (-90..90)]:latitude:' \
                     '--lon[Longitude for Sun & Moon (-180..180)]:longitude:' \
-                    '1:program:(demo clock weather life shapes jump pomodoro sky)'
+                    '--targets[Targets for uptime monitor]:targets:' \
+                    '--ics[iCalendar file path or URL for next_meeting]:ics:' \
+                    '--repo[Repository path or owner/name]:repo:' \
+                    '--github[GitHub owner/repo for Actions]:github:' \
+                    '--pr[PR number or branch for pr_watch]:pr:' \
+                    '--path[Log file path for log_watch]:file:_files' \
+                    '--match[Lua pattern for log_watch]:pattern:' \
+                    '1:program:(demo clock weather life shapes plasma jump pomodoro sky sysmon carousel now_playing uptime next_meeting git_watch pr_watch log_watch)'
                 return
                 ;;
             discover)

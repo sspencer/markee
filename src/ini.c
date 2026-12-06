@@ -526,6 +526,22 @@ bool markee_config_parse_string(const char *text, MarkeeConfig *cfg,
                 cfg->sky_lon = v;
                 cfg->has_sky_lon = true;
             }
+        } else if (strcasecmp(key, "uptime_targets") == 0) {
+            snprintf(cfg->uptime_targets, sizeof(cfg->uptime_targets), "%s", val);
+        } else if (strcasecmp(key, "meeting_ics") == 0) {
+            snprintf(cfg->meeting_ics, sizeof(cfg->meeting_ics), "%s", val);
+        } else if (strcasecmp(key, "git_repo") == 0) {
+            snprintf(cfg->git_repo, sizeof(cfg->git_repo), "%s", val);
+        } else if (strcasecmp(key, "git_github") == 0) {
+            snprintf(cfg->git_github, sizeof(cfg->git_github), "%s", val);
+        } else if (strcasecmp(key, "pr_repo") == 0) {
+            snprintf(cfg->pr_repo, sizeof(cfg->pr_repo), "%s", val);
+        } else if (strcasecmp(key, "pr_number") == 0) {
+            snprintf(cfg->pr_number, sizeof(cfg->pr_number), "%s", val);
+        } else if (strcasecmp(key, "log_path") == 0) {
+            snprintf(cfg->log_path, sizeof(cfg->log_path), "%s", val);
+        } else if (strcasecmp(key, "log_match") == 0) {
+            snprintf(cfg->log_match, sizeof(cfg->log_match), "%s", val);
         } else if (strcasecmp(key, "mute") == 0) {
             if (!parse_bool_val(val, &cfg->mute)) {
                 cfg->mute = def.mute;

@@ -1474,6 +1474,7 @@ static NSString *esc(NSString *s) {
 - (void)populateRunMenu:(NSMenu *)m {
     [m removeAllItems];
     for (int i = 0; i < MARKEE_PROG_COUNT; i++) {
+        if (i == MARKEE_PROG_UPTIME) [m addItem:NSMenuItem.separatorItem];
         [self add:m title:@(programs_title(i)) cmd:MARKEE_CMD_RUN arg:i key:nil];
     }
     MarkeeUserScript scripts[32];

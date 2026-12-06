@@ -1841,6 +1841,34 @@ static bool handle_display_controls(MarkeeServer *srv, int fd, const HttpRequest
             opts.sky_lon = lon_v;
             opts.has_sky_coords = true;
         }
+        const struct { const char *qkey; char *dst; size_t cap; } str_params[] = {
+            {"targets", opts.uptime_targets, sizeof(opts.uptime_targets)},
+            {"ics",     opts.meeting_ics,    sizeof(opts.meeting_ics)},
+            {"repo",    opts.git_repo,       sizeof(opts.git_repo)},
+            {"github",  opts.git_github,     sizeof(opts.git_github)},
+            {"pr",      opts.pr_number,      sizeof(opts.pr_number)},
+            {"path",    opts.log_path,       sizeof(opts.log_path)},
+            {"match",   opts.log_match,      sizeof(opts.log_match)},
+        };
+        for (size_t i = 0; i < sizeof(str_params) / sizeof(str_params[0]); i++) {
+            if (query_get(req->query, str_params[i].qkey, val, sizeof(val))) {
+                size_t len = strlen(val);
+                bool ok = len < str_params[i].cap;
+                for (size_t j = 0; ok && j < len; j++) ok = (unsigned char)val[j] >= 0x20 && val[j] != 0x7f;
+                if (!ok) {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "'%s' must be printable and at most %zu chars",
+                             str_params[i].qkey, str_params[i].cap - 1);
+                    send_error(fd, 400, "Bad Request", msg, ka);
+                    return true;
+                }
+                memcpy(str_params[i].dst, val, len + 1);
+                /* Allow --repo / ?repo= to configure pr_repo when running pr_watch. */
+                if (strcmp(str_params[i].qkey, "repo") == 0 && strcasecmp(app_name, "pr_watch") == 0) {
+                    snprintf(opts.pr_repo, sizeof(opts.pr_repo), "%s", val);
+                }
+            }
+        }
         char err[160] = {0};
         if (!programs_run_name(disp, app_name, &opts, err, sizeof(err))) {
             send_error(fd, 400, "Bad Request", err[0] ? err : "unknown app", ka);

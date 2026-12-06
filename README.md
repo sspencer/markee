@@ -272,7 +272,7 @@ cat examples/ops.json | ./markee draw              # ...or piped on stdin
 | `draw [file\|-\|json]` | Sends a raw [`/draw`](docs/API.md#post-draw) JSON op list from a file, stdin (`-`, or no argument when piped), or an inline argument starting with `[` or `{`; up to 1 MiB (`POST /draw`) | `--transition fade\|dip\|slide-left\|slide-right\|slide-up\|slide-down\|wipe\|wipe-left\|wipe-up\|wipe-down\|split\|center-out\|blinds\|dissolve`, `--transition-ms 50..5000` (default `250`) |
 | `clear` | Clears the display | — |
 | `demo [on\|off]` | Starts (default) or stops the built-in demo animation (`POST /demo`) | — |
-| `run [app]` | Runs a [built-in Lua program](docs/API.md#post-run) (`demo`, `clock`, `weather`, `life`, `shapes`, `jump`, `pomodoro`, `sky`) or a user script in `~/.config/markee/scripts/` (`POST /run`). With no name, prints available apps and the one running (`GET /run`) | `--city <name>`, `--units c\|f`, `--24h`/`--12h`, `--lat <deg>`, `--lon <deg>` |
+| `run [app]` | Runs a [built-in Lua applet](docs/API.md#post-run) (`demo`, `clock`, `weather`, `life`, `shapes`, `plasma`, `jump`, `pomodoro`, `sky`, `sysmon`, `carousel`, `now_playing`, `uptime`, `next_meeting`, `git_watch`, `pr_watch`, `log_watch`) or a user script in `~/.config/markee/scripts/` (`POST /run`). With no name, prints available apps and the one running (`GET /run`) | `--city`, `--units c\|f`, `--24h`/`--12h`, `--lat`, `--lon`, `--targets`, `--ics`, `--repo`, `--github`, `--pr`, `--path`, `--match` |
 | `info` | Prints the `GET /info` JSON | — |
 | `discover` | Finds mDNS/Bonjour `_markee._tcp.local.` displays on the LAN | `--timeout <ms>` (default `1200`), `--json` |
 | `claude-hook` | Built-in Claude Code lifecycle hook (reads hook JSON from stdin, always exits 0; alias `claude-hooks`) | `--url <url>`, `--mute`, `--speed <px/s>` (default `26`), `--max-chars <n>` (default `140`), `--clear-after <sec>` (default `30`, `0` disables) |
@@ -398,34 +398,41 @@ curl http://127.0.0.1:7433/info
 
 > **Colors:** every color endpoint accepts `0xff5500`, `ff5500`, `#ff5500`, 3-digit shorthand (`0xf50`), and named colors (`amber`, `warmwhite`, `teal`, etc.). In query strings, avoid raw `#` (use `0x`, bare hex, or `%23`). See [Color formats](docs/API.md#color-formats).
 
-### Python applets & MCP server
+### Built-in Lua applets, multi-language clients & bridges
 
-Zero-dependency Python 3 integrations live in `examples/`. **[docs/examples.md](docs/examples.md) has a screenshot of each one and how to run it.**
+All 16 display applets are written in **Lua 5.4** ([`examples/lua/`](examples/lua/)), compiled into the `markee` binary, and runnable directly from the native **Run** menu, `markee run <app>`, or `POST /run?app=<app>` — with zero Python required. **[docs/examples.md](docs/examples.md) has a screenshot of each one and how to run it.**
 
-- [`examples/demo.py`](examples/demo.py) — `/info`, PNG round-trip, and 60 FPS raw RGB24 stream (`python3 examples/demo.py --seconds 8 --save readback.png`)
+**Built-in Lua applets (`examples/lua/`):**
+
+- [`clock.lua`](examples/lua/clock.lua) (`clock`) — Big seven-segment LED alarm clock with blinking colon and PM dot; click to cycle colors
+- [`weather.lua`](examples/lua/weather.lua) (`weather`) — Open-Meteo current conditions, temperature, 12-hour sparkline, and rain bars (no API key)
+- [`life.lua`](examples/lua/life.lua) (`life`) — Conway's Game of Life with aging trails and loop detection; click to re-seed
+- [`shapes.lua`](examples/lua/shapes.lua) (`shapes`) — Vivid random rectangles, rounded rects, and ovals; click to clear
+- [`plasma.lua`](examples/lua/plasma.lua) (`plasma`) — Smooth 30 Hz 24-bit RGB plasma animation
+- [`jump.lua`](examples/lua/jump.lua) (`jump`) — One-button 30 FPS runner game with game-over melody (`Space`/click to jump)
+- [`pomodoro.lua`](examples/lua/pomodoro.lua) (`pomodoro`) — Focus / Pomodoro timer with icons, cycle dots, chimes, and click-to-skip
+- [`sky.lua`](examples/lua/sky.lua) (`sky`) — Sunrise, sunset, day length, daylight bar, and tonight's moon phase
+- [`sysmon.lua`](examples/lua/sysmon.lua) (`sysmon`) — Live CPU sparkline, memory meter, and network throughput (macOS & Linux)
+- [`carousel.lua`](examples/lua/carousel.lua) (`carousel`) — Rotating status cards (`clock`, `date`, `sys`, `git`, `weather`) with `Space`/click advance
+- [`now_playing.lua`](examples/lua/now_playing.lua) (`now_playing`) — macOS Spotify/Apple Music & Linux `playerctl` track panel with clickable play/pause and next buttons
+- [`uptime.lua`](examples/lua/uptime.lua) (`uptime`) — HTTP/HTTPS & TCP `host:port` uptime monitor with target strip and change notifications
+- [`next_meeting.lua`](examples/lua/next_meeting.lua) (`next_meeting`) — Next meeting from any `.ics` file or URL with countdown, 2-min bell, and start chime
+- [`git_watch.lua`](examples/lua/git_watch.lua) (`git_watch`) — Local Git status or GitHub Actions CI watcher with pass/fail notifications
+- [`pr_watch.lua`](examples/lua/pr_watch.lua) (`pr_watch`) — GitHub pull request review & CI check strip via `gh` CLI
+- [`log_watch.lua`](examples/lua/log_watch.lua) (`log_watch`) — Follow a log file (survives rotation/truncation) and flash matching lines
+
+**Multi-language HTTP scripting examples (`examples/clients/`):**
+
+- [`node_demo.mjs`](examples/clients/node_demo.mjs), [`python_demo.py`](examples/clients/python_demo.py), [`go_demo.go`](examples/clients/go_demo.go), [`ruby_demo.rb`](examples/clients/ruby_demo.rb) — stdlib-only walkthroughs showing `/info`, `/draw`, `/notify`, and `/events` in Node.js, Python, Go, and Ruby (see [`examples/clients/README.md`](examples/clients/README.md))
+
+**Standalone utilities & bridges (`examples/`):**
+
 - [`examples/mcp_server.py`](examples/mcp_server.py) — stdio **Model Context Protocol (MCP)** server exposing `markee_say`, `markee_notify`, `markee_progress`, `markee_draw`, `markee_timer`, `markee_clock`, `markee_alert`, `markee_clear`, and `markee_info` to AI coding agents (reads `MARKEE_URL` / `MARKEE_TOKEN`)
-- [`examples/ops.json`](examples/ops.json) — sample `/draw` op list (circle, rounded square, triangle, diamond, framed oval, and a baseline in different colors) for `markee draw examples/ops.json` or `curl --data @examples/ops.json`
-- [`examples/pomodoro.py`](examples/pomodoro.py) — Focus / Pomodoro timer with countdown bar, color shift, completion melodies, and `Space`/bezel skip (`python3 examples/pomodoro.py --work 25 --short-break 5`)
-- [`examples/notify_bridge.py`](examples/notify_bridge.py) — Linux desktop notification mirror: shows what `notify-send`, browsers and chat apps send as urgency-styled banners, via `busctl --user monitor` (`python3 examples/notify_bridge.py --ignore Spotify`)
-- [`examples/now_playing.py`](examples/now_playing.py) — Now Playing panel for macOS Spotify/Apple Music and Linux `playerctl` with the song title over an "artist - album" line, clickable play/pause and next buttons, and a progress bar tinted to the album art's highlight color; long lines scroll once every 30 seconds instead of continuously (`python3 examples/now_playing.py --demo`)
-- [`examples/sysmon.py`](examples/sysmon.py) — Live CPU sparkline, memory meter, and network activity monitor for macOS & Linux (`python3 examples/sysmon.py`)
-- [`examples/git_watch.py`](examples/git_watch.py) — Local Git + test runner watcher (`--cmd "make test"`) or GitHub Actions CI monitor (`--github owner/repo`) with pass/fail notifications and melodies
-- [`examples/pr_watch.py`](examples/pr_watch.py) — GitHub pull request monitor via the `gh` CLI: title, review state, CI summary, and a per-check pass/fail/running strip, with a sound when CI finishes or the PR merges (`python3 examples/pr_watch.py 42`)
-- [`examples/shapes.py`](examples/shapes.py) — Randomly placed rects and ovals with random fill and outline colors, added at a steady rate (`python3 examples/shapes.py --count 25 --rate 10`; count `1..1000`, rate `1..60` per second)
-- [`examples/carousel.py`](examples/carousel.py) — Rotating status carousel daemon (`clock`, `date`, `sys`, `git`, `weather`, custom `--card` slides) with smooth transitions and `Space`/bezel advance (`python3 examples/carousel.py --cards clock,date,sys,git`)
-- [`examples/led_clock.py`](examples/led_clock.py) — Big seven-segment LED alarm-clock face with a blinking colon and a PM dot; click to cycle red, green, amber, blue and white (`python3 examples/led_clock.py --24h --color amber`)
-- [`examples/weather.py`](examples/weather.py) — Current conditions, temperature, a 12-hour temperature line and rain chances from Open-Meteo, no API key (`python3 examples/weather.py --city London`)
-- [`examples/sky.py`](examples/sky.py) — Sunrise, sunset, day length, a daylight bar and the moon phase, computed locally (`python3 examples/sky.py --lat 51.48 --lon 0.0`)
-- [`examples/next_meeting.py`](examples/next_meeting.py) — Next meeting from any `.ics` calendar, with a live countdown, a two-minute warning and a chime at the start (`python3 examples/next_meeting.py --ics ~/calendar.ics`)
-- [`examples/claude_hook.py`](examples/claude_hook.py) — Python reference version of the built-in [`markee claude-hook`](#agent-hooks-claude-code--antigravity) Claude Code hook: queries `GET /info` for 2-line (`16px`) or 3-line (`24px+`) layouts and streams live tool activity (`Read`, `Edit`, `Ran`), thinking/narration from `transcript_path`, `NEEDS YOU`, and `DONE` (with single-pass `scroll: 1`, `--label`, and mDNS `--discover`); see [docs/examples.md](docs/examples.md#markee-claude-hook) for the `settings.json` setup
-- [`examples/antigravity_hook.py`](examples/antigravity_hook.py) — Python reference version of the built-in [`markee antigravity-hook`](#agent-hooks-claude-code--antigravity) Google Antigravity hook: queries `GET /info` for 2-line (`16px`) or 3-line (`24px+`) layouts and streams live tool activity (`Read`, `Edit`, `Ran`), thought/progress summaries from `transcriptPath`, `NEEDS YOU`, and `DONE` (with single-pass `scroll: 1`, `--label`, and mDNS `--discover`); see [docs/examples.md](docs/examples.md#markee-antigravity-hook) for the `hooks.json` setup
-- [`examples/run.py`](examples/run.py) — Wrap any command with a spinner, an elapsed timer and an OK/FAIL result with sound, passing its exit code through (`python3 examples/run.py -- make test`)
-- [`examples/uptime.py`](examples/uptime.py) — Parallel HTTP and TCP uptime checks with an up/down strip and notifications on changes (`python3 examples/uptime.py https://example.com db.internal:5432`)
-- [`examples/log_watch.py`](examples/log_watch.py) — Follow a log file like `tail -F` and flash matching lines (`python3 examples/log_watch.py app.log --match "deploy failed"`)
-- [`examples/life.py`](examples/life.py) — Conway's Game of Life with fading trails, streamed with `PUT /frame.rgb` (`python3 examples/life.py --rate 30`)
-- [`examples/jump.py`](examples/jump.py) — One-button runner game: `/draw` at 30 FPS plus `/events` long-polling for presses (`python3 examples/jump.py`)
+- [`examples/run.py`](examples/run.py) — Wrap any terminal command with a spinner, elapsed timer, and OK/FAIL result while preserving terminal output and exit code (`python3 examples/run.py -- make test`)
+- [`examples/notify_bridge.py`](examples/notify_bridge.py) — Linux desktop notification mirror (`busctl --user monitor`) sending urgency-styled transient banners
+- [`examples/ops.json`](examples/ops.json) — sample `/draw` op list for `markee draw examples/ops.json` or `curl --data @examples/ops.json`
 
-Every applet except `demo.py` takes `--url` and `--token`, or reads `MARKEE_URL` (or `MARKEE_HOST` + `MARKEE_PORT`) and `MARKEE_TOKEN`; `demo.py` takes `--host` and `--port`. Each applet reads the display size from `GET /info` at startup (the MCP server checks it on every call) and lays itself out to fit, so it works at any `--resolution`. The layouts are designed around 72×16, and very small displays will crop content. Run any script with `--help` for its full options. Sample 72×16 and 16×16 GIFs for `/animate` and `markee gif` are in `examples/*.gif`.
+Sample 72×16 and 16×16 GIFs for `/animate` and `markee gif` are in `examples/*.gif`. You can also drop custom `.lua` scripts into `~/.config/markee/scripts/` to run them directly from the **Run** menu.
 
 To register the MCP server with an MCP client such as Claude Desktop or Cursor:
 
@@ -532,30 +539,16 @@ markee/
 │   ├── tray.h           # Linux tray icon (StatusNotifierItem + dbusmenu over dlopen'd libdbus)
 │   └── webui.h          # Built-in single-page Web Playground (GET /ui)
 ├── src/                 # Corresponding C11/ObjC implementations + platform backends + main.c
-├── third_party/         # Vendored single-header stb_image, stb_image_write, and miniaudio
+├── third_party/         # Vendored stb_image, stb_image_write, miniaudio, and Lua 5.4.7
 ├── examples/
-│   ├── demo.py          # /info, PNG round-trip, and 60 FPS raw RGB24 stream
+│   ├── lua/             # 16 built-in Lua applets embedded into markee (clock, weather, life, ...)
+│   ├── clients/         # Zero-dependency HTTP client demos in Node.js, Python, Go, and Ruby
 │   ├── mcp_server.py    # Zero-dependency stdio MCP server for AI coding agents
-│   ├── pomodoro.py      # Focus / Pomodoro timer with bezel skip and melodies
+│   ├── run.py           # Terminal command wrapper with spinner, timer, and exit code passthrough
 │   ├── notify_bridge.py # Linux desktop notifications mirrored as banners (busctl monitor)
-│   ├── now_playing.py   # macOS Spotify/Apple Music & Linux playerctl panel
-│   ├── sysmon.py        # Live CPU sparkline, memory meter, and network monitor
-│   ├── git_watch.py     # Local Git/test runner & GitHub Actions CI watcher
-│   ├── pr_watch.py      # GitHub pull request monitor via the gh CLI
-│   ├── shapes.py        # Random colored rects and ovals
-│   ├── carousel.py      # Rotating status carousel daemon with transitions
-│   ├── led_clock.py     # Seven-segment LED alarm clock, click to change color
-│   ├── weather.py       # Open-Meteo weather with temperature trend
-│   ├── sky.py           # Sunrise, sunset, day length, and moon phase
-│   ├── next_meeting.py  # Next meeting countdown from an .ics calendar
-│   ├── claude_hook.py   # Claude Code hook status display
-│   ├── antigravity_hook.py # Google Antigravity hook status display
 │   ├── skills/markee-status/ # Agent skill (SKILL.md + helper) for live AI progress updates
-│   ├── run.py           # Command wrapper with spinner, timer, and result
-│   ├── uptime.py        # HTTP/TCP uptime monitor
-│   ├── log_watch.py     # tail -F a log and flash matching lines
-│   ├── life.py          # Game of Life streamed as raw RGB frames
-│   ├── jump.py          # One-button runner game
+│   ├── config.ini       # Annotated sample ~/.config/markee/config.ini
+│   ├── ops.json         # Sample /draw JSON op list
 │   └── *.gif            # Sample 72x16 and 16x16 GIFs for /animate
 ├── packaging/
 │   ├── README.md        # Packaging & distribution guide

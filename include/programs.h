@@ -12,14 +12,23 @@
  * on Markee's embedded Lua 5.4 runtime. One runs at a time in the display's demo slot, so any
  * API write stops it and a transient notification pauses it. */
 typedef enum {
-    MARKEE_PROG_DEMO = 0,  /* built-in startup demo animation */
-    MARKEE_PROG_CLOCK,     /* big seven-segment LED clock (examples/lua/clock.lua) */
-    MARKEE_PROG_WEATHER,   /* Open-Meteo weather (examples/lua/weather.lua) */
-    MARKEE_PROG_LIFE,      /* Conway's Game of Life (examples/lua/life.lua) */
-    MARKEE_PROG_SHAPES,    /* Random colored shapes (examples/lua/shapes.lua) */
-    MARKEE_PROG_JUMP,      /* One-button runner game (examples/lua/jump.lua) */
-    MARKEE_PROG_POMODORO,  /* Focus / Pomodoro timer (examples/lua/pomodoro.lua) */
-    MARKEE_PROG_SKY,       /* Sunrise, sunset and moon phase (examples/lua/sky.lua) */
+    MARKEE_PROG_DEMO = 0,     /* built-in startup demo animation */
+    MARKEE_PROG_CLOCK,        /* big seven-segment LED clock (examples/lua/clock.lua) */
+    MARKEE_PROG_WEATHER,      /* Open-Meteo weather (examples/lua/weather.lua) */
+    MARKEE_PROG_LIFE,         /* Conway's Game of Life (examples/lua/life.lua) */
+    MARKEE_PROG_SHAPES,       /* Random colored shapes (examples/lua/shapes.lua) */
+    MARKEE_PROG_PLASMA,       /* 24-bit RGB plasma animation (examples/lua/plasma.lua) */
+    MARKEE_PROG_JUMP,         /* One-button runner game (examples/lua/jump.lua) */
+    MARKEE_PROG_POMODORO,     /* Focus / Pomodoro timer (examples/lua/pomodoro.lua) */
+    MARKEE_PROG_SKY,          /* Sunrise, sunset and moon phase (examples/lua/sky.lua) */
+    MARKEE_PROG_SYSMON,       /* Live CPU/MEM/NET monitor (examples/lua/sysmon.lua) */
+    MARKEE_PROG_CAROUSEL,     /* Rotating status carousel (examples/lua/carousel.lua) */
+    MARKEE_PROG_NOW_PLAYING,  /* Media player + transport controls (examples/lua/now_playing.lua) */
+    MARKEE_PROG_UPTIME,       /* HTTP/TCP uptime monitor (examples/lua/uptime.lua) */
+    MARKEE_PROG_NEXT_MEETING, /* Next meeting from .ics calendar (examples/lua/next_meeting.lua) */
+    MARKEE_PROG_GIT_WATCH,    /* Local git & GitHub Actions watcher (examples/lua/git_watch.lua) */
+    MARKEE_PROG_PR_WATCH,     /* GitHub PR & CI watcher via gh (examples/lua/pr_watch.lua) */
+    MARKEE_PROG_LOG_WATCH,    /* Log file pattern watcher (examples/lua/log_watch.lua) */
     MARKEE_PROG_COUNT
 } MarkeeProgram;
 
@@ -33,6 +42,14 @@ typedef struct {
     bool has_sky_coords;     /* true when sky_lat/sky_lon are configured */
     double sky_lat;          /* -90..90 */
     double sky_lon;          /* -180..180 */
+    char uptime_targets[256];/* comma-separated URL or host:port targets */
+    char meeting_ics[256];   /* .ics file path or URL */
+    char git_repo[256];      /* local git repo path */
+    char git_github[128];    /* GitHub owner/repo */
+    char pr_repo[128];       /* GitHub owner/repo for PR watcher */
+    char pr_number[32];      /* PR number or branch */
+    char log_path[256];      /* log file path to follow */
+    char log_match[128];     /* Lua pattern for log watcher */
 } MarkeeProgramOptions;
 
 typedef struct {

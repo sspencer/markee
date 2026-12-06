@@ -730,6 +730,14 @@ int main(int argc, char **argv) {
         .sky_lon = cfg.sky_lon,
     };
     snprintf(prog_opts.weather_city, sizeof(prog_opts.weather_city), "%s", cfg.weather_city);
+    snprintf(prog_opts.uptime_targets, sizeof(prog_opts.uptime_targets), "%s", cfg.uptime_targets);
+    snprintf(prog_opts.meeting_ics, sizeof(prog_opts.meeting_ics), "%s", cfg.meeting_ics);
+    snprintf(prog_opts.git_repo, sizeof(prog_opts.git_repo), "%s", cfg.git_repo);
+    snprintf(prog_opts.git_github, sizeof(prog_opts.git_github), "%s", cfg.git_github);
+    snprintf(prog_opts.pr_repo, sizeof(prog_opts.pr_repo), "%s", cfg.pr_repo);
+    snprintf(prog_opts.pr_number, sizeof(prog_opts.pr_number), "%s", cfg.pr_number);
+    snprintf(prog_opts.log_path, sizeof(prog_opts.log_path), "%s", cfg.log_path);
+    snprintf(prog_opts.log_match, sizeof(prog_opts.log_match), "%s", cfg.log_match);
     programs_set_defaults(&prog_opts);
     bool headless = cfg.headless;
     bool save_position = cfg.save_position;

@@ -214,9 +214,11 @@ Clear the display to black.
 .BI "demo " "[on|off]"
 Start (default) or stop the built-in demo animation.
 .TP
-.BI "run " "[app]" " [\-\-city " NAME "] [\-\-units " c|f "] [\-\-24h|\-\-12h] [\-\-lat " DEG "] [\-\-lon " DEG "]"
-Run a built-in Lua program (\fBdemo\fR, \fBclock\fR, \fBweather\fR, \fBlife\fR,
-\fBshapes\fR, \fBjump\fR, \fBpomodoro\fR, \fBsky\fR) or a user script from
+.BI "run " "[app]" " [\-\-city " NAME "] [\-\-units " c|f "] [\-\-24h|\-\-12h] [\-\-lat " DEG "] [\-\-lon " DEG "] [\-\-targets " LIST "] [\-\-ics " PATH|URL "] [\-\-repo " REPO "] [\-\-github " OWNER/REPO "] [\-\-pr " PR "] [\-\-path " FILE "] [\-\-match " PAT "]"
+Run a built-in Lua applet (\fBdemo\fR, \fBclock\fR, \fBweather\fR, \fBlife\fR,
+\fBshapes\fR, \fBplasma\fR, \fBjump\fR, \fBpomodoro\fR, \fBsky\fR, \fBsysmon\fR,
+\fBcarousel\fR, \fBnow_playing\fR, \fBuptime\fR, \fBnext_meeting\fR,
+\fBgit_watch\fR, \fBpr_watch\fR, \fBlog_watch\fR) or a user script from
 \fB~/.config/markee/scripts/\fR. Any later write to the display stops it. With no
 name, print the programs, user scripts, and the one running.
 .TP
@@ -326,8 +328,7 @@ Record live matrix frames into an animated GIF89a.
 Panel controls and state inspection.
 .TP
 .B GET / POST /run
-List or run a built-in Lua program (\fB?app=demo|clock|weather|life|shapes|jump|pomodoro|sky\fR
-or a user script stem, with optional \fBcity\fR, \fBunits\fR, \fB24h\fR, \fBlat\fR and \fBlon\fR).
+List or run any built-in Lua applet or user script stem, with optional program parameters.
 .SH CONFIGURATION
 Unless \fB\-\-no\-config\fR is given,
 .B markee
@@ -339,7 +340,9 @@ flags. Supported keys: \fBresolution\fR, \fBzoom\fR, \fBshape\fR,
 \fBalways_on_top\fR, \fBborderless\fR, \fBposition\fR, \fBcorner\fR,
 \fBcase\fR, \fBidle_dim\fR, \fBidle_brightness\fR, \fBwake_on_draw\fR,
 \fBdemo\fR, \fBmute\fR, \fBheadless\fR, \fBsave_position\fR, \fBtray\fR, \fBlayer_shell\fR,
-\fBweather_city\fR, \fBweather_units\fR, \fBclock_24h\fR, \fBsky_lat\fR, and \fBsky_lon\fR.
+\fBweather_city\fR, \fBweather_units\fR, \fBclock_24h\fR, \fBsky_lat\fR, \fBsky_lon\fR,
+\fBuptime_targets\fR, \fBmeeting_ics\fR, \fBgit_repo\fR, \fBgit_github\fR, \fBpr_repo\fR,
+\fBpr_number\fR, \fBlog_path\fR, and \fBlog_match\fR.
 .SH ENVIRONMENT
 .TP
 .B MARKEE_HOST
