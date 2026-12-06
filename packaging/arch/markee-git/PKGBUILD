@@ -11,7 +11,7 @@ url="https://github.com/sspencer/markee"
 license=('MIT')
 depends=('raylib' 'glibc' 'libx11' 'libglvnd' 'hicolor-icon-theme')
 makedepends=('git' 'pkgconf')
-optdepends=('python: example applets and the MCP server'
+optdepends=('python: run.py and the MCP server examples'
             'xdg-utils: open markee:// links with xdg-open')
 provides=('markee')
 conflicts=('markee')

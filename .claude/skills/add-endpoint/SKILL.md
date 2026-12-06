@@ -43,7 +43,7 @@ Do only the items that apply.
 | Man page | `docs/markee.1` | Options, subcommands, endpoint list. |
 | Completions | `completions/markee.bash`, `completions/_markee`, `completions/markee.fish` | New subcommands, options and values. All three must agree. |
 | MCP server | `examples/mcp_server.py` | Add a tool in `TOOLS` if an AI agent can use the feature. |
-| Examples | `docs/examples.md`, `examples/*.py` | Only if useful. |
+| Examples | `docs/examples.md`, `examples/lua/*.lua` (built-in applets), `examples/*.py` | Only if useful. A new built-in applet also needs `include/programs.h`, `src/programs.c` and `LUA_PROGS` in the `Makefile`. |
 
 ## 3. Verify
 

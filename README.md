@@ -32,14 +32,14 @@ It is an independent hobby project, not a BUSY Bar emulator. Its HTTP API is int
   - **Pixels & panel controls:** read/set individual pixels, solid fills, clear, GUI brightness (`0–100%`), idle dimming (night mode), and a non-destructive BT.709 monochrome phosphor tint filter
   - **Optional Bearer-token auth** (`--token` / `MARKEE_TOKEN`) for exposing the API beyond localhost
 - **Built-in gentle alert sounds (`/alert`)** — 3 procedurally synthesized, non-startling chimes (`ding`, `chime`, `bell`) plus custom note-sequence melodies, with volume control and overlapping playback; zero external audio files required
-- **Built-in programs (`/run`)** — a native demo, big LED clock and Open-Meteo weather that markee runs itself, with no Python: from the **Run** menu (macOS menu bar, Dock, status item and the Linux tray), `markee run <name>`, or `POST /run`
+- **Built-in programs (`/run`)** — the native demo plus 16 applets written in embedded Lua 5.4 (LED clock, Open-Meteo weather, sky, pomodoro, sysmon, uptime, git/PR/log watchers, games and more) that markee runs itself, with no Python, and your own `.lua` scripts from `~/.config/markee/scripts/`: from the **Run** menu (macOS menu bar, Dock, status item and the Linux tray), `markee run <name>`, or `POST /run`
 - **Web Playground (`GET /ui`)** — a browser page with a live LED preview, a `/draw` JSON editor, GIF/PNG drag-and-drop, and alert buttons
 - **Desktop widget modes** — always-on-top, borderless floating window, compass/coordinate placement with position persistence, and 4 enclosure color themes
 - **Native desktop integration** — macOS menus, Settings window and `markee://` links; on Linux, an app-launcher entry and icon, a tray icon with a control menu, a Wayland layer-shell desktop-widget mode, `xdg-open markee://` links, single-instance launch via a per-user control socket, and systemd user units with socket activation
 - **Client CLI subcommands** — `markee say`, `notify`, `gif`, `timer`, `clock`, `alert`, `draw`, `clear`, `demo`, `run`, and `info` drive a running instance without `curl`
 - **INI config file** — `~/.config/markee/config.ini` sets defaults for every startup option
 - **Headless mode** — run `--headless` for scripts, daemons, and CI without opening a window
-- **Integrations & packaging** — zero-dependency Python applets, an MCP server for AI coding agents, a man page, Bash/Zsh/Fish completions, and macOS `.app`/Homebrew/Arch/`.deb`/tarball packaging
+- **Integrations & packaging** — built-in Lua applets and agent hooks, an MCP server for AI coding agents, a man page, Bash/Zsh/Fish completions, and macOS `.app`/Homebrew/Arch/`.deb`/tarball packaging
 
 ## Quick start
 
@@ -272,7 +272,7 @@ cat examples/ops.json | ./markee draw              # ...or piped on stdin
 | `draw [file\|-\|json]` | Sends a raw [`/draw`](docs/API.md#post-draw) JSON op list from a file, stdin (`-`, or no argument when piped), or an inline argument starting with `[` or `{`; up to 1 MiB (`POST /draw`) | `--transition fade\|dip\|slide-left\|slide-right\|slide-up\|slide-down\|wipe\|wipe-left\|wipe-up\|wipe-down\|split\|center-out\|blinds\|dissolve`, `--transition-ms 50..5000` (default `250`) |
 | `clear` | Clears the display | — |
 | `demo [on\|off]` | Starts (default) or stops the built-in demo animation (`POST /demo`) | — |
-| `run [app]` | Runs a [built-in Lua applet](docs/API.md#post-run) (`demo`, `clock`, `weather`, `life`, `shapes`, `plasma`, `jump`, `pomodoro`, `sky`, `sysmon`, `carousel`, `now_playing`, `uptime`, `next_meeting`, `git_watch`, `pr_watch`, `log_watch`) or a user script in `~/.config/markee/scripts/` (`POST /run`). With no name, prints available apps and the one running (`GET /run`) | `--city`, `--units c\|f`, `--24h`/`--12h`, `--lat`, `--lon`, `--targets`, `--ics`, `--repo`, `--github`, `--pr`, `--path`, `--match` |
+| `run [app]` | Runs a [built-in program](docs/API.md#post-run) (`demo`, `clock`, `weather`, `life`, `shapes`, `plasma`, `jump`, `pomodoro`, `sky`, `sysmon`, `carousel`, `now_playing`, `uptime`, `next_meeting`, `git_watch`, `pr_watch`, `log_watch`) or a user script in `~/.config/markee/scripts/` (`POST /run`). With no name, prints available apps and the one running (`GET /run`) | `--city`, `--units c\|f`, `--24h`/`--12h`, `--lat`, `--lon`, `--targets`, `--ics`, `--repo`, `--github`, `--pr`, `--path`, `--match` |
 | `info` | Prints the `GET /info` JSON | — |
 | `discover` | Finds mDNS/Bonjour `_markee._tcp.local.` displays on the LAN | `--timeout <ms>` (default `1200`), `--json` |
 | `claude-hook` | Built-in Claude Code lifecycle hook (reads hook JSON from stdin, always exits 0; alias `claude-hooks`) | `--url <url>`, `--mute`, `--speed <px/s>` (default `26`), `--max-chars <n>` (default `140`), `--clear-after <sec>` (default `30`, `0` disables) |
@@ -361,7 +361,7 @@ Shortcut changes last until markee quits; they are not written to `config.ini`. 
 | `GET` `POST` `PUT` `DELETE` | [`/idle`](docs/API.md#idle-dimming) | Read, configure, or disable idle dimming (night mode) |
 | `GET` `POST` `PUT` `DELETE` | [`/monochrome`](docs/API.md#post-monochrome) | Read or toggle the non-destructive BT.709 tint filter |
 | `POST` | [`/demo`](docs/API.md#post-demo) | Turn the built-in demo animation on or off |
-| `GET` `POST` | [`/run`](docs/API.md#post-run) | List or run a built-in program (`demo`, `clock`, `weather`) |
+| `GET` `POST` | [`/run`](docs/API.md#post-run) | List or run a built-in program (`demo` or one of the 16 Lua applets) or a user Lua script |
 | `GET` `POST` | [`/alert`](docs/API.md#alert-sounds) | List or play the 3 gentle alert sounds (`POST /alert/1`..`3` or `ding`/`chime`/`bell`) or a custom `melody` |
 | `GET` `POST` | [`/events`](docs/API.md#get-events) | Poll or stream (SSE) LED clicks, bezel/key button presses, and frame updates; `POST` injects an event |
 | `GET` `POST` `DELETE` | [`/record`](docs/API.md#gif-recording) | Start, inspect, or stop recording the display to an animated GIF |
@@ -541,7 +541,7 @@ markee/
 ├── src/                 # Corresponding C11/ObjC implementations + platform backends + main.c
 ├── third_party/         # Vendored stb_image, stb_image_write, miniaudio, and Lua 5.4.7
 ├── examples/
-│   ├── lua/             # 16 built-in Lua applets embedded into markee (clock, weather, life, ...)
+│   ├── lua/             # 16 built-in Lua applets + hooks.lua (agent hooks), embedded into markee
 │   ├── clients/         # Zero-dependency HTTP client demos in Node.js, Python, Go, and Ruby
 │   ├── mcp_server.py    # Zero-dependency stdio MCP server for AI coding agents
 │   ├── run.py           # Terminal command wrapper with spinner, timer, and exit code passthrough
@@ -558,6 +558,7 @@ markee/
 │   ├── build-deb.sh     # Debian/Ubuntu .deb package builder
 │   ├── linux/           # Linux desktop entry, app icon (SVG + PNGs), systemd user service and socket units
 │   ├── arch/            # Arch Linux PKGBUILDs (tagged release and markee-git)
+│   ├── embed_lua.sh     # Embeds examples/lua/*.lua into the binary at build time
 │   └── build-tarball.sh # Portable release tarball builder
 └── tests/
     ├── test_api.c       # Unit and live socket API integration tests (`make test`)

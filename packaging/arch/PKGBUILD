@@ -13,7 +13,7 @@ url="https://github.com/sspencer/markee"
 license=('MIT')
 depends=('raylib' 'glibc' 'libx11' 'libglvnd' 'hicolor-icon-theme')
 makedepends=('pkgconf')
-optdepends=('python: example applets, the MCP server and the notification bridge'
+optdepends=('python: run.py, the MCP server and the notification bridge examples'
             'xdg-utils: open markee:// links, and the web/config items in the tray menu'
             'dbus: tray icon (StatusNotifierItem)'
             'wayland: --layer-shell desktop widget mode'
