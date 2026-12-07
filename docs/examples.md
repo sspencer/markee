@@ -26,7 +26,7 @@ make install          # installs to ~/.local/bin (or /usr/local/bin); see "make 
 command -v markee     # check that it is on your PATH
 ```
 
-Agents don't always start hooks with your interactive shell's `PATH`. If nothing shows up on the display, put the full path in the hook command (for example `/home/you/.local/bin/markee claude-hook`). The hooks are in markee releases after 1.1.1; older builds, including the packaged 1.1.1, don't have these subcommands. The hooks find the display the same way the client subcommands do (`--url` / `MARKEE_URL`, `-H`/`-p`, `MARKEE_HOST`/`MARKEE_PORT`, `config.ini`, or `--discover`). With discovery, the address found is cached in `${TMPDIR:-/tmp}/markee-mdns-cache.json` and looked up again if that display stops answering. Per-session state is kept in `${TMPDIR:-/tmp}/markee-claude-<session>.json` and `markee-antigravity-<conversation>.json`.
+Agents don't always start hooks with your interactive shell's `PATH`. If nothing shows up on the display, put the full path in the hook command (for example `/home/you/.local/bin/markee claude-hook`). **On macOS, if you run `Markee.app`, point the hook at the binary inside the app**: `/Applications/Markee.app/Contents/MacOS/markee claude-hook` (or `~/Applications/...` if that's where `make install` put it). That way the hook doesn't depend on the agent's `PATH`, and it always matches the version of the app you're running. The hooks are in markee releases after 1.1.1; older builds, including the packaged 1.1.1, don't have these subcommands. The hooks find the display the same way the client subcommands do (`--url` / `MARKEE_URL`, `-H`/`-p`, `MARKEE_HOST`/`MARKEE_PORT`, `config.ini`, or `--discover`). With discovery, the address found is cached in `${TMPDIR:-/tmp}/markee-mdns-cache.json` and looked up again if that display stops answering. Per-session state is kept in `${TMPDIR:-/tmp}/markee-claude-<session>.json` and `markee-antigravity-<conversation>.json`.
 
 ### markee claude-hook
 
@@ -43,7 +43,7 @@ A [Claude Code hook](https://docs.claude.com/en/docs/claude-code/hooks) that str
 
 The top row shows `PROJECT` (or `LABEL:PROJECT` when `--label` / `MARKEE_LABEL` / `config.ini` `label` is set) plus compact `R`/`E`/`C` counters when they fit. Long lines scroll **once** (`scroll: 1`) and rest left-aligned with the right side clipped—no line ever scrolls continuously. The hook reads `~/.config/markee/config.ini` defaults, supports `--discover` / `MARKEE_HOST=auto` for mDNS/Bonjour LAN discovery, gives up on each request to markee after 2 seconds, and always exits 0.
 
-Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`), using the full path to `markee` if it isn't on the agent's `PATH`:
+Add this to `~/.claude/settings.json` (or a project's `.claude/settings.json`), using the full path to `markee` if it isn't on the agent's `PATH` (on macOS with `Markee.app`, replace each `markee claude-hook` with `/Applications/Markee.app/Contents/MacOS/markee claude-hook`):
 
 ```json
 {
@@ -81,7 +81,7 @@ A [Google Antigravity hook](https://antigravity.google/docs/hooks) that streams 
 
 Lines that fit stay static; any overflowing line scrolls **once** (`scroll: 1`) and then rests left-aligned with the right side clipped—no line ever scrolls continuously. The hook never blocks Antigravity: it gives up on each request to markee after 2 seconds, always writes valid hook JSON to stdout, and always exits 0.
 
-Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (project-specific), using the full path to `markee` if it isn't on the agent's `PATH`:
+Add this to `~/.gemini/config/hooks.json` (global) or `.agents/hooks.json` (project-specific), using the full path to `markee` if it isn't on the agent's `PATH` (on macOS with `Markee.app`, replace each `markee antigravity-hook` with `/Applications/Markee.app/Contents/MacOS/markee antigravity-hook`):
 
 ```json
 {
