@@ -1841,10 +1841,13 @@ static bool handle_display_controls(MarkeeServer *srv, int fd, const HttpRequest
             opts.sky_lon = lon_v;
             opts.has_sky_coords = true;
         }
+        /* Allow --repo / ?repo= to configure pr_repo when running pr_watch. */
+        bool is_pr_watch = strcasecmp(app_name, "pr_watch") == 0;
         const struct { const char *qkey; char *dst; size_t cap; } str_params[] = {
             {"targets", opts.uptime_targets, sizeof(opts.uptime_targets)},
             {"ics",     opts.meeting_ics,    sizeof(opts.meeting_ics)},
-            {"repo",    opts.git_repo,       sizeof(opts.git_repo)},
+            {"repo",    is_pr_watch ? opts.pr_repo : opts.git_repo,
+                        is_pr_watch ? sizeof(opts.pr_repo) : sizeof(opts.git_repo)},
             {"github",  opts.git_github,     sizeof(opts.git_github)},
             {"pr",      opts.pr_number,      sizeof(opts.pr_number)},
             {"path",    opts.log_path,       sizeof(opts.log_path)},
@@ -1863,10 +1866,6 @@ static bool handle_display_controls(MarkeeServer *srv, int fd, const HttpRequest
                     return true;
                 }
                 memcpy(str_params[i].dst, val, len + 1);
-                /* Allow --repo / ?repo= to configure pr_repo when running pr_watch. */
-                if (strcmp(str_params[i].qkey, "repo") == 0 && strcasecmp(app_name, "pr_watch") == 0) {
-                    snprintf(opts.pr_repo, sizeof(opts.pr_repo), "%s", val);
-                }
             }
         }
         char err[160] = {0};
@@ -1874,11 +1873,11 @@ static bool handle_display_controls(MarkeeServer *srv, int fd, const HttpRequest
             send_error(fd, 400, "Bad Request", err[0] ? err : "unknown app", ka);
             return true;
         }
-        char running[64];
+        char running[sizeof(app_name)];
         if (!programs_get_running_name(disp, running, sizeof(running))) {
             snprintf(running, sizeof(running), "%s", app_name);
         }
-        char json[128];
+        char json[192];
         snprintf(json, sizeof(json), "{\"ok\":true,\"running\":\"%s\"}", running);
         send_json(fd, 200, "OK", json, ka);
         return true;
