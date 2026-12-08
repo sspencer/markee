@@ -208,6 +208,10 @@ void renderer_draw_canvas(const MkCanvas *canvas,
                           float dt,
                           double now);
 
+/* Draw the full window (case, bezel, LEDs) with the software canvas, as a still frame.
+ * Returns straight-alpha RGBA8 of layout->window_w x window_h (caller frees), or NULL. */
+uint8_t *renderer_render_rgba(const MarkeeLayout *layout, const uint8_t *pixels, uint8_t brightness, double now);
+
 /* Draw one frame of the plastic-encased LED display onto the active window canvas. */
 void renderer_draw(const MarkeeLayout *layout,
                    const uint8_t *pixels,

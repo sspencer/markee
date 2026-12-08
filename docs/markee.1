@@ -310,6 +310,8 @@ Show, inspect, or dismiss transient notifications with automatic screen restore.
 .TP
 .B GET / POST / DELETE /frame
 Read or write \fIWxH\fR PNGs or raw 24-bit RGB (\fB/frame.rgb\fR).
+\fBGET /frame?rendered=1\fR returns a PNG of the whole rendered window
+(case, bezel and LED shapes), also with \fB\-\-headless\fR.
 .TP
 .B GET / POST / DELETE /animate
 Play animated GIFs (\fB?fill=\fR, \fB?fit=\fR, \fB?speed=\fR, \fB?loop=\fR),

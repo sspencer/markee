@@ -36,6 +36,7 @@ BUILD_DIR       := build
 CORE_SRCS   := $(SRC_DIR)/activity.c \
                $(SRC_DIR)/appq.c \
                $(SRC_DIR)/audio.c \
+               $(SRC_DIR)/canvas_soft.c \
                $(SRC_DIR)/cli.c \
                $(SRC_DIR)/display.c \
                $(SRC_DIR)/draw.c \

@@ -3,11 +3,13 @@
 #include "renderer.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
+#include "canvas_soft.h"
 #include "platform_win.h"
 #include "wlayer.h"
 
@@ -1048,7 +1050,7 @@ typedef struct {
     const MarkeeLayout *L;
     const uint8_t *pixels;
     float bright; /* 0..1 */
-    float dt;
+    float dt;     /* < 0: still snapshot; animated styles show their settled state and keep their state */
     double now;
     MkRect cavity;
     float cavity_r;
@@ -1398,8 +1400,15 @@ static void draw_incandescent(const MatrixPaint *p) {
                     C->fill_circle(C->ctx, cx, cy, pitch * 0.37f, (MkColor){20, 19, 18, 255});
                     continue;
                 }
-                float *hp = &h[((size_t)y * (size_t)L->width + (size_t)x) * 3];
-                if (pass == 1) {
+                float settled[3];
+                float *hp = p->dt < 0.0f ? settled : &h[((size_t)y * (size_t)L->width + (size_t)x) * 3];
+                if (hp == settled) {
+                    uint8_t r, g, b;
+                    lit_rgb(p, x, y, &r, &g, &b);
+                    hp[0] = (float)r / 255.0f;
+                    hp[1] = (float)g / 255.0f;
+                    hp[2] = (float)b / 255.0f;
+                } else if (pass == 1) {
                     uint8_t r, g, b;
                     lit_rgb(p, x, y, &r, &g, &b);
                     hp[0] = renderer_fade_step(hp[0], (float)r / 255.0f, dt, 0.05f, 0.18f);
@@ -1558,8 +1567,9 @@ static void draw_flipdot(const MatrixPaint *p) {
         for (int x = 0; x < L->width; x++) {
             const uint8_t *px = &p->pixels[((size_t)y * (size_t)L->width + (size_t)x) * 3];
             float target = luma(px[0], px[1], px[2]) > 64 ? 1.0f : 0.0f;
-            float *t = &f[(size_t)y * (size_t)L->width + (size_t)x];
-            *t = target > *t ? fminf(target, *t + step) : fmaxf(target, *t - step);
+            float settled = target;
+            float *t = p->dt < 0.0f ? &settled : &f[(size_t)y * (size_t)L->width + (size_t)x];
+            if (t != &settled) *t = target > *t ? fminf(target, *t + step) : fmaxf(target, *t - step);
 
             float cx0 = L->matrix_x + (float)x * pitch, cy0 = L->matrix_y + (float)y * pitch;
             C->fill_rect(C->ctx, (MkRect){cx0 + hinset, cy0 + hinset, housing, housing},
@@ -1580,6 +1590,9 @@ static void draw_flipdot(const MatrixPaint *p) {
     }
 }
 
+static void renderer_draw_canvas_locked(const MkCanvas *C, const MarkeeLayout *L, const uint8_t *pixels,
+                                        uint8_t brightness, float dt, double now);
+
 void renderer_draw_canvas(const MkCanvas *C,
                           const MarkeeLayout *L,
                           const uint8_t *pixels,
@@ -1587,6 +1600,28 @@ void renderer_draw_canvas(const MkCanvas *C,
                           float dt,
                           double now) {
     if (!C || !L || !pixels) return;
+    /* The window and GET /frame?rendered=1 (a server thread) share the animated styles' state. */
+    static pthread_mutex_t draw_lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&draw_lock);
+    renderer_draw_canvas_locked(C, L, pixels, brightness, dt, now);
+    pthread_mutex_unlock(&draw_lock);
+}
+
+uint8_t *renderer_render_rgba(const MarkeeLayout *L, const uint8_t *pixels, uint8_t brightness, double now) {
+    if (!L || !pixels) return NULL;
+    MkSoftCanvas sc;
+    if (!mk_soft_canvas_init(&sc, L->window_w, L->window_h)) return NULL;
+    MkCanvas canvas = mk_soft_canvas(&sc);
+    renderer_draw_canvas(&canvas, L, pixels, brightness, -1.0f, now);
+    return mk_soft_canvas_take_rgba(&sc);
+}
+
+static void renderer_draw_canvas_locked(const MkCanvas *C,
+                                        const MarkeeLayout *L,
+                                        const uint8_t *pixels,
+                                        uint8_t brightness,
+                                        float dt,
+                                        double now) {
 
     const float bright = (float)brightness / 100.0f;
     const float z = L->zoom;

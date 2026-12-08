@@ -19,6 +19,7 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "appq.h"
@@ -26,7 +27,9 @@
 #include "config.h"
 #include "draw.h"
 #include "json.h"
+#include "png_codec.h"
 #include "programs.h"
+#include "renderer.h"
 #include "webui.h"
 
 struct MarkeeServer {
@@ -810,6 +813,58 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
     return false;
 }
 
+/* Largest window GET /frame?rendered=1 will rasterize (64 MB of RGBA). */
+#define RENDERED_FRAME_MAX_PIXELS (16 * 1024 * 1024)
+
+/* GET /frame?rendered=1: the whole window (case, bezel, LED shapes) as an RGBA PNG, drawn in software
+ * from the settings main publishes, so it works in --headless too. */
+static void send_rendered_frame(MarkeeDisplay *disp, int fd, bool ka) {
+    MarkeeWindowInfo w;
+    display_get_window_info(disp, &w);
+    MarkeePixelShape shape = (w.pixel_shape >= 0 && w.pixel_shape < MARKEE_PIXEL_COUNT)
+                                 ? (MarkeePixelShape)w.pixel_shape : MARKEE_PIXEL_SQUARE;
+    MarkeeLayout L = renderer_compute_layout(disp->width, disp->height, w.zoom, shape, w.dpi, 0, 0);
+    L.case_theme = (w.case_theme >= 0 && w.case_theme < MARKEE_CASE_COUNT)
+                       ? (MarkeeCaseTheme)w.case_theme : (MarkeeCaseTheme)0;
+    L.borderless = w.borderless;
+    renderer_apply_borderless_margins(&L);
+    if (L.window_w <= 0 || L.window_h <= 0 ||
+        (long long)L.window_w * L.window_h > RENDERED_FRAME_MAX_PIXELS) {
+        char err[160];
+        snprintf(err, sizeof(err), "{\"error\":\"rendered window %dx%d is larger than %d pixels\"}",
+                 L.window_w, L.window_h, RENDERED_FRAME_MAX_PIXELS);
+        send_json(fd, 400, "Bad Request", err, ka);
+        return;
+    }
+
+    uint8_t *rgb = malloc(disp->frame_bytes);
+    uint8_t brightness = 100;
+    uint8_t *rgba = NULL;
+    if (rgb && display_snapshot(disp, rgb, disp->frame_bytes, &brightness)) {
+        struct timespec now = {0, 0};
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        rgba = renderer_render_rgba(&L, rgb, brightness, (double)now.tv_sec + (double)now.tv_nsec * 1e-9);
+    }
+    free(rgb);
+
+    uint8_t *png = NULL;
+    size_t png_len = 0;
+    bool ok = false;
+    if (rgba) {
+        pthread_mutex_lock(&disp->png_lock);
+        ok = png_encode(rgba, L.window_w, L.window_h, 4, &png, &png_len);
+        pthread_mutex_unlock(&disp->png_lock);
+        free(rgba);
+    }
+    if (!ok || !png) {
+        free(png);
+        send_json(fd, 500, "Internal Server Error", "{\"error\":\"failed to render frame\"}", ka);
+        return;
+    }
+    send_response(fd, 200, "OK", "image/png", png, png_len, ka);
+    free(png);
+}
+
 static bool handle_frame_io(MarkeeServer *srv, int fd, const HttpRequest *req) {
     MarkeeDisplay *disp = srv->disp;
     bool ka = req->keep_alive;
@@ -823,6 +878,25 @@ static bool handle_frame_io(MarkeeServer *srv, int fd, const HttpRequest *req) {
                         (query_get(req->query, "format", fmt, sizeof(fmt)) &&
                          (strcasecmp(fmt, "raw") == 0 || strcasecmp(fmt, "rgb") == 0)) ||
                         contains_ci(req->accept, "application/octet-stream");
+
+        char rv[16] = {0};
+        if (query_get(req->query, "rendered", rv, sizeof(rv))) {
+            bool on = strcmp(rv, "1") == 0 || strcasecmp(rv, "true") == 0;
+            if (!on && strcmp(rv, "0") != 0 && strcasecmp(rv, "false") != 0) {
+                send_json(fd, 400, "Bad Request",
+                          "{\"error\":\"rendered must be 1, 0, true or false\"}", ka);
+                return true;
+            }
+            if (on && want_raw) {
+                send_json(fd, 400, "Bad Request",
+                          "{\"error\":\"rendered=1 returns PNG only; drop format=raw or /frame.rgb\"}", ka);
+                return true;
+            }
+            if (on) {
+                send_rendered_frame(disp, fd, ka);
+                return true;
+            }
+        }
 
         if (want_raw) {
             uint8_t *raw = malloc(disp->frame_bytes);

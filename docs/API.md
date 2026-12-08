@@ -94,7 +94,7 @@ curl -o capture.png http://127.0.0.1:7433/frame
 | **Web UI** | `GET` | [`/ui`](#web-playground) (`/ui/`) | Built-in single-page browser studio (live preview, `/draw` editor, GIF/PNG dropzone, alerts) |
 | **Drawing** | `POST` `PUT` | [`/draw`](#post-draw) (`/api/draw`) | Run an atomic JSON batch of shapes, pixels, text, and images (optional `?ttl=<sec>` or `?clear_after=<sec>`) |
 | **Notify** | `GET` `POST` `PUT` `DELETE` | [`/notify`](#post-notify) (`/api/notify`) | Show a transient notification banner or draw batch for `ttl` seconds, then restore prior state |
-| **Frames** | `GET` | [`/frame`](#get-frame) (`/frame.png`, `/frame.rgb`, `/api/frame`) | Read displayed pixels as a PNG or raw RGB24 |
+| **Frames** | `GET` | [`/frame`](#get-frame) (`/frame.png`, `/frame.rgb`, `/api/frame`) | Read displayed pixels as a PNG or raw RGB24, or the whole rendered window (`?rendered=1`) |
 | | `POST` `PUT` | [`/frame`](#post-frame) (`/frame.png`, `/frame.rgb`, `/api/frame`) | Replace the entire frame with a PNG or raw RGB24 |
 | | `DELETE` | [`/frame`](#delete-frame-post-clear) (`/api/frame`) | Clear display to black |
 | | `POST` | [`/clear`](#delete-frame-post-clear) | Clear display to black |
@@ -573,11 +573,28 @@ Reads back the currently displayed pixels (including active demo or scrolling te
 |---|---|---|
 | **PNG** (default) | `GET /frame`, `GET /frame.png` | `image/png` (`W×H`, 24-bit RGB, no alpha) |
 | **Raw RGB24** | `GET /frame.rgb`, `?format=raw`, `?format=rgb`, or header `Accept: application/octet-stream` | `application/octet-stream` (`W × H × 3` bytes) |
+| **Rendered window** | `?rendered=1` (or `true`) | `image/png` (RGBA, window size) |
 
 ```bash
 curl -o capture.png http://127.0.0.1:7433/frame
 curl -o capture.rgb "http://127.0.0.1:7433/frame?format=raw"   # 3456 bytes at 72x16
+curl -o window.png "http://127.0.0.1:7433/frame?rendered=1"    # 815x272 at zoom 1, 110 dpi
 ```
+
+#### Rendered window (`?rendered=1`)
+
+Returns the whole window as the GUI draws it: the enclosure (case theme), bezel, faceplate, drop shadow, and every LED in the current pixel style, with GUI brightness applied. A CPU renderer draws it, so it also works in `--headless` mode, where it uses `--shape`, `--case`, `--zoom`, `--dpi` and `--borderless` (the default DPI is 110 when `--dpi` is not set).
+
+- With a GUI window, the image size matches `window` → `window_w` × `window_h` from [`GET /info`](#get-info). In `--borderless` mode the backdrop is transparent.
+- Animated styles (`incandescent`, `flipdot`) are shown settled, as if the current frame had been on screen for a while.
+- Small antialiasing differences from the Metal or raylib window are possible.
+- `rendered=0` (or `false`) returns the normal `W×H` PNG.
+
+| Status | When |
+|---|---|
+| `200` | PNG returned |
+| `400` | `rendered` is not `1`, `0`, `true` or `false`; `rendered=1` combined with raw output (`/frame.rgb`, `?format=raw`); or the window is larger than 16,777,216 pixels |
+| `500` | Out of memory or PNG encoding failed |
 
 ### POST /frame
 

@@ -665,6 +665,8 @@ static void publish_window_info(MarkeeDisplay *disp, const MarkeeLayout *L, unsi
     w.zoom = L->zoom;
     w.dpi = L->dpi;
     w.borderless = L->borderless;
+    w.pixel_shape = (int)L->pixel_shape;
+    w.case_theme = (int)L->case_theme;
     display_set_window_info(disp, &w);
 }
 
@@ -1190,6 +1192,10 @@ int main(int argc, char **argv) {
             .mono_accent = &mono_accent,
             .mono_color = &mono_color,
         };
+        /* No window: publish only the render settings that GET /frame?rendered=1 needs. */
+        display_set_window_info(&display, &(MarkeeWindowInfo){
+            .zoom = zoom, .dpi = override_dpi, .borderless = borderless,
+            .pixel_shape = (int)pixel_shape, .case_theme = (int)case_theme});
         struct timespec ts = {.tv_sec = 0, .tv_nsec = 16666667L}; /* ~60 Hz */
         struct timespec t0 = {0, 0};
         clock_gettime(CLOCK_MONOTONIC, &t0);
