@@ -134,7 +134,7 @@ SAN_TARGET  := test_api_san
 FUZZ_DIR    := $(TEST_DIR)/fuzz
 FUZZ_OUT    := $(BUILD_DIR)/fuzz
 
-.PHONY: all debug release run test sanitize sanitize-build fuzz-smoke fuzz app tarball clean distclean install uninstall help
+.PHONY: all debug release run test snapshots sanitize sanitize-build fuzz-smoke fuzz app tarball clean distclean install uninstall help
 
 all: $(TARGET)
 
@@ -200,6 +200,9 @@ test: $(TARGET) $(TEST_TARGET)
 	./$(TEST_TARGET)
 	python3 -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
 endif
+
+snapshots: $(TARGET)
+	python3 $(TEST_DIR)/snapshots.py
 
 $(SAN_TARGET): $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(LUA_GEN_H) $(LUA_HOOKS_H) $(LUA_SAN_OBJ)
 	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -o $@ $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
@@ -321,6 +324,7 @@ help:
 	@echo "  make release    Rebuild with full optimization (-O3)"
 	@echo "  make run        Build and launch ./$(TARGET)"
 	@echo "  make test       Build and run the C unit & socket API test suite"
+	@echo "  make snapshots  Render deterministic visual snapshot gallery in build/snapshots/"
 	@echo "  make sanitize   Build and run tests with ASan + UBSan"
 	@echo "  make fuzz-smoke Build and run standalone ASan/UBSan parser fuzzers"
 	@echo "  make fuzz       Build libFuzzer binaries (requires LLVM clang)"
