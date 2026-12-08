@@ -1614,8 +1614,87 @@ static void tick_animations(MarkeeDisplay *disp, double time_sec) {
     pthread_mutex_unlock(&disp->lock);
 }
 
+static void display_tick_run(MarkeeDisplay *disp, double time_sec);
+
 void display_tick(MarkeeDisplay *disp, double time_sec) {
     if (!disp || !disp->pixels) return;
+    display_tick_run(disp, time_sec);
+    pthread_mutex_lock(&disp->lock);
+    disp->tick_done_time = time_sec;
+    disp->has_tick_done = true;
+    pthread_mutex_unlock(&disp->lock);
+}
+
+static double realtime_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+void display_set_fake_time(MarkeeDisplay *disp, bool enabled) {
+    if (!disp) return;
+    pthread_mutex_lock(&disp->lock);
+    if (enabled && !disp->fake_time) {
+        disp->fake_now = 0.0;
+        disp->fake_wall_start = realtime_now();
+    }
+    disp->fake_time = enabled;
+    pthread_mutex_unlock(&disp->lock);
+}
+
+bool display_fake_time_enabled(MarkeeDisplay *disp) {
+    if (!disp) return false;
+    pthread_mutex_lock(&disp->lock);
+    bool on = disp->fake_time;
+    pthread_mutex_unlock(&disp->lock);
+    return on;
+}
+
+double display_clock(MarkeeDisplay *disp, double real_now) {
+    if (!disp) return real_now;
+    pthread_mutex_lock(&disp->lock);
+    double t = disp->fake_time ? disp->fake_now : real_now;
+    pthread_mutex_unlock(&disp->lock);
+    return t;
+}
+
+double display_wall_clock(MarkeeDisplay *disp) {
+    if (disp) {
+        pthread_mutex_lock(&disp->lock);
+        bool on = disp->fake_time;
+        double t = disp->fake_wall_start + disp->fake_now;
+        pthread_mutex_unlock(&disp->lock);
+        if (on) return t;
+    }
+    return realtime_now();
+}
+
+bool display_advance_fake_time(MarkeeDisplay *disp, double sec, double *now_out) {
+    if (!disp || !(sec >= 0.0)) return false;
+    pthread_mutex_lock(&disp->lock);
+    bool on = disp->fake_time;
+    if (on) {
+        disp->fake_now += sec;
+        if (now_out) *now_out = disp->fake_now;
+    }
+    pthread_mutex_unlock(&disp->lock);
+    return on;
+}
+
+bool display_wait_tick(MarkeeDisplay *disp, double t, double timeout_sec) {
+    if (!disp) return false;
+    struct timespec step = {.tv_sec = 0, .tv_nsec = 1000000L}; /* 1 ms */
+    for (double waited = 0.0;; waited += 0.001) {
+        pthread_mutex_lock(&disp->lock);
+        bool done = disp->has_tick_done && disp->tick_done_time >= t;
+        pthread_mutex_unlock(&disp->lock);
+        if (done) return true;
+        if (waited >= timeout_sec) return false;
+        nanosleep(&step, NULL);
+    }
+}
+
+static void display_tick_run(MarkeeDisplay *disp, double time_sec) {
 
     pthread_mutex_lock(&disp->lock);
     if (!disp->has_tick_time) {

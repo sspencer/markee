@@ -3293,6 +3293,97 @@ static void *ticker_thread_main(void *arg) {
     return NULL;
 }
 
+/* Like the main loop: ticks with real time, which --fake-time replaces with the fake clock. */
+static void *fake_clock_loop_main(void *arg) {
+    TickerArg *ta = (TickerArg *)arg;
+    double real = 1000.0;
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 2000000L}; /* 2 ms */
+    while (atomic_load(&ta->running)) {
+        display_tick(ta->disp, display_clock(ta->disp, real));
+        real += 0.05;
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+
+static void test_debug_tick_api(void) {
+    MarkeeDisplay disp;
+    assert(display_init(&disp, 72, 16, false));
+    MarkeeAudio *audio = audio_create(false);
+    assert(audio != NULL);
+    MarkeeServer *srv = server_start_ex(&disp, audio, "127.0.0.1", 0, NULL);
+    assert(srv != NULL);
+    uint16_t port = server_get_port(srv);
+
+    /* Without --fake-time: 409, and /info reports null. */
+    HttpResp r = do_request(port, "POST", "/debug/tick?ms=10", NULL, NULL, 0);
+    assert(r.status == 409);
+    free(r.body);
+    r = do_request(port, "GET", "/info", NULL, NULL, 0);
+    assert(r.status == 200 && strstr((char *)r.body, "\"fake_time_ms\":null") != NULL);
+    free(r.body);
+    assert(display_clock(&disp, 7.5) == 7.5);
+
+    display_set_fake_time(&disp, true);
+    assert(display_clock(&disp, 7.5) == 0.0);
+    TickerArg ta = {.disp = &disp};
+    atomic_store(&ta.running, true);
+    pthread_t th;
+    assert(pthread_create(&th, NULL, fake_clock_loop_main, &ta) == 0);
+
+    /* Bad input: 400; wrong method: 405. */
+    const char *bad[] = {"/debug/tick", "/debug/tick?ms=", "/debug/tick?ms=-1",
+                         "/debug/tick?ms=3600001", "/debug/tick?ms=abc", "/debug/tick?ms=1.5"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        r = do_request(port, "POST", bad[i], NULL, NULL, 0);
+        assert(r.status == 400);
+        free(r.body);
+    }
+    r = do_request(port, "GET", "/debug/tick?ms=1", NULL, NULL, 0);
+    assert(r.status == 405);
+    free(r.body);
+
+    /* A 1 s notification lasts exactly 1 s of fake time, however long real time runs. */
+    r = do_request(port, "POST", "/fill?color=blue", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+    const char *notif = "{\"text\":\"T\",\"ttl\":1}";
+    r = do_request(port, "POST", "/notify", "application/json", notif, strlen(notif));
+    assert(r.status == 200);
+    free(r.body);
+    struct timespec pause = {.tv_sec = 0, .tv_nsec = 50000000L}; /* 50 ms real, ~25 loop ticks */
+    nanosleep(&pause, NULL);
+    r = do_request(port, "POST", "/debug/tick?ms=900", NULL, NULL, 0);
+    assert(r.status == 200);
+    assert(strstr((char *)r.body, "\"now_ms\":900") != NULL);
+    assert(strstr((char *)r.body, "\"ticked\":true") != NULL);
+    free(r.body);
+    r = do_request(port, "GET", "/notify", NULL, NULL, 0);
+    assert(strstr((char *)r.body, "\"active\":true") != NULL);
+    free(r.body);
+    r = do_request(port, "POST", "/api/debug/tick?ms=200", NULL, NULL, 0);
+    assert(r.status == 200 && strstr((char *)r.body, "\"now_ms\":1100") != NULL);
+    free(r.body);
+    r = do_request(port, "GET", "/notify", NULL, NULL, 0);
+    assert(strstr((char *)r.body, "\"active\":false") != NULL);
+    free(r.body);
+    r = do_request(port, "GET", "/info", NULL, NULL, 0);
+    assert(strstr((char *)r.body, "\"fake_time_ms\":1100") != NULL);
+    free(r.body);
+    double wall0 = display_wall_clock(&disp);
+    r = do_request(port, "POST", "/debug/tick?ms=0", NULL, NULL, 0);
+    assert(r.status == 200);
+    free(r.body);
+    assert(display_wall_clock(&disp) == wall0);
+
+    atomic_store(&ta.running, false);
+    pthread_join(th, NULL);
+    server_stop(srv);
+    audio_destroy(audio);
+    display_destroy(&disp);
+    printf("[PASS] fake clock (--fake-time, POST /debug/tick)\n");
+}
+
 static void test_concurrency_and_security_regressions(void) {
     MarkeeDisplay disp;
     assert(display_init(&disp, 72, 16, false));
@@ -4778,6 +4869,7 @@ int main(void) {
     test_draw_image_op();
     test_events_api();
     test_notify_ttl_api();
+    test_debug_tick_api();
     test_draw_clear_after_api();
     test_widgets_api();
     test_ini_config();

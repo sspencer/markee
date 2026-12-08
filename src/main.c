@@ -116,6 +116,8 @@ static void print_usage(const char *prog) {
            "      --demo              Start with the built-in demo animation (default: blank)\n"
            "      --mute              Disable alert sound playback (alias: --no-audio)\n"
            "      --headless          Run API server only without opening a GUI window\n"
+           "      --fake-time         Freeze the clock; animations and applets advance only\n"
+           "                          via POST /debug/tick?ms=N (for tests)\n"
            "      --config <path>     Load defaults from an INI config file (default:\n"
            "                          ~/.config/markee/config.ini if present)\n"
            "      --no-config         Ignore ~/.config/markee/config.ini\n",
@@ -765,6 +767,7 @@ int main(int argc, char **argv) {
     snprintf(prog_opts.log_match, sizeof(prog_opts.log_match), "%s", cfg.log_match);
     programs_set_defaults(&prog_opts);
     bool headless = cfg.headless;
+    bool fake_time = false;
     bool save_position = cfg.save_position;
     const char *open_url = NULL;
     bool position_from_cli = false;
@@ -945,6 +948,8 @@ int main(int argc, char **argv) {
             mute = true;
         } else if (strcmp(argv[i], "--headless") == 0) {
             headless = true;
+        } else if (strcmp(argv[i], "--fake-time") == 0) {
+            fake_time = true;
         } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             i++; /* already loaded in pre-scan */
         } else if (strcmp(argv[i], "--no-config") == 0) {
@@ -1049,6 +1054,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Failed to initialize %dx%d display state\n", width, height);
         return 1;
     }
+    if (fake_time) display_set_fake_time(&display, true);
     if (mono_enabled) {
 #ifdef __APPLE__
         if (mono_accent) {
@@ -1205,7 +1211,7 @@ int main(int argc, char **argv) {
             double t = (double)(now.tv_sec - t0.tv_sec) +
                        (double)(now.tv_nsec - t0.tv_nsec) * 1e-9;
             appq_drain(appq, handle_app_action, &happ);
-            display_tick(&display, t);
+            display_tick(&display, display_clock(&display, t));
             int pending_snd = display_take_pending_alert(&display);
             if (pending_snd > 0) audio_trigger(audio, pending_snd, 100);
             audio_tick(audio);
@@ -1440,7 +1446,7 @@ int main(int argc, char **argv) {
                 macos_ui_update_status_item(rec_now);
             }
 #endif
-            display_tick(&display, now);
+            display_tick(&display, display_clock(&display, now));
             {
                 uint64_t frames = display_get_frames_received(&display);
                 if (frames != last_activity_frames) {

@@ -262,6 +262,7 @@ _markee() {
         '--blank[Start with blank display]' \
         '(--mute --no-audio)'{--mute,--no-audio}'[Disable alert sound playback]' \
         '--headless[Run API server without GUI window]' \
+        '--fake-time[Freeze the clock; advance via POST /debug/tick]' \
         '--layer-shell=-[Show as a Wayland layer surface]::layer:(background bottom top overlay)' \
         '--no-layer-shell[Use a normal window]' \
         '--tray[Show tray / macOS menu bar icon]' \

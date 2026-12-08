@@ -56,6 +56,8 @@
 - [Local control](#local-control)
   - [Local control socket](#local-control-socket)
   - [POST /window/raise](#post-windowraise)
+- [Testing](#testing)
+  - [POST /debug/tick](#post-debugtick)
 - [Recipes](#recipes)
 - [Protocol details and limits](#protocol-details-and-limits)
   - [Responses, errors, and CORS](#responses-errors-and-cors)
@@ -122,6 +124,7 @@ curl -o capture.png http://127.0.0.1:7433/frame
 | **Record** | `GET` `POST` `DELETE` | [`/record`](#gif-recording) (`/api/record`) | Start, inspect, or stop recording displayed frames to an animated `image/gif` |
 | **Window** | `POST` | [`/window/raise`](#post-windowraise) | Bring the markee window to the front |
 | | `POST` | [`/url`](URL-SCHEME.md#post-url) | Run a `markee://` link (body or `?url=`) |
+| **Testing** | `POST` | [`/debug/tick`](#post-debugtick) (`/api/debug/tick`) | Advance the `--fake-time` clock by `?ms=N` |
 | **CORS** | `OPTIONS` | `*` | CORS preflight (`204 No Content`) |
 
 ---
@@ -248,6 +251,7 @@ curl http://127.0.0.1:7433/info
 | `audio_ready` | bool | Whether an audio output device is ready for alert chimes |
 | `alert_sounds` | int | Number of built-in alert sounds (`3`) |
 | `window` | object \| null | GUI window geometry, or `null` with `--headless`. `window_w`/`window_h`: outer window size in logical points (includes the shadow margin). `x`/`y`: window origin. `zoom`: current zoom. `dpi`: logical DPI in use (`--dpi`, detected, or the 110 default). `detected_dpi`: DPI computed from the monitor's reported size, or `null` if the OS reports none or it is outside 72–240. `borderless`: floating widget mode. `monitor_w`/`monitor_h`: logical size of the window's monitor. `monitor_width_mm`: physical width reported by the OS (`0` if unknown). The monitor fields refresh about once a second |
+| `fake_time_ms` | int \| null | Fake clock in milliseconds since start with `--fake-time` (see [POST /debug/tick](#post-debugtick)), else `null` |
 | `fonts` | object | Built-in font metrics keyed by `small`, `medium`, `prop`, and `large`, each reporting `height` (full vertical bounding box including descenders), `cap_height`, `descender`, `advance` (`null` for proportional), and `aliases` |
 
 ---
@@ -1156,6 +1160,47 @@ The socket is created mode `0600`, so only the user who started markee can conne
 ### POST /window/raise
 
 Brings the markee window to the front (restoring it if minimized). A second `markee` launch calls this on the running instance. Returns `{"ok":true}`. In `--headless` mode it does nothing and still returns `200`. Whether the window actually takes focus is up to the window manager (on Hyprland, enable `misc:focus_on_activate`).
+
+---
+
+## Testing
+
+### POST /debug/tick
+
+**Methods:** `POST` · **Alias:** `/api/debug/tick`
+
+Start markee with `--fake-time` to freeze its clock at `0`. The clock then moves only when you call `POST /debug/tick?ms=N`, so tests get the same frames on every run. These follow the fake clock:
+
+- scrolling text, GIF animation, widgets (`clock`, `countdown`), transitions, the demo;
+- notification `ttl`, `/draw?ttl=`, idle dimming and GIF recording;
+- Lua applets: `markee.now`, `markee.sleep`, `markee.events` timeouts and `markee.wall_time` (start wall time plus fake time).
+
+These stay on real time: Lua `os.time`/`os.date`/`os.clock`, `markee.http`/`markee.exec` timeouts, alert audio, and the GUI's LED style effects (incandescent fade, flip-dot flips).
+
+| Parameter | Values |
+|---|---|
+| `ms` | Milliseconds to advance, integer `0`–`3600000` (required) |
+
+The response comes after the display loop has ticked at the new time, so a following `GET /frame` shows built-in animations at that time. A Lua applet wakes on the tick and draws on its own thread, so its next frame can arrive a few milliseconds later.
+
+```bash
+markee --headless --fake-time -p 7433 &
+curl -X POST "http://127.0.0.1:7433/demo?enabled=1"
+curl -X POST "http://127.0.0.1:7433/debug/tick?ms=500"
+curl -o t500.png  http://127.0.0.1:7433/frame
+```
+
+```json
+{"ok":true,"ms":500,"now_ms":500,"ticked":true}
+```
+
+`now_ms` is the fake time after the tick. `ticked` is `false` if the display loop did not reach the new time within 1 second.
+
+| Status | Cause |
+|---|---|
+| `400` | `ms` missing, not an integer, or outside `0`–`3600000` |
+| `405` | Method other than `POST` |
+| `409` | markee was not started with `--fake-time` |
 
 ---
 

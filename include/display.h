@@ -228,6 +228,11 @@ struct MarkeeDisplay {
     bool has_tick_time;
     double last_tick_time;
     double last_activity_time;
+    bool fake_time;                     /* --fake-time: the clock moves only via POST /debug/tick */
+    double fake_now;                    /* Fake clock in seconds since start (fake_time only) */
+    double fake_wall_start;             /* CLOCK_REALTIME at display_set_fake_time(true) */
+    bool has_tick_done;
+    double tick_done_time;              /* time_sec of the last display_tick() that finished */
     char accessible_text[256];          /* Human-readable summary for screen readers (VoiceOver) */
     MarkeeWindowInfo window;            /* GUI window geometry for GET /info (valid=false headless) */
 };
@@ -352,5 +357,18 @@ int display_take_pending_alert(MarkeeDisplay *disp);
 
 /* Advance 60 Hz animations (startup demo, active GIF animation, widget, or scrolling text). */
 void display_tick(MarkeeDisplay *disp, double time_sec);
+
+/* Fake clock (--fake-time). While enabled, display_clock() ignores real time and returns the
+ * fake time, which only display_advance_fake_time() (POST /debug/tick) moves forward. */
+void display_set_fake_time(MarkeeDisplay *disp, bool enabled);
+bool display_fake_time_enabled(MarkeeDisplay *disp);
+/* Returns the fake time if enabled, else real_now. Main loops pass the result to display_tick(). */
+double display_clock(MarkeeDisplay *disp, double real_now);
+/* Wall-clock seconds: start wall time + fake time if enabled, else CLOCK_REALTIME. */
+double display_wall_clock(MarkeeDisplay *disp);
+/* Advances the fake clock by sec (>= 0) and returns the new fake time. False if not enabled. */
+bool display_advance_fake_time(MarkeeDisplay *disp, double sec, double *now_out);
+/* Waits up to timeout_sec until display_tick() has run at time >= t. False on timeout. */
+bool display_wait_tick(MarkeeDisplay *disp, double t, double timeout_sec);
 
 #endif /* MARKEE_DISPLAY_H */

@@ -562,6 +562,8 @@ static const RouteMethods KNOWN_ROUTES[] = {
     {"/api/events",     "GET, POST, OPTIONS"},
     {"/record",         "GET, POST, DELETE, OPTIONS"},
     {"/api/record",     "GET, POST, DELETE, OPTIONS"},
+    {"/debug/tick",     "POST, OPTIONS"},
+    {"/api/debug/tick", "POST, OPTIONS"},
 };
 
 /* If path is "/alert/<seg>" or "/api/alert/<seg>" (single segment), return pointer to <seg>. */
@@ -774,7 +776,13 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
         } else {
             snprintf(window_json, sizeof(window_json), "null");
         }
-        char json[1664];
+        char fake_json[32];
+        if (display_fake_time_enabled(disp)) {
+            snprintf(fake_json, sizeof(fake_json), "%.0f", display_clock(disp, 0.0) * 1000.0);
+        } else {
+            snprintf(fake_json, sizeof(fake_json), "null");
+        }
+        char json[1700];
         snprintf(json, sizeof(json),
                  "{\"name\":\"markee\","
                  "\"width\":%d,"
@@ -791,6 +799,7 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
                  "\"audio_ready\":%s,"
                  "\"alert_sounds\":%d,"
                  "\"window\":%s,"
+                 "\"fake_time_ms\":%s,"
                  "\"fonts\":{"
                    "\"small\":{\"height\":5,\"cap_height\":5,\"descender\":0,\"advance\":4,\"aliases\":[\"3x5\",\"4x6\"]},"
                    "\"medium\":{\"height\":9,\"cap_height\":7,\"descender\":2,\"advance\":6,\"aliases\":[\"5x7\",\"6x8\",\"default\"]},"
@@ -805,7 +814,7 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
                  display_is_gif_active(disp) ? "true" : "false",
                  (unsigned long long)display_get_frames_received(disp),
                  audio_is_ready(srv->audio) ? "true" : "false",
-                 MARKEE_ALERT_COUNT, window_json);
+                 MARKEE_ALERT_COUNT, window_json, fake_json);
         send_json(fd, 200, "OK", json, ka);
         return true;
     }
@@ -2387,6 +2396,37 @@ static void send_error_json(int fd, int code, const char *reason, const char *ms
     send_json(fd, code, reason, json, ka);
 }
 
+#define DEBUG_TICK_MAX_MS 3600000 /* one hour per tick */
+
+/* POST /debug/tick?ms=N: advance the --fake-time clock, then wait for the main loop to tick. */
+static bool handle_debug_tick(MarkeeServer *srv, int fd, const HttpRequest *req) {
+    if (strcmp(req->path, "/debug/tick") != 0 && strcmp(req->path, "/api/debug/tick") != 0) return false;
+    if (strcmp(req->method, "POST") != 0) return false;  /* 405 via route_allow */
+    MarkeeDisplay *disp = srv->disp;
+    bool ka = req->keep_alive;
+
+    char val[16];
+    int ms = 0;
+    if (!query_get(req->query, "ms", val, sizeof(val)) || !parse_int_param(val, &ms) ||
+        ms < 0 || ms > DEBUG_TICK_MAX_MS) {
+        send_error_json(fd, 400, "Bad Request", "ms must be an integer from 0 to 3600000", ka);
+        return true;
+    }
+    double now = 0.0;
+    if (!display_advance_fake_time(disp, (double)ms / 1000.0, &now)) {
+        send_error_json(fd, 409, "Conflict", "start markee with --fake-time to use /debug/tick", ka);
+        return true;
+    }
+    programs_notify_tick();
+    /* Answer once animations reflect the new time, so a following GET /frame sees them. */
+    bool ticked = display_wait_tick(disp, now, 1.0);
+    char json[128];
+    snprintf(json, sizeof(json), "{\"ok\":true,\"ms\":%d,\"now_ms\":%.0f,\"ticked\":%s}",
+             ms, now * 1000.0, ticked ? "true" : "false");
+    send_json(fd, 200, "OK", json, ka);
+    return true;
+}
+
 /* POST /window/raise and POST /url: actions that run on the main (window) thread. */
 static bool handle_app_actions(MarkeeServer *srv, int fd, const HttpRequest *req) {
     bool ka = req->keep_alive;
@@ -2478,6 +2518,7 @@ static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req, bo
     if (handle_events(srv, fd, req)) return;
     if (handle_record(srv, fd, req)) return;
     if (handle_app_actions(srv, fd, req)) return;
+    if (handle_debug_tick(srv, fd, req)) return;
 
     const char *allow = route_allow(req->path);
     if (allow) {

@@ -138,6 +138,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `--demo`, `--blank` | Start with the built-in 60 Hz demo animation, or with a blank display (`--blank` overrides `demo = true` in a config file) | `--blank` |
 | `--mute` | Disable alert sound playback. Alias: `--no-audio` | Off |
 | `--headless` | Run the API server without a GUI window (60 Hz demo, scrolling text, `GET /frame` including `?rendered=1`, and alert audio still run) | Off |
+| `--fake-time` | Freeze the clock for tests: animations, TTLs and Lua applets advance only via [`POST /debug/tick?ms=N`](docs/API.md#post-debugtick) | Off |
 | `--config <path>` | Load default options from an INI file (`$XDG_CONFIG_HOME/markee/config.ini` or `~/.config/markee/config.ini` auto-loaded when present; CLI flags override) | Auto |
 | `--no-config` | Skip loading the default config file | Off |
 | `--save-position` | Remember the GUI window's final position on exit (in `$XDG_STATE_HOME/markee/state.ini`) and reopen there | Off |
@@ -367,6 +368,7 @@ Shortcut changes last until markee quits; they are not written to `config.ini`. 
 | `GET` `POST` `DELETE` | [`/record`](docs/API.md#gif-recording) | Start, inspect, or stop recording the display to an animated GIF |
 | `POST` | [`/window/raise`](docs/API.md#post-windowraise) | Bring the markee window to the front |
 | `POST` | [`/url`](docs/URL-SCHEME.md#post-url) | Run a [`markee://` link](docs/URL-SCHEME.md) (body or `?url=`) |
+| `POST` | [`/debug/tick`](docs/API.md#post-debugtick) | Advance the `--fake-time` clock by `?ms=N` (tests) |
 
 Markee also serves the same API on a per-user **local control socket**, `$XDG_RUNTIME_DIR/markee-<port>.sock` (mode `0600`, no token needed). The client subcommands use it automatically for loopback targets, and it makes markee single-instance per port: launching it again raises the running window. See [Local control socket](docs/API.md#local-control-socket).
 

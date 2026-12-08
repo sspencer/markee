@@ -580,6 +580,17 @@ static double monotonic_now(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
+/* Applet clock: fake time under --fake-time, else monotonic. http/exec timeouts stay real. */
+static double ctx_now(const LuaRunCtx *ctx) {
+    return display_clock(ctx->disp, monotonic_now());
+}
+
+void programs_notify_tick(void) {
+    pthread_mutex_lock(&g_lock);
+    pthread_cond_broadcast(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+}
+
 static void add_timespec_sec(struct timespec *ts, double sec) {
     if (sec < 0.0) sec = 0.0;
     time_t whole = (time_t)sec;
@@ -596,9 +607,9 @@ static void add_timespec_sec(struct timespec *ts, double sec) {
 static bool ctx_sleep(LuaRunCtx *ctx, double seconds) {
     if (!ctx_still_running(ctx)) return false;
     if (seconds <= 0.0) return true;
-    double deadline = monotonic_now() + seconds;
+    double deadline = ctx_now(ctx) + seconds;
     for (;;) {
-        double rem = deadline - monotonic_now();
+        double rem = deadline - ctx_now(ctx);
         if (rem <= 0.0) return ctx_still_running(ctx);
         double slice = rem > 0.25 ? 0.25 : rem;
 
@@ -766,15 +777,15 @@ static int l_markee_sleep(lua_State *L) {
 }
 
 static int l_markee_now(lua_State *L) {
-    lua_pushnumber(L, monotonic_now());
+    lua_pushnumber(L, ctx_now(lua_get_ctx(L)));
     return 1;
 }
 
 static int l_markee_wall_time(lua_State *L) {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    lua_pushinteger(L, (lua_Integer)ts.tv_sec);
-    lua_pushinteger(L, (lua_Integer)ts.tv_nsec);
+    double t = display_wall_clock(lua_get_ctx(L)->disp);
+    double sec = floor(t);
+    lua_pushinteger(L, (lua_Integer)sec);
+    lua_pushinteger(L, (lua_Integer)((t - sec) * 1e9));
     return 2;
 }
 
@@ -880,7 +891,7 @@ static int l_markee_events(lua_State *L) {
 
     MarkeeEvent evs[32];
     size_t n = 0;
-    double deadline = monotonic_now() + timeout;
+    double deadline = ctx_now(ctx) + timeout;
 
     for (;;) {
         if (!ctx_still_running(ctx)) break;
@@ -889,7 +900,7 @@ static int l_markee_events(lua_State *L) {
             ctx->last_event_id = evs[n - 1].id;
             break;
         }
-        double rem = deadline - monotonic_now();
+        double rem = deadline - ctx_now(ctx);
         if (rem <= 0.0) break;
         double slice = rem > 0.02 ? 0.02 : rem;
         if (!ctx_sleep(ctx, slice)) break;

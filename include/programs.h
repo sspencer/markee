@@ -99,6 +99,9 @@ bool programs_get_running_name(MarkeeDisplay *disp, char *out, size_t out_size);
 bool programs_get_running_path(MarkeeDisplay *disp, char *out, size_t out_size);
 
 /* Stop background Lua worker and free its resources. Call before display_destroy(). */
+/* Wakes applets sleeping on the fake clock after POST /debug/tick. */
+void programs_notify_tick(void);
+
 void programs_shutdown(void);
 
 #endif /* MARKEE_PROGRAMS_H */
