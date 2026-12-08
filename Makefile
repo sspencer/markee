@@ -190,12 +190,12 @@ ifeq ($(UNAME_S),Darwin)
 $(BUILD_DIR)/test_metal: $(CORE_OBJS) $(BUILD_DIR)/macos_ui.o $(SRC_DIR)/backend_macos.m $(TEST_DIR)/test_metal.m | $(BUILD_DIR)
 	$(CC) $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -fobjc-arc -DMK_METAL_SELFTEST -o $@ $(TEST_DIR)/test_metal.m $(SRC_DIR)/backend_macos.m $(CORE_OBJS) $(BUILD_DIR)/macos_ui.o $(CORE_LDLIBS)
 
-test: $(TEST_TARGET) $(BUILD_DIR)/test_metal
+test: $(TARGET) $(TEST_TARGET) $(BUILD_DIR)/test_metal
 	./$(TEST_TARGET)
 	./$(BUILD_DIR)/test_metal
 	python3 -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
 else
-test: $(TEST_TARGET)
+test: $(TARGET) $(TEST_TARGET)
 	./$(TEST_TARGET)
 	python3 -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
 endif

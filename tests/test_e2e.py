@@ -1,0 +1,356 @@
+"""End-to-end tests against the compiled ./markee binary.
+
+Spawns isolated headless instances (private XDG_RUNTIME_DIR / XDG_CONFIG_HOME /
+XDG_STATE_HOME / HOME) so tests never touch a running markee or user config.
+"""
+
+import json
+import os
+import re
+import signal
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MARKEE_BIN = REPO_ROOT / "markee"
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+LISTEN_RE = re.compile(r"API listening on http://[^:]+:(\d+)")
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _png_size(data: bytes) -> tuple[int, int]:
+    assert data.startswith(PNG_SIG), "not a PNG"
+    assert len(data) >= 24 and data[12:16] == b"IHDR"
+    return struct.unpack(">II", data[16:24])
+
+
+class MarkeeInstance:
+    """Context manager for an isolated headless ./markee process."""
+
+    def __init__(self, *extra_args: str, env_overrides: dict[str, str] | None = None):
+        self.extra_args = extra_args
+        self.env_overrides = env_overrides or {}
+        self.tmp: tempfile.TemporaryDirectory[str] | None = None
+        self.proc: subprocess.Popen[str] | None = None
+        self.port: int = 0
+        self.env: dict[str, str] = {}
+
+    def __enter__(self) -> "MarkeeInstance":
+        self.tmp = tempfile.TemporaryDirectory(prefix="markee-e2e-")
+        base = Path(self.tmp.name)
+        run_dir = base / "run"
+        cfg_dir = base / "cfg"
+        state_dir = base / "state"
+        home_dir = base / "home"
+        for d in (run_dir, cfg_dir, state_dir, home_dir):
+            d.mkdir(mode=0o700)
+
+        self.env = os.environ.copy()
+        self.env.update(
+            {
+                "XDG_RUNTIME_DIR": str(run_dir),
+                "XDG_CONFIG_HOME": str(cfg_dir),
+                "XDG_STATE_HOME": str(state_dir),
+                "HOME": str(home_dir),
+            }
+        )
+        self.env.pop("MARKEE_URL", None)
+        self.env.pop("MARKEE_TOKEN", None)
+        self.env.update(self.env_overrides)
+
+        cmd = [str(MARKEE_BIN), "--headless", "--mute", *self.extra_args]
+        self.proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=self.env,
+        )
+        assert self.proc.stdout is not None
+        deadline = time.monotonic() + 5.0
+        lines: list[str] = []
+        while time.monotonic() < deadline:
+            line = self.proc.stdout.readline()
+            if not line:
+                break
+            lines.append(line)
+            m = LISTEN_RE.search(line)
+            if m:
+                self.port = int(m.group(1))
+                break
+        if self.port == 0:
+            stderr = self.proc.stderr.read() if self.proc.stderr else ""
+            self.stop()
+            raise RuntimeError(
+                f"markee did not print listening port.\nstdout={''.join(lines)}\nstderr={stderr}"
+            )
+        return self
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, bytes]:
+        req = urllib.request.Request(
+            f"{self.url}{path}",
+            data=body,
+            headers=headers or {},
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def json(self, method: str, path: str, payload: dict | None = None, headers: dict[str, str] | None = None) -> tuple[int, dict]:
+        hdrs = dict(headers or {})
+        body = None
+        if payload is not None:
+            body = json.dumps(payload).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        status, raw = self.request(method, path, body=body, headers=hdrs)
+        return status, json.loads(raw.decode("utf-8"))
+
+    def cli(self, *args: str, target: bool = True) -> subprocess.CompletedProcess[str]:
+        cmd = [str(MARKEE_BIN), *args]
+        if target:
+            cmd.extend(["-H", "127.0.0.1", "-p", str(self.port)])
+        return subprocess.run(cmd, env=self.env, capture_output=True, text=True, timeout=10)
+
+    def stop(self) -> int:
+        rc = 0
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                self.proc.send_signal(signal.SIGTERM)
+                try:
+                    rc = self.proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    rc = self.proc.wait(timeout=5)
+            else:
+                rc = self.proc.returncode
+            if self.proc.stdout:
+                self.proc.stdout.close()
+            if self.proc.stderr:
+                self.proc.stderr.close()
+            self.proc = None
+        return rc
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.stop()
+        if self.tmp is not None:
+            self.tmp.cleanup()
+            self.tmp = None
+
+
+@unittest.skipUnless(MARKEE_BIN.exists(), "./markee binary not built")
+class TestMarkeeE2E(unittest.TestCase):
+    def test_ephemeral_port_fake_time_and_rendered_frame(self) -> None:
+        with MarkeeInstance(
+            "--no-config",
+            "--port",
+            "0",
+            "--fake-time",
+            "--shape",
+            "circle",
+            "--case",
+            "charcoal",
+            "--zoom",
+            "1.0",
+        ) as mk:
+            status, info = mk.json("GET", "/info")
+            self.assertEqual(status, 200)
+            self.assertEqual(info["width"], 72)
+            self.assertEqual(info["height"], 16)
+            self.assertIsNone(info["window"])
+            self.assertEqual(info["fake_time_ms"], 0)
+
+            # Notify with a 1s TTL, verify non-blank raw pixels, then expire via /debug/tick
+            status, _ = mk.json("POST", "/notify", {"text": "HI", "color": "#ff0000", "ttl": 1})
+            self.assertEqual(status, 200)
+            status, raw_on = mk.request("GET", "/frame?format=raw")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(raw_on), 72 * 16 * 3)
+            self.assertTrue(any(raw_on), "expected lit pixels after /notify")
+
+            # Rendered PNG snapshot works in headless mode and includes bezel/case
+            status, png = mk.request("GET", "/frame?rendered=1")
+            self.assertEqual(status, 200)
+            w, h = _png_size(png)
+            self.assertGreater(w, 72)
+            self.assertGreater(h, 16)
+
+            status, tick = mk.json("POST", "/debug/tick?ms=1500")
+            self.assertEqual(status, 200)
+            self.assertTrue(tick["ticked"])
+            self.assertGreaterEqual(tick["now_ms"], 1500)
+            _, info_after = mk.json("GET", "/info")
+            self.assertGreaterEqual(info_after["fake_time_ms"], 1500)
+
+            status, raw_off = mk.request("GET", "/frame?format=raw")
+            self.assertEqual(status, 200)
+            self.assertFalse(any(raw_off), "expected display cleared after TTL expired")
+
+            self.assertEqual(mk.stop(), 0)
+
+    def test_cli_subcommands_roundtrip(self) -> None:
+        with MarkeeInstance("--no-config", "--port", "0", "--fake-time") as mk:
+            r = mk.cli("info")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            cli_info = json.loads(r.stdout)
+            self.assertEqual((cli_info["width"], cli_info["height"]), (72, 16))
+
+            r = mk.cli("say", "OK", "--color", "#00ff00")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            status, raw = mk.request("GET", "/frame?format=raw")
+            self.assertEqual(status, 200)
+            self.assertTrue(any(raw))
+
+            r = mk.cli("draw", '[{"op":"clear","color":"#0000ff"}]')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            _, raw = mk.request("GET", "/frame?format=raw")
+            self.assertEqual(raw[:3], b"\x00\x00\xff")
+
+            r = mk.cli("clear")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            _, raw = mk.request("GET", "/frame?format=raw")
+            self.assertFalse(any(raw))
+
+    def test_config_file_and_cli_override(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="markee-cfg-") as td:
+            cfg = Path(td) / "custom.ini"
+            cfg.write_text(
+                "resolution = 48x12\n"
+                "case = orange\n"
+                "shape = flipdot\n"
+                "zoom = 1.0\n",
+                encoding="utf-8",
+            )
+            with MarkeeInstance("--config", str(cfg), "--port", "0", "--zoom", "2.0") as mk:
+                status, info = mk.json("GET", "/info")
+                self.assertEqual(status, 200)
+                self.assertEqual(info["width"], 48)
+                self.assertEqual(info["height"], 12)
+                # Rendered snapshot reflects the 2.0 CLI zoom override (larger than 1x)
+                status, png = mk.request("GET", "/frame?rendered=1")
+                self.assertEqual(status, 200)
+                w, h = _png_size(png)
+                self.assertGreater(w, 96)
+                self.assertGreater(h, 24)
+
+    def test_control_socket_and_single_instance_handoff(self) -> None:
+        port = _free_port()
+        with MarkeeInstance("--no-config", "--port", str(port), "--token", "secret123") as mk:
+            sock_path = Path(mk.env["XDG_RUNTIME_DIR"]) / f"markee-{port}.sock"
+            self.assertTrue(sock_path.exists(), f"expected control socket {sock_path}")
+
+            # TCP requires auth token
+            status, _ = mk.request("GET", "/info")
+            self.assertEqual(status, 401)
+            status, _ = mk.request("GET", "/info", headers={"Authorization": "Bearer secret123"})
+            self.assertEqual(status, 200)
+
+            # Local CLI talks over the Unix control socket without needing --token
+            r = mk.cli("info")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            cli_info = json.loads(r.stdout)
+            self.assertEqual((cli_info["width"], cli_info["height"]), (72, 16))
+
+            # Second launch with a markee:// URL hands off to the first instance and exits 0
+            handoff = subprocess.run(
+                [
+                    str(MARKEE_BIN),
+                    "--headless",
+                    "--no-config",
+                    "--mute",
+                    "--port",
+                    str(port),
+                    "markee://say?text=HI&color=ff0000",
+                ],
+                env=mk.env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(handoff.returncode, 0, handoff.stderr)
+
+            # Headless main loop drains appq at ~60 Hz; poll briefly for the handed-off draw
+            deadline = time.monotonic() + 2.0
+            lit = False
+            while time.monotonic() < deadline:
+                st, raw = mk.request(
+                    "GET",
+                    "/frame?format=raw",
+                    headers={"Authorization": "Bearer secret123"},
+                )
+                if st == 200 and any(raw):
+                    lit = True
+                    break
+                time.sleep(0.02)
+            self.assertTrue(lit, "handed-off markee://say did not render")
+
+            # Clean SIGTERM removes the owned control socket
+            self.assertEqual(mk.stop(), 0)
+            self.assertFalse(sock_path.exists(), "control socket should be unlinked on clean exit")
+
+    def test_lua_applet_with_fake_time(self) -> None:
+        with MarkeeInstance("--no-config", "--port", "0", "--fake-time") as mk:
+            r = mk.cli("run", "life")
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+            st, run_info = mk.json("GET", "/run")
+            self.assertEqual(st, 200)
+            self.assertEqual(run_info.get("running"), "life")
+
+            # Advance fake time to let Lua applet draw frames
+            for _ in range(3):
+                st, _ = mk.json("POST", "/debug/tick?ms=200")
+                self.assertEqual(st, 200)
+
+            st, raw = mk.request("GET", "/frame?format=raw")
+            self.assertEqual(st, 200)
+            self.assertTrue(any(raw), "expected life applet to draw pixels")
+
+            r = mk.cli("clear")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            st, run_after = mk.json("GET", "/run")
+            self.assertEqual(st, 200)
+            self.assertIsNone(run_after.get("running"))
+
+    def test_bad_cli_args_exit_nonzero(self) -> None:
+        for bad_args in (
+            ["--port", "99999"],
+            ["--resolution", "notxvalid"],
+            ["--case", "nope"],
+        ):
+            r = subprocess.run(
+                [str(MARKEE_BIN), "--no-config", *bad_args],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertNotEqual(r.returncode, 0, f"expected nonzero for {bad_args}")
+            self.assertTrue(r.stderr.strip(), f"expected stderr message for {bad_args}")
+
+
+if __name__ == "__main__":
+    unittest.main()
