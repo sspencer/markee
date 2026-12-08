@@ -38,6 +38,7 @@
 #include "lualib.h"
 
 #include "draw.h"
+#include "log.h"
 #include "json.h"
 #include "lua_programs_gen.h"
 
@@ -1777,6 +1778,7 @@ static void render_lua_error(LuaRunCtx *ctx, const char *msg) {
 
 static void *lua_worker_main(void *arg) {
     LuaRunCtx *ctx = arg;
+    markee_log_debug("lua", "start %s (%zu bytes)", ctx->name, ctx->code_len);
 
     lua_State *L = lua_newstate(lua_bounded_alloc, &ctx->mem_used);
     if (L) {
@@ -1793,10 +1795,12 @@ static void *lua_worker_main(void *arg) {
             const char *err = lua_tostring(L, -1);
             if (!err || strstr(err, "__markee_stop__") == NULL) {
                 fprintf(stderr, "markee lua (%s): %s\n", ctx->name, err ? err : "error");
+                markee_log_debug("lua", "error %s: %s", ctx->name, err ? err : "error");
                 render_lua_error(ctx, err);
             }
             lua_pop(L, 1);
         }
+        markee_log_debug("lua", "exit %s", ctx->name);
         lua_close(L);
     }
 

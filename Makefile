@@ -46,6 +46,7 @@ CORE_SRCS   := $(SRC_DIR)/activity.c \
                $(SRC_DIR)/ipc.c \
                $(SRC_DIR)/json.c \
                $(SRC_DIR)/keychain.c \
+               $(SRC_DIR)/log.c \
                $(SRC_DIR)/mdns.c \
                $(SRC_DIR)/png_codec.c \
                $(SRC_DIR)/programs.c \

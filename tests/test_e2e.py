@@ -46,6 +46,7 @@ class MarkeeInstance:
         self.proc: subprocess.Popen[str] | None = None
         self.port: int = 0
         self.env: dict[str, str] = {}
+        self.stderr_text: str = ""
 
     def __enter__(self) -> "MarkeeInstance":
         self.tmp = tempfile.TemporaryDirectory(prefix="markee-e2e-")
@@ -151,6 +152,7 @@ class MarkeeInstance:
             if self.proc.stdout:
                 self.proc.stdout.close()
             if self.proc.stderr:
+                self.stderr_text = self.proc.stderr.read()
                 self.proc.stderr.close()
             self.proc = None
         return rc
@@ -335,6 +337,33 @@ class TestMarkeeE2E(unittest.TestCase):
             st, run_after = mk.json("GET", "/run")
             self.assertEqual(st, 200)
             self.assertIsNone(run_after.get("running"))
+
+    def test_log_debug_traces_and_hides_token(self) -> None:
+        secret = "tok-super-secret-999"
+        with MarkeeInstance(
+            "--no-config",
+            "--port",
+            "0",
+            "--fake-time",
+            "--log-debug",
+            "--token",
+            secret,
+        ) as mk:
+            hdrs = {"Authorization": f"Bearer {secret}"}
+            st, _ = mk.request("GET", f"/info?token={secret}", headers=hdrs)
+            self.assertEqual(st, 200)
+            st, _ = mk.request("POST", "/run?app=life", headers=hdrs)
+            self.assertEqual(st, 200)
+            st, _ = mk.json("POST", "/debug/tick?ms=100", headers=hdrs)
+            self.assertEqual(st, 200)
+            st, _ = mk.request("POST", "/clear", headers=hdrs)
+            self.assertEqual(st, 200)
+            self.assertEqual(mk.stop(), 0)
+            err = mk.stderr_text
+            self.assertIn("[debug][main]", err)
+            self.assertIn("[debug][http] GET /info", err)
+            self.assertIn("[debug][lua] start life", err)
+            self.assertNotIn(secret, err, "auth token must never appear in debug logs")
 
     def test_bad_cli_args_exit_nonzero(self) -> None:
         for bad_args in (

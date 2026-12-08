@@ -27,6 +27,7 @@
 #include "config.h"
 #include "draw.h"
 #include "json.h"
+#include "log.h"
 #include "png_codec.h"
 #include "programs.h"
 #include "renderer.h"
@@ -2495,6 +2496,8 @@ static bool handle_app_actions(MarkeeServer *srv, int fd, const HttpRequest *req
 
 static void handle_request(MarkeeServer *srv, int fd, const HttpRequest *req, bool trusted) {
     bool ka = req->keep_alive;
+    markee_log_debug("http", "%s %s (local=%d body=%zu)",
+                     req->method, req->path, trusted ? 1 : 0, req->body_len);
 
 
     if (strcmp(req->method, "OPTIONS") == 0) {

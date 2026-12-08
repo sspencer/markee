@@ -135,6 +135,10 @@ Freeze the clock at 0 for tests. Animations, notification TTLs and Lua applets
 (\fBmarkee.now\fR, \fBmarkee.sleep\fR) advance only via
 \fBPOST /debug/tick?ms=\fIN\fR.
 .TP
+.BR \-\-log\-debug
+Log HTTP requests, IPC handoffs, app-queue actions, and Lua applet lifecycle
+traces to \fBstderr\fR. Can also be enabled by setting \fBMARKEE_LOG=debug\fR.
+.TP
 .BR \-\-layer\-shell [=\fIlayer\fR] ", " \-\-no\-layer\-shell
 On Wayland compositors with wlr layer-shell (Hyprland, Sway, KDE, ...), show the
 display as a desktop layer surface instead of a window: \fBbackground\fR,

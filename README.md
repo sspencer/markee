@@ -139,6 +139,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `--mute` | Disable alert sound playback. Alias: `--no-audio` | Off |
 | `--headless` | Run the API server without a GUI window (60 Hz demo, scrolling text, `GET /frame` including `?rendered=1`, and alert audio still run) | Off |
 | `--fake-time` | Freeze the clock for tests: animations, TTLs and Lua applets advance only via [`POST /debug/tick?ms=N`](docs/API.md#post-debugtick) | Off |
+| `--log-debug` | Log HTTP, IPC, app-queue and Lua traces to `stderr` (or set `MARKEE_LOG=debug`) | Off |
 | `--config <path>` | Load default options from an INI file (`$XDG_CONFIG_HOME/markee/config.ini` or `~/.config/markee/config.ini` auto-loaded when present; CLI flags override) | Auto |
 | `--no-config` | Skip loading the default config file | Off |
 | `--save-position` | Remember the GUI window's final position on exit (in `$XDG_STATE_HOME/markee/state.ini`) and reopen there | Off |

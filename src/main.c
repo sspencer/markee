@@ -23,6 +23,7 @@
 #include "ini.h"
 #include "ipc.h"
 #include "keychain.h"
+#include "log.h"
 #include "mdns.h"
 #include "platform_win.h"
 #include "programs.h"
@@ -118,6 +119,8 @@ static void print_usage(const char *prog) {
            "      --headless          Run API server only without opening a GUI window\n"
            "      --fake-time         Freeze the clock; animations and applets advance only\n"
            "                          via POST /debug/tick?ms=N (for tests)\n"
+           "      --log-debug         Log HTTP, IPC, app-queue and Lua traces to stderr\n"
+           "                          (or set MARKEE_LOG=debug)\n"
            "      --config <path>     Load defaults from an INI config file (default:\n"
            "                          ~/.config/markee/config.ini if present)\n"
            "      --no-config         Ignore ~/.config/markee/config.ini\n",
@@ -465,6 +468,7 @@ static bool run_command(MarkeeCommand cmd, int arg, void *user) {
  * In --headless mode app->layout is NULL and window-only actions are refused. */
 static bool handle_app_action(const AppqAction *a, char *err, size_t err_size, void *user) {
     AppContext *app = user;
+    markee_log_debug("appq", "dispatch kind=%d str=%s", (int)a->kind, a->str ? a->str : "");
     switch (a->kind) {
         case APPQ_URL: {
             MarkeeUrlTarget target = {
@@ -499,6 +503,8 @@ static bool handle_app_action(const AppqAction *a, char *err, size_t err_size, v
 /* Another markee already owns this port's control socket: hand the launch over to it, either
  * the markee:// link it was opened with or a request to raise its window. */
 static int hand_off_to_running_instance(const char *ipc_path, uint16_t port, const char *open_url) {
+    markee_log_debug("ipc", "handoff port=%u socket=%s url=%s",
+                     (unsigned)port, ipc_path ? ipc_path : "", open_url ? open_url : "(raise)");
     char body[512] = {0};
     if (open_url) {
         int st = ipc_request(ipc_path, "POST", "/url", "text/plain", open_url, strlen(open_url),
@@ -769,6 +775,8 @@ int main(int argc, char **argv) {
     programs_set_defaults(&prog_opts);
     bool headless = cfg.headless;
     bool fake_time = false;
+    const char *env_log = getenv("MARKEE_LOG");
+    bool log_debug = (env_log && strcmp(env_log, "debug") == 0);
     bool save_position = cfg.save_position;
     const char *open_url = NULL;
     bool position_from_cli = false;
@@ -951,6 +959,8 @@ int main(int argc, char **argv) {
             headless = true;
         } else if (strcmp(argv[i], "--fake-time") == 0) {
             fake_time = true;
+        } else if (strcmp(argv[i], "--log-debug") == 0) {
+            log_debug = true;
         } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             i++; /* already loaded in pre-scan */
         } else if (strcmp(argv[i], "--no-config") == 0) {
@@ -1055,6 +1065,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Failed to initialize %dx%d display state\n", width, height);
         return 1;
     }
+    if (log_debug) markee_log_set_debug(true);
     if (fake_time) display_set_fake_time(&display, true);
     if (mono_enabled) {
 #ifdef __APPLE__
@@ -1119,6 +1130,9 @@ int main(int argc, char **argv) {
     }
 
     uint16_t actual_port = server_get_port(srv);
+    markee_log_debug("main", "started %dx%d port=%u headless=%d fake_time=%d ipc=%s",
+                     width, height, (unsigned)actual_port, headless ? 1 : 0,
+                     fake_time ? 1 : 0, ipc_path[0] ? ipc_path : "(none)");
     MarkeeMdnsAdvertiser *mdns = NULL;
     if (advertise) {
         MarkeeMdnsConfig mcfg = {
