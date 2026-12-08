@@ -4,6 +4,7 @@ Spawns isolated headless instances (private XDG_RUNTIME_DIR / XDG_CONFIG_HOME /
 XDG_STATE_HOME / HOME) so tests never touch a running markee or user config.
 """
 
+import http.server
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import socket
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -36,6 +38,22 @@ def _png_size(data: bytes) -> tuple[int, int]:
     return struct.unpack(">II", data[16:24])
 
 
+def _count_rgb(raw: bytes, pred) -> int:
+    return sum(
+        1 for i in range(0, len(raw), 3) if pred(raw[i], raw[i + 1], raw[i + 2])
+    )
+
+
+def _poll_frame(mk: "MarkeeInstance", pred, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        st, raw = mk.request("GET", "/frame?format=raw")
+        if st == 200 and pred(raw):
+            return True
+        time.sleep(0.03)
+    return False
+
+
 class MarkeeInstance:
     """Context manager for an isolated headless ./markee process."""
 
@@ -55,7 +73,8 @@ class MarkeeInstance:
         cfg_dir = base / "cfg"
         state_dir = base / "state"
         home_dir = base / "home"
-        for d in (run_dir, cfg_dir, state_dir, home_dir):
+        tmp_dir = base / "tmp"
+        for d in (run_dir, cfg_dir, state_dir, home_dir, tmp_dir):
             d.mkdir(mode=0o700)
 
         self.env = os.environ.copy()
@@ -65,6 +84,7 @@ class MarkeeInstance:
                 "XDG_CONFIG_HOME": str(cfg_dir),
                 "XDG_STATE_HOME": str(state_dir),
                 "HOME": str(home_dir),
+                "TMPDIR": str(tmp_dir),
             }
         )
         self.env.pop("MARKEE_URL", None)
@@ -364,6 +384,181 @@ class TestMarkeeE2E(unittest.TestCase):
             self.assertIn("[debug][http] GET /info", err)
             self.assertIn("[debug][lua] start life", err)
             self.assertNotIn(secret, err, "auth token must never appear in debug logs")
+
+    def test_lua_uptime_applet_offline(self) -> None:
+        code_box = [200]
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(code_box[0])
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        mock_port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory(prefix="markee-uptime-") as td:
+                cfg = Path(td) / "config.ini"
+                cfg.write_text(
+                    f"uptime_targets = api=http://127.0.0.1:{mock_port}/health\n",
+                    encoding="utf-8",
+                )
+                with MarkeeInstance("--config", str(cfg), "--port", "0", "--fake-time") as mk:
+                    st, _ = mk.request("POST", "/run?app=uptime")
+                    self.assertEqual(st, 200)
+                    # Wait for initial UP probe (green-dominant pixels)
+                    self.assertTrue(
+                        _poll_frame(
+                            mk,
+                            lambda raw: _count_rgb(raw, lambda r, g, b: g > 180 and r < 80) > 10,
+                        ),
+                        "expected green UP state from uptime applet",
+                    )
+                    # Flip target to HTTP 500 and advance past 30s poll interval
+                    code_box[0] = 500
+                    st, _ = mk.json("POST", "/debug/tick?ms=31000")
+                    self.assertEqual(st, 200)
+                    self.assertTrue(
+                        _poll_frame(
+                            mk,
+                            lambda raw: _count_rgb(raw, lambda r, g, b: r > 180 and g < 80) > 10,
+                        ),
+                        "expected red DOWN state after HTTP 500",
+                    )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_lua_log_watch_applet_offline(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="markee-logwatch-") as td:
+            log_file = Path(td) / "app.log"
+            log_file.write_text("2026-12-08 INFO boot ok\n", encoding="utf-8")
+            cfg = Path(td) / "config.ini"
+            cfg.write_text(
+                f"log_path = {log_file}\nlog_match = ERROR\n",
+                encoding="utf-8",
+            )
+            with MarkeeInstance("--config", str(cfg), "--port", "0", "--fake-time") as mk:
+                st, _ = mk.request("POST", "/run?app=log_watch")
+                self.assertEqual(st, 200)
+                # Initial 0-match state renders green (#22ee88)
+                self.assertTrue(
+                    _poll_frame(
+                        mk,
+                        lambda raw: _count_rgb(raw, lambda r, g, b: g > 180 and r < 80) > 5,
+                    ),
+                    "expected green 0-match state from log_watch",
+                )
+                # Append matching error line and tick past 0.5s poll interval
+                with log_file.open("a", encoding="utf-8") as f:
+                    f.write("2026-12-08 ERROR disk full\n")
+                st, _ = mk.json("POST", "/debug/tick?ms=600")
+                self.assertEqual(st, 200)
+                self.assertTrue(
+                    _poll_frame(
+                        mk,
+                        lambda raw: _count_rgb(raw, lambda r, g, b: r > 180 and g < 100) > 5,
+                    ),
+                    "expected red alert/match pixels after ERROR line appended",
+                )
+
+    def test_lua_git_watch_applet_offline(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="markee-gitwatch-") as td:
+            repo = Path(td) / "repo"
+            repo.mkdir()
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            for args in (
+                ["git", "init", "-q"],
+                ["git", "checkout", "-q", "-b", "main"],
+            ):
+                subprocess.run(args, cwd=repo, env=git_env, check=True)
+            (repo / "hello.txt").write_text("v1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "hello.txt"], cwd=repo, env=git_env, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, env=git_env, check=True)
+
+            cfg = Path(td) / "config.ini"
+            cfg.write_text(f"git_repo = {repo}\n", encoding="utf-8")
+            with MarkeeInstance("--config", str(cfg), "--port", "0", "--fake-time") as mk:
+                st, _ = mk.request("POST", "/run?app=git_watch")
+                self.assertEqual(st, 200)
+                # Clean repo renders teal/green (#38e8b0)
+                self.assertTrue(
+                    _poll_frame(
+                        mk,
+                        lambda raw: _count_rgb(raw, lambda r, g, b: g > 180 and b > 120 and r < 100) > 5,
+                    ),
+                    "expected clean teal/green state from git_watch",
+                )
+                # Dirty the working tree and tick past 5s poll interval
+                (repo / "hello.txt").write_text("v2 dirty\n", encoding="utf-8")
+                st, _ = mk.json("POST", "/debug/tick?ms=5500")
+                self.assertEqual(st, 200)
+                # Dirty repo renders amber (#ffbf00 / high R+G, low B)
+                self.assertTrue(
+                    _poll_frame(
+                        mk,
+                        lambda raw: _count_rgb(raw, lambda r, g, b: r > 180 and g > 100 and b < 60) > 5,
+                    ),
+                    "expected amber dirty state from git_watch",
+                )
+
+    def test_builtin_hooks_e2e(self) -> None:
+        with MarkeeInstance("--no-config", "--port", "0", "--fake-time") as mk:
+            claude_payload = json.dumps(
+                {
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "make test"},
+                    "cwd": "/tmp/demo",
+                    "session_id": "e2e-s1",
+                }
+            )
+            r = subprocess.run(
+                [str(MARKEE_BIN), "claude-hook", "--mute", "-H", "127.0.0.1", "-p", str(mk.port)],
+                input=claude_payload,
+                env=mk.env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            st, raw = mk.request("GET", "/frame?format=raw")
+            self.assertEqual(st, 200)
+            self.assertTrue(any(raw), "expected claude-hook to render pixels")
+
+            mk.cli("clear")
+            agy_payload = json.dumps(
+                {
+                    "hookEventName": "Stop",
+                    "cwd": "/tmp/demo",
+                    "conversationId": "e2e-c1",
+                    "terminationReason": "COMPLETE",
+                }
+            )
+            r = subprocess.run(
+                [str(MARKEE_BIN), "antigravity-hook", "--mute", "-H", "127.0.0.1", "-p", str(mk.port)],
+                input=agy_payload,
+                env=mk.env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout), {"decision": "allow"})
+            st, raw = mk.request("GET", "/frame?format=raw")
+            self.assertEqual(st, 200)
+            self.assertTrue(any(raw), "expected antigravity-hook to render pixels")
 
     def test_bad_cli_args_exit_nonzero(self) -> None:
         for bad_args in (
