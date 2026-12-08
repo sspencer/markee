@@ -766,13 +766,20 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
             } else {
                 snprintf(ddpi, sizeof(ddpi), "null");
             }
+            char wid[16];
+            if (win.window_id != 0u) {
+                snprintf(wid, sizeof(wid), "%u", (unsigned)win.window_id);
+            } else {
+                snprintf(wid, sizeof(wid), "null");
+            }
             snprintf(window_json, sizeof(window_json),
                      "{\"window_w\":%d,\"window_h\":%d,\"x\":%d,\"y\":%d,"
                      "\"zoom\":%.2f,\"dpi\":%.1f,\"detected_dpi\":%s,\"borderless\":%s,"
-                     "\"monitor_w\":%d,\"monitor_h\":%d,\"monitor_width_mm\":%d}",
+                     "\"monitor_w\":%d,\"monitor_h\":%d,\"monitor_width_mm\":%d,"
+                     "\"window_id\":%s}",
                      win.window_w, win.window_h, win.x, win.y,
                      (double)win.zoom, (double)win.dpi, ddpi, win.borderless ? "true" : "false",
-                     win.monitor_w, win.monitor_h, win.monitor_width_mm);
+                     win.monitor_w, win.monitor_h, win.monitor_width_mm, wid);
         } else {
             snprintf(window_json, sizeof(window_json), "null");
         }

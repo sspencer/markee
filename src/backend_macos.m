@@ -1030,6 +1030,12 @@ void *mk_win_get_native_handle(void) {
     return (__bridge void *)gWindow;
 }
 
+uint32_t mk_win_get_window_id(void) {
+    if (!gWindow) return 0u;
+    NSInteger num = [gWindow windowNumber];
+    return num > 0 ? (uint32_t)num : 0u;
+}
+
 MkVec2 mk_win_mouse_pos(void) {
     if (!gWindow) return (MkVec2){-1.0f, -1.0f};
     @autoreleasepool {
@@ -1254,6 +1260,55 @@ void mk_win_offscreen_free_pixels(uint8_t *pixels) {
 }
 
 #ifdef MK_METAL_SELFTEST
+#include "canvas_soft.h"
+#include "renderer.h"
+
+/* Render one MarkeeLayout frame through Metal at the given backing scale (1 or 2) into a BGRA8 buffer. */
+static uint8_t *selftest_render_metal_frame(const MarkeeLayout *L, const uint8_t *led_px, int scale,
+                                            int *out_w, int *out_h) {
+    int pw = L->window_w * scale;
+    int ph = L->window_h * scale;
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                  width:(NSUInteger)pw
+                                                                                 height:(NSUInteger)ph
+                                                                              mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget;
+    td.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tex = [gMTLDevice newTextureWithDescriptor:td];
+    if (!tex) return NULL;
+
+    gActiveShapeCount = 0;
+    gActiveShapeCap = gShapeCaps[0];
+    gActiveShapes = gShapeBuffers[0] ? (MkShape *)gShapeBuffers[0].contents : NULL;
+    gFrameSlot = 0;
+
+    renderer_draw_canvas(&gMetalCanvas, L, led_px, 100, 0.0f, 0.0);
+
+    id<MTLCommandBuffer> cb = [gMTLQueue commandBuffer];
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = tex;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = gClearColor;
+
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    float uniforms[4] = {(float)L->window_w, (float)L->window_h, 0.5f / (float)scale, 0.0f};
+    [enc setRenderPipelineState:gMTLPipeline];
+    [enc setVertexBuffer:gShapeBuffers[0] offset:0 atIndex:0];
+    [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:gActiveShapeCount];
+    [enc endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+
+    uint8_t *px = malloc((size_t)pw * (size_t)ph * 4U);
+    if (!px) return NULL;
+    [tex getBytes:px bytesPerRow:(NSUInteger)pw * 4U fromRegion:MTLRegionMake2D(0, 0, (NSUInteger)pw, (NSUInteger)ph) mipmapLevel:0];
+    if (out_w) *out_w = pw;
+    if (out_h) *out_h = ph;
+    return px;
+}
+
 /* Headless Metal shader & SDF rendering self-test (tests/test_metal.m only; tears down global Metal state). */
 int mk_macos_metal_selftest(void) {
     @autoreleasepool {
@@ -1338,6 +1393,99 @@ int mk_macos_metal_selftest(void) {
             free(px);
         }
 
+        /* Full-frame Metal vs. CPU canvas_soft.c parity across shapes & case themes, plus 2x Retina check. */
+        if (ok) {
+            const int mw = 24, mh = 8;
+            uint8_t led_px[24 * 8 * 3];
+            memset(led_px, 0, sizeof(led_px));
+            for (int y = 0; y < mh; y++) {
+                for (int x = 0; x < mw; x++) {
+                    uint8_t *p = &led_px[(y * mw + x) * 3];
+                    if (x < 6)       { p[0] = 255; p[1] = 20;  p[2] = 20;  }
+                    else if (x < 12) { p[0] = 20;  p[1] = 240; p[2] = 40;  }
+                    else if (x < 18) { p[0] = 30;  p[1] = 100; p[2] = 255; }
+                    else if ((x + y) % 2 == 0) { p[0] = 255; p[1] = 255; p[2] = 255; }
+                }
+            }
+            const struct { MarkeePixelShape shape; MarkeeCaseTheme theme; const char *name; } cases[] = {
+                {MARKEE_PIXEL_SQUARE, MARKEE_CASE_WHITE,    "square/white"},
+                {MARKEE_PIXEL_CIRCLE, MARKEE_CASE_CHARCOAL, "circle/charcoal"},
+                {MARKEE_PIXEL_SMD,    MARKEE_CASE_ORANGE,   "smd/orange"},
+                {MARKEE_PIXEL_CRT,    MARKEE_CASE_RETRO,    "crt/retro"},
+            };
+            for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]) && ok; ci++) {
+                MarkeeLayout L = renderer_compute_layout(mw, mh, 1.0f, cases[ci].shape, 110.0f, 0, 0);
+                L.case_theme = cases[ci].theme;
+                L.borderless = false;
+                renderer_apply_borderless_margins(&L);
+
+                int gpw = 0, gph = 0;
+                uint8_t *gpu = selftest_render_metal_frame(&L, led_px, 1, &gpw, &gph);
+                MkSoftCanvas sc;
+                if (!gpu || !mk_soft_canvas_init(&sc, L.window_w, L.window_h)) {
+                    fprintf(stderr, "[FAIL] Metal parity alloc (%s)\n", cases[ci].name);
+                    free(gpu);
+                    ok = 0;
+                    break;
+                }
+                MkCanvas soft = mk_soft_canvas(&sc);
+                renderer_draw_canvas(&soft, &L, led_px, 100, 0.0f, 0.0);
+
+                size_t total = (size_t)L.window_w * (size_t)L.window_h;
+                double sum_diff = 0.0;
+                size_t outliers = 0;
+                for (size_t i = 0; i < total; i++) {
+                    const uint8_t *g = &gpu[i * 4];   /* BGRA */
+                    const uint8_t *s = &sc.px[i * 4]; /* RGBA */
+                    int dr = abs((int)g[2] - (int)s[0]);
+                    int dg = abs((int)g[1] - (int)s[1]);
+                    int db = abs((int)g[0] - (int)s[2]);
+                    int da = abs((int)g[3] - (int)s[3]);
+                    int mx = dr > dg ? dr : dg;
+                    if (db > mx) mx = db;
+                    if (da > mx) mx = da;
+                    sum_diff += (double)(dr + dg + db + da) * 0.25;
+                    if (mx > 16) outliers++;
+                }
+                double mean_diff = sum_diff / (double)total;
+                double outlier_pct = 100.0 * (double)outliers / (double)total;
+                if (mean_diff > 2.5 || outlier_pct > 2.0) {
+                    fprintf(stderr, "[FAIL] Metal vs canvas_soft parity (%s): mean_diff=%.2f outliers=%.2f%%\n",
+                            cases[ci].name, mean_diff, outlier_pct);
+                    ok = 0;
+                }
+                mk_soft_canvas_free(&sc);
+                free(gpu);
+            }
+
+            /* 2x Retina backing scale offscreen render sanity check */
+            if (ok) {
+                MarkeeLayout L = renderer_compute_layout(mw, mh, 1.0f, MARKEE_PIXEL_CIRCLE, 110.0f, 0, 0);
+                L.case_theme = MARKEE_CASE_CHARCOAL;
+                int pw2 = 0, ph2 = 0;
+                uint8_t *gpu2 = selftest_render_metal_frame(&L, led_px, 2, &pw2, &ph2);
+                if (!gpu2 || pw2 != L.window_w * 2 || ph2 != L.window_h * 2) {
+                    fprintf(stderr, "[FAIL] Metal 2x Retina offscreen render\n");
+                    ok = 0;
+                } else {
+                    size_t red_lit = 0, green_lit = 0, blue_lit = 0;
+                    size_t n2 = (size_t)pw2 * (size_t)ph2;
+                    for (size_t i = 0; i < n2; i++) {
+                        const uint8_t *g = &gpu2[i * 4]; /* BGRA */
+                        if (g[2] > 200 && g[1] < 80 && g[0] < 80) red_lit++;
+                        if (g[1] > 190 && g[2] < 80 && g[0] < 80) green_lit++;
+                        if (g[0] > 200 && g[2] < 80) blue_lit++;
+                    }
+                    if (red_lit < 50 || green_lit < 50 || blue_lit < 50) {
+                        fprintf(stderr, "[FAIL] Metal 2x Retina LED colors (r=%zu g=%zu b=%zu)\n",
+                                red_lit, green_lit, blue_lit);
+                        ok = 0;
+                    }
+                }
+                free(gpu2);
+            }
+        }
+
         for (int i = 0; i < MK_METAL_FRAMES_IN_FLIGHT; i++) {
             gShapeBuffers[i] = nil;
             gShapeCaps[i] = 0;
@@ -1350,7 +1498,7 @@ int mk_macos_metal_selftest(void) {
         gMTLDevice = nil;
         gFrameSem = nil;
 
-        if (ok) printf("[PASS] Metal SDF shader compilation & offscreen shape rendering\n");
+        if (ok) printf("[PASS] Metal SDF shader compilation, offscreen shape rendering, canvas_soft parity & 2x Retina\n");
         return ok ? 0 : 1;
     }
 }

@@ -91,6 +91,8 @@ void mk_win_set_topmost(bool enabled);
 void mk_win_set_focused(void);
 void mk_win_set_exit_key(int key);
 void *mk_win_get_native_handle(void);
+/* OS window ID for screen capture (CGWindowID on macOS); 0 when unavailable or headless. */
+uint32_t mk_win_get_window_id(void);
 
 /* Pointer, keyboard, and drag-and-drop input */
 MkVec2 mk_win_mouse_pos(void);

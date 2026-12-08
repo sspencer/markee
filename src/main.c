@@ -667,6 +667,7 @@ static void publish_window_info(MarkeeDisplay *disp, const MarkeeLayout *L, unsi
     w.zoom = L->zoom;
     w.dpi = L->dpi;
     w.borderless = L->borderless;
+    w.window_id = renderer_is_layer_shell() ? 0u : mk_win_get_window_id();
     w.pixel_shape = (int)L->pixel_shape;
     w.case_theme = (int)L->case_theme;
     display_set_window_info(disp, &w);

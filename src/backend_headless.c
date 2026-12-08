@@ -70,6 +70,7 @@ void mk_win_set_topmost(bool enabled) { (void)enabled; }
 void mk_win_set_focused(void) {}
 void mk_win_set_exit_key(int key) { (void)key; }
 void *mk_win_get_native_handle(void) { return NULL; }
+uint32_t mk_win_get_window_id(void) { return 0; }
 
 MkVec2 mk_win_mouse_pos(void) { return (MkVec2){0.0f, 0.0f}; }
 bool mk_win_mouse_pressed(int button) { (void)button; return false; }

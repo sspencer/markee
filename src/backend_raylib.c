@@ -468,6 +468,10 @@ void *mk_win_get_native_handle(void) {
     return GetWindowHandle();
 }
 
+uint32_t mk_win_get_window_id(void) {
+    return 0;
+}
+
 MkVec2 mk_win_mouse_pos(void) {
     Vector2 p = GetMousePosition();
     return (MkVec2){p.x, p.y};

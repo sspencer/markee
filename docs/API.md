@@ -224,7 +224,7 @@ curl http://127.0.0.1:7433/info
   "window": {
     "window_w": 1828, "window_h": 565, "x": 590, "y": 586,
     "zoom": 2.35, "dpi": 110.0, "detected_dpi": 109.0, "borderless": true,
-    "monitor_w": 3008, "monitor_h": 1692, "monitor_width_mm": 701
+    "monitor_w": 3008, "monitor_h": 1692, "monitor_width_mm": 701, "window_id": 4215
   },
   "fonts": {
     "small":  { "height": 5,  "cap_height": 5, "descender": 0, "advance": 4,    "aliases": ["3x5", "4x6"] },
@@ -250,7 +250,7 @@ curl http://127.0.0.1:7433/info
 | `frames_received` | int | Count of successful framebuffer writes since startup |
 | `audio_ready` | bool | Whether an audio output device is ready for alert chimes |
 | `alert_sounds` | int | Number of built-in alert sounds (`3`) |
-| `window` | object \| null | GUI window geometry, or `null` with `--headless`. `window_w`/`window_h`: outer window size in logical points (includes the shadow margin). `x`/`y`: window origin. `zoom`: current zoom. `dpi`: logical DPI in use (`--dpi`, detected, or the 110 default). `detected_dpi`: DPI computed from the monitor's reported size, or `null` if the OS reports none or it is outside 72–240. `borderless`: floating widget mode. `monitor_w`/`monitor_h`: logical size of the window's monitor. `monitor_width_mm`: physical width reported by the OS (`0` if unknown). The monitor fields refresh about once a second |
+| `window` | object \| null | GUI window geometry, or `null` with `--headless`. `window_w`/`window_h`: outer window size in logical points (includes the shadow margin). `x`/`y`: window origin. `zoom`: current zoom. `dpi`: logical DPI in use (`--dpi`, detected, or the 110 default). `detected_dpi`: DPI computed from the monitor's reported size, or `null` if the OS reports none or it is outside 72–240. `borderless`: floating widget mode. `monitor_w`/`monitor_h`: logical size of the window's monitor. `monitor_width_mm`: physical width reported by the OS (`0` if unknown). `window_id`: native OS window ID (`CGWindowID` on macOS, usable with `screencapture -l <id>`), or `null` when unavailable. The monitor fields refresh about once a second |
 | `fake_time_ms` | int \| null | Fake clock in milliseconds since start with `--fake-time` (see [POST /debug/tick](#post-debugtick)), else `null` |
 | `fonts` | object | Built-in font metrics keyed by `small`, `medium`, `prop`, and `large`, each reporting `height` (full vertical bounding box including descenders), `cap_height`, `descender`, `advance` (`null` for proportional), and `aliases` |
 

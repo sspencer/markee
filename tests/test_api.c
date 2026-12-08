@@ -436,15 +436,17 @@ static void test_http_socket_api(void) {
     assert(strstr((char *)r.body,
                   "\"window\":{\"window_w\":1918,\"window_h\":641,\"x\":-1920,\"y\":25,"
                   "\"zoom\":2.35,\"dpi\":110.0,\"detected_dpi\":null,\"borderless\":true,"
-                  "\"monitor_w\":1920,\"monitor_h\":720,\"monitor_width_mm\":0}") != NULL);
+                  "\"monitor_w\":1920,\"monitor_h\":720,\"monitor_width_mm\":0,\"window_id\":null}") != NULL);
     free(r.body);
     wi.detected_dpi = renderer_detect_dpi(1920, 244);  /* 10.25" 1920x720 panel is ~244 mm wide */
+    wi.window_id = 4242u;
     assert(wi.detected_dpi > 199.0f && wi.detected_dpi < 201.0f);
     assert(renderer_detect_dpi(1920, 0) == 0.0f);
     assert(renderer_detect_dpi(1920, 5000) == 0.0f);  /* implausible (<72 DPI) */
     display_set_window_info(&disp, &wi);
     r = do_request(port, "GET", "/info", NULL, NULL, 0);
     assert(strstr((char *)r.body, "\"detected_dpi\":199.9") != NULL);
+    assert(strstr((char *)r.body, "\"window_id\":4242") != NULL);
     free(r.body);
 
     r = do_request(port, "GET", "/ui", NULL, NULL, 0);

@@ -184,6 +184,7 @@ typedef struct {
     bool borderless;
     int monitor_w, monitor_h;           /* Logical points of the window's monitor */
     int monitor_width_mm;               /* Physical width reported by the OS; 0 = unknown */
+    uint32_t window_id;                 /* OS window ID (e.g. CGWindowID on macOS); 0 = unknown */
     /* Render settings for GET /frame?rendered=1; also set in --headless (with valid = false). */
     int pixel_shape;                    /* MarkeePixelShape */
     int case_theme;                     /* MarkeeCaseTheme */
