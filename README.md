@@ -346,7 +346,7 @@ Shortcut changes last until markee quits; they are not written to `config.ini`. 
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | [`/info`](docs/API.md#get-info) | Resolution, settings, audio readiness, frame counter |
+| `GET` | [`/info`](docs/API.md#get-info) | Resolution, settings, audio readiness, frame counter, window geometry |
 | `GET` | [`/ui`](docs/API.md#web-playground) | Built-in Web Playground (live LED preview, `/draw` JSON editor, drag-and-drop GIF/PNG, alerts) |
 | `POST` `PUT` | [`/draw`](docs/API.md#post-draw) | Atomic JSON batch of shape, `text`, `image`, `icon`, `gradient`, and widget (`progress`, `sparkline`, `clock`, `countdown`) ops (optional `?ttl=<sec>` and `?transition=<effect>`) |
 | `GET` `POST` `PUT` `DELETE` | [`/notify`](docs/API.md#post-notify) | Show a temporary notification banner/batch for `ttl` seconds, then auto-restore prior screen |

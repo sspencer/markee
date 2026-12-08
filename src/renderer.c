@@ -252,6 +252,12 @@ void renderer_compute_window_position(int mon_w, int mon_h, int win_w, int win_h
     if (out_y) *out_y = y;
 }
 
+float renderer_detect_dpi(int monitor_w, int monitor_phys_w_mm) {
+    if (monitor_w <= 0 || monitor_phys_w_mm <= 0) return 0.0f;
+    float detected = (float)monitor_w / ((float)monitor_phys_w_mm / MARKEE_MM_PER_INCH);
+    return (detected >= MARKEE_MIN_VALID_DPI && detected <= MARKEE_MAX_VALID_DPI) ? detected : 0.0f;
+}
+
 MarkeeLayout renderer_compute_layout(int width, int height, float zoom,
                                      MarkeePixelShape pixel_shape,
                                      float override_dpi,
@@ -263,13 +269,11 @@ MarkeeLayout renderer_compute_layout(int width, int height, float zoom,
     if (zoom <= 0.0f) zoom = MARKEE_DEFAULT_ZOOM;
 
     float dpi = MARKEE_DEFAULT_DPI;
+    float detected = renderer_detect_dpi(monitor_w, monitor_phys_w_mm);
     if (override_dpi > 0.0f) {
         dpi = override_dpi;
-    } else if (monitor_w > 0 && monitor_phys_w_mm > 0) {
-        float detected = (float)monitor_w / ((float)monitor_phys_w_mm / MARKEE_MM_PER_INCH);
-        if (detected >= MARKEE_MIN_VALID_DPI && detected <= MARKEE_MAX_VALID_DPI) {
-            dpi = detected;
-        }
+    } else if (detected > 0.0f) {
+        dpi = detected;
     }
 
     L.width = width;

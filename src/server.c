@@ -751,7 +751,27 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
         } else {
             snprintf(mono_json, sizeof(mono_json), "null");
         }
-        char json[1280];
+        MarkeeWindowInfo win;
+        display_get_window_info(disp, &win);
+        char window_json[384];
+        if (win.valid) {
+            char ddpi[16];
+            if (win.detected_dpi > 0.0f) {
+                snprintf(ddpi, sizeof(ddpi), "%.1f", (double)win.detected_dpi);
+            } else {
+                snprintf(ddpi, sizeof(ddpi), "null");
+            }
+            snprintf(window_json, sizeof(window_json),
+                     "{\"window_w\":%d,\"window_h\":%d,\"x\":%d,\"y\":%d,"
+                     "\"zoom\":%.2f,\"dpi\":%.1f,\"detected_dpi\":%s,\"borderless\":%s,"
+                     "\"monitor_w\":%d,\"monitor_h\":%d,\"monitor_width_mm\":%d}",
+                     win.window_w, win.window_h, win.x, win.y,
+                     (double)win.zoom, (double)win.dpi, ddpi, win.borderless ? "true" : "false",
+                     win.monitor_w, win.monitor_h, win.monitor_width_mm);
+        } else {
+            snprintf(window_json, sizeof(window_json), "null");
+        }
+        char json[1664];
         snprintf(json, sizeof(json),
                  "{\"name\":\"markee\","
                  "\"width\":%d,"
@@ -767,6 +787,7 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
                  "\"frames_received\":%llu,"
                  "\"audio_ready\":%s,"
                  "\"alert_sounds\":%d,"
+                 "\"window\":%s,"
                  "\"fonts\":{"
                    "\"small\":{\"height\":5,\"cap_height\":5,\"descender\":0,\"advance\":4,\"aliases\":[\"3x5\",\"4x6\"]},"
                    "\"medium\":{\"height\":9,\"cap_height\":7,\"descender\":2,\"advance\":6,\"aliases\":[\"5x7\",\"6x8\",\"default\"]},"
@@ -781,7 +802,7 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
                  display_is_gif_active(disp) ? "true" : "false",
                  (unsigned long long)display_get_frames_received(disp),
                  audio_is_ready(srv->audio) ? "true" : "false",
-                 MARKEE_ALERT_COUNT);
+                 MARKEE_ALERT_COUNT, window_json);
         send_json(fd, 200, "OK", json, ka);
         return true;
     }

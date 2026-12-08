@@ -128,6 +128,9 @@ void renderer_compute_window_position(int mon_w, int mon_h, int win_w, int win_h
                                       const MarkeeWindowOpts *opts,
                                       int *out_x, int *out_y);
 
+/* Logical DPI from a monitor's point width and physical width in mm; 0 if unknown or implausible. */
+float renderer_detect_dpi(int monitor_w, int monitor_phys_w_mm);
+
 /* Compute layout for resolution (width x height), zoom factor, pixel shape, and logical DPI
  * (or auto-detect DPI when override_dpi <= 0). */
 MarkeeLayout renderer_compute_layout(int width, int height, float zoom,

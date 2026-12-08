@@ -998,6 +998,22 @@ uint8_t display_get_brightness(MarkeeDisplay *disp) {
     return b;
 }
 
+void display_set_window_info(MarkeeDisplay *disp, const MarkeeWindowInfo *info) {
+    if (!disp || !info) return;
+    pthread_mutex_lock(&disp->lock);
+    disp->window = *info;
+    pthread_mutex_unlock(&disp->lock);
+}
+
+void display_get_window_info(MarkeeDisplay *disp, MarkeeWindowInfo *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (!disp) return;
+    pthread_mutex_lock(&disp->lock);
+    *out = disp->window;
+    pthread_mutex_unlock(&disp->lock);
+}
+
 void display_set_monochrome(MarkeeDisplay *disp, bool enabled,
                             uint8_t r, uint8_t g, uint8_t b) {
     if (!disp) return;

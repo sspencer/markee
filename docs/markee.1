@@ -296,7 +296,8 @@ Main endpoints served on \fBhttp://127.0.0.1:7433\fR by default (see
 Built-in single-page Web Playground studio.
 .TP
 .B GET /info
-Resolution, settings, audio state, and frame counter.
+Resolution, settings, audio state, frame counter, and GUI window geometry
+(size, position, zoom, DPI, monitor size; \fBnull\fR with \fB\-\-headless\fR).
 .TP
 .B POST /draw
 Atomic JSON batch of \fBclear\fR, \fBpixel\fR, \fBline\fR, \fBrect\fR,

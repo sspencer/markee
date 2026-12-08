@@ -173,6 +173,19 @@ typedef struct MarkeeDisplay MarkeeDisplay;
  * thread that calls display_tick(), outside disp->lock. */
 typedef void (*MarkeeProgramRender)(MarkeeDisplay *disp, uint8_t *buf, double time_sec);
 
+/* GUI window geometry, published by the render loop and read by GET /info. */
+typedef struct {
+    bool valid;                         /* false in --headless mode */
+    int window_w, window_h;             /* Outer window size in logical points */
+    int x, y;                           /* Window origin in logical points */
+    float zoom;
+    float dpi;                          /* Logical DPI in use (--dpi, detected, or default) */
+    float detected_dpi;                 /* From monitor size; 0 = unknown */
+    bool borderless;
+    int monitor_w, monitor_h;           /* Logical points of the window's monitor */
+    int monitor_width_mm;               /* Physical width reported by the OS; 0 = unknown */
+} MarkeeWindowInfo;
+
 struct MarkeeDisplay {
     pthread_mutex_t lock;
     pthread_cond_t event_cond;
@@ -213,6 +226,7 @@ struct MarkeeDisplay {
     double last_tick_time;
     double last_activity_time;
     char accessible_text[256];          /* Human-readable summary for screen readers (VoiceOver) */
+    MarkeeWindowInfo window;            /* GUI window geometry for GET /info (valid=false headless) */
 };
 
 /* Initialize and destroy display state for the given resolution (width x height). */
@@ -237,6 +251,8 @@ bool display_snapshot(MarkeeDisplay *disp, uint8_t *out_rgb, size_t out_cap,
 /* Brightness (0..100), monochrome filter, and demo controls. */
 void display_set_brightness(MarkeeDisplay *disp, uint8_t brightness);
 uint8_t display_get_brightness(MarkeeDisplay *disp);
+void display_set_window_info(MarkeeDisplay *disp, const MarkeeWindowInfo *info);
+void display_get_window_info(MarkeeDisplay *disp, MarkeeWindowInfo *out);
 void display_set_monochrome(MarkeeDisplay *disp, bool enabled,
                             uint8_t r, uint8_t g, uint8_t b);
 void display_get_monochrome(MarkeeDisplay *disp, bool *enabled,
