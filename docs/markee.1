@@ -130,6 +130,11 @@ Disable alert sound playback.
 Run only the HTTP API server and 60 Hz display/audio loop without opening a GUI
 window.
 .TP
+.BR \-\-fake\-time
+Freeze the clock at 0 for tests. Animations, notification TTLs and Lua applets
+(\fBmarkee.now\fR, \fBmarkee.sleep\fR) advance only via
+\fBPOST /debug/tick?ms=\fIN\fR.
+.TP
 .BR \-\-layer\-shell [=\fIlayer\fR] ", " \-\-no\-layer\-shell
 On Wayland compositors with wlr layer-shell (Hyprland, Sway, KDE, ...), show the
 display as a desktop layer surface instead of a window: \fBbackground\fR,
@@ -332,6 +337,10 @@ Panel controls and state inspection.
 .TP
 .B GET / POST /run
 List or run any built-in Lua applet or user script stem, with optional program parameters.
+.TP
+.B POST /debug/tick
+Advance the \fB\-\-fake\-time\fR clock by \fB?ms=\fIN\fR (0 to 3600000);
+\fB409\fR without \fB\-\-fake\-time\fR.
 .SH CONFIGURATION
 Unless \fB\-\-no\-config\fR is given,
 .B markee
