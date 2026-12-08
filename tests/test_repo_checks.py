@@ -1,9 +1,12 @@
 """Executable repo hygiene & cross-file parity checks (docs, skills, completions, C tables)."""
 
 import importlib.util
+import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -100,6 +103,89 @@ class TestRepoChecks(unittest.TestCase):
                         check=False,
                     )
                     self.assertEqual(proc.returncode, 0, f"{py} --help failed: {proc.stderr}")
+
+    def test_webui_routes_dom_and_js(self) -> None:
+        webui_c = (REPO_ROOT / "src" / "webui.c").read_text(encoding="utf-8")
+        parts_match = re.search(
+            r"WEBUI_PARTS\[\]\s*=\s*\{(.*?)\n\};", webui_c, flags=re.DOTALL
+        )
+        assert parts_match, "Could not locate WEBUI_PARTS in src/webui.c"
+
+        # Concatenate all C string literals inside WEBUI_PARTS[]
+        literals = re.findall(r'"((?:[^"\\]|\\.)*)"', parts_match.group(1))
+        self.assertTrue(literals, "Expected C string literals in WEBUI_PARTS")
+        html_doc = "".join(
+            bytes(lit, "utf-8").decode("unicode_escape") for lit in literals
+        )
+
+        # 1. Default #drawJson textarea must be valid JSON
+        ta = re.search(
+            r"<textarea id='drawJson'>(.*?)</textarea>", html_doc, flags=re.DOTALL
+        )
+        assert ta, "Missing #drawJson textarea in src/webui.c"
+        ops = json.loads(ta.group(1))
+        self.assertIsInstance(ops, list)
+        self.assertTrue(ops)
+
+        # 2. Every document.getElementById('...') must match an id='...' in the HTML
+        dom_ids = set(re.findall(r"\bid='([^']+)'", html_doc))
+        used_ids = set(re.findall(r"getElementById\('([^']+)'\)", html_doc))
+        self.assertTrue(used_ids, "Expected getElementById calls in webui.c")
+        self.assertEqual(
+            used_ids - dom_ids,
+            set(),
+            f"webui.c references missing DOM ids: {used_ids - dom_ids}",
+        )
+
+        # 3. Every API path called via fetch/req/post must exist in KNOWN_ROUTES[] in src/server.c
+        server_c = (REPO_ROOT / "src" / "server.c").read_text(encoding="utf-8")
+        routes_match = re.search(
+            r"KNOWN_ROUTES\[\]\s*=\s*\{(.*?)\n\};", server_c, flags=re.DOTALL
+        )
+        assert routes_match, "Could not locate KNOWN_ROUTES in src/server.c"
+        known_routes = set(re.findall(r'\{"(/[^"]+)"\s*,', routes_match.group(1)))
+
+        call_paths: set[str] = set()
+        for pat in (
+            r"fetch\('(/[^'?]+)",
+            r"post\((?:['\"])(/[^'\"?]+)",
+            r"req\([^,]+,\s*(?:['\"])(/[^'\"?]+)",
+            r"`(/[^`?$]+)",
+        ):
+            call_paths.update(re.findall(pat, html_doc))
+        self.assertTrue(call_paths, "Expected API calls in webui.c")
+
+        missing_routes = []
+        for path in sorted(call_paths):
+            # /alert/<name> is handled dynamically via alert_path_segment()
+            if path.startswith("/alert/"):
+                if "/alert" not in known_routes:
+                    missing_routes.append(path)
+            elif path not in known_routes:
+                missing_routes.append(path)
+        self.assertEqual(
+            missing_routes,
+            [],
+            f"webui.c calls unknown server routes: {missing_routes}",
+        )
+
+        # 4. Syntax-check inline <script> with node --check when available
+        script_match = re.search(
+            r"<script>(.*?)</script>", html_doc, flags=re.DOTALL
+        )
+        assert script_match, "Missing <script> block in src/webui.c"
+        node = shutil.which("node")
+        if node:
+            with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=True) as tf:
+                tf.write(script_match.group(1))
+                tf.flush()
+                proc = subprocess.run(
+                    [node, "--check", tf.name],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, f"webui.c JS syntax error:\n{proc.stderr}")
 
 
 if __name__ == "__main__":
