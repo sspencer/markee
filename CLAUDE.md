@@ -52,8 +52,3 @@ parsers (`server.c`, `json.c`, `gif.c`, `url.c`, `draw.c`), also run
 - When you add or change an endpoint, CLI option, icon, sound, pixel shape or case,
   use the `/add-endpoint` skill. It lists all the files to change.
 - The default branch is `master`.
-
-## Test display
-
-The user runs a markee display on a Linux computer named `ant` on the home LAN.
-Use the `/ant-deploy` skill to build and restart markee there.

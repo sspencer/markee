@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <ctype.h>
+#include <math.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -645,6 +646,30 @@ static void handle_accent_changed(uint8_t r, uint8_t g, uint8_t b, void *user) {
 }
 #endif
 
+/* Publish window geometry for GET /info; the monitor query runs about once a second. */
+static void publish_window_info(MarkeeDisplay *disp, const MarkeeLayout *L, unsigned *frames) {
+    MarkeeWindowInfo w;
+    display_get_window_info(disp, &w);
+    if (!w.valid || (*frames)++ % MARKEE_REFRESH_HZ == 0) {
+        int mm = 0;
+        mk_win_get_monitor_info(&w.monitor_w, &w.monitor_h, &mm);
+        w.monitor_width_mm = mm;
+        w.detected_dpi = renderer_detect_dpi(w.monitor_w, mm);
+    }
+    MkVec2 wp = renderer_is_layer_shell() ? (MkVec2){0.0f, 0.0f} : mk_win_get_position();
+    w.valid = true;
+    w.window_w = L->window_w;
+    w.window_h = L->window_h;
+    w.x = (int)roundf(wp.x);
+    w.y = (int)roundf(wp.y);
+    w.zoom = L->zoom;
+    w.dpi = L->dpi;
+    w.borderless = L->borderless;
+    w.pixel_shape = (int)L->pixel_shape;
+    w.case_theme = (int)L->case_theme;
+    display_set_window_info(disp, &w);
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && cli_is_subcommand(argv[1])) {
         signal(SIGPIPE, SIG_IGN);
@@ -1167,6 +1192,10 @@ int main(int argc, char **argv) {
             .mono_accent = &mono_accent,
             .mono_color = &mono_color,
         };
+        /* No window: publish only the render settings that GET /frame?rendered=1 needs. */
+        display_set_window_info(&display, &(MarkeeWindowInfo){
+            .zoom = zoom, .dpi = override_dpi, .borderless = borderless,
+            .pixel_shape = (int)pixel_shape, .case_theme = (int)case_theme});
         struct timespec ts = {.tv_sec = 0, .tv_nsec = 16666667L}; /* ~60 Hz */
         struct timespec t0 = {0, 0};
         clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -1298,6 +1327,7 @@ int main(int argc, char **argv) {
         uint64_t last_activity_frames = display_get_frames_received(&display);
 
         bool was_dragging = false;
+        unsigned win_info_frames = 0;
         while (renderer_frame_begin(&layout) && !atomic_load(&g_quit)) {
             if (!native_app && hotkey(MK_KEY_Q)) break;
             bool resize_done = false;
@@ -1443,6 +1473,7 @@ int main(int argc, char **argv) {
             }
 #endif
             renderer_frame_draw(&layout, frame_buf, brightness);
+            publish_window_info(&display, &layout, &win_info_frames);
         }
 
         if (save_position && !renderer_is_layer_shell() && (state_path[0] || markee_state_default_path(port, state_path, sizeof(state_path)))) {

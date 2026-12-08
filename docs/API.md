@@ -94,7 +94,7 @@ curl -o capture.png http://127.0.0.1:7433/frame
 | **Web UI** | `GET` | [`/ui`](#web-playground) (`/ui/`) | Built-in single-page browser studio (live preview, `/draw` editor, GIF/PNG dropzone, alerts) |
 | **Drawing** | `POST` `PUT` | [`/draw`](#post-draw) (`/api/draw`) | Run an atomic JSON batch of shapes, pixels, text, and images (optional `?ttl=<sec>` or `?clear_after=<sec>`) |
 | **Notify** | `GET` `POST` `PUT` `DELETE` | [`/notify`](#post-notify) (`/api/notify`) | Show a transient notification banner or draw batch for `ttl` seconds, then restore prior state |
-| **Frames** | `GET` | [`/frame`](#get-frame) (`/frame.png`, `/frame.rgb`, `/api/frame`) | Read displayed pixels as a PNG or raw RGB24 |
+| **Frames** | `GET` | [`/frame`](#get-frame) (`/frame.png`, `/frame.rgb`, `/api/frame`) | Read displayed pixels as a PNG or raw RGB24, or the whole rendered window (`?rendered=1`) |
 | | `POST` `PUT` | [`/frame`](#post-frame) (`/frame.png`, `/frame.rgb`, `/api/frame`) | Replace the entire frame with a PNG or raw RGB24 |
 | | `DELETE` | [`/frame`](#delete-frame-post-clear) (`/api/frame`) | Clear display to black |
 | | `POST` | [`/clear`](#delete-frame-post-clear) | Clear display to black |
@@ -218,6 +218,11 @@ curl http://127.0.0.1:7433/info
   "frames_received": 0,
   "audio_ready": true,
   "alert_sounds": 3,
+  "window": {
+    "window_w": 1828, "window_h": 565, "x": 590, "y": 586,
+    "zoom": 2.35, "dpi": 110.0, "detected_dpi": 109.0, "borderless": true,
+    "monitor_w": 3008, "monitor_h": 1692, "monitor_width_mm": 701
+  },
   "fonts": {
     "small":  { "height": 5,  "cap_height": 5, "descender": 0, "advance": 4,    "aliases": ["3x5", "4x6"] },
     "medium": { "height": 9,  "cap_height": 7, "descender": 2, "advance": 6,    "aliases": ["5x7", "6x8", "default"] },
@@ -242,6 +247,7 @@ curl http://127.0.0.1:7433/info
 | `frames_received` | int | Count of successful framebuffer writes since startup |
 | `audio_ready` | bool | Whether an audio output device is ready for alert chimes |
 | `alert_sounds` | int | Number of built-in alert sounds (`3`) |
+| `window` | object \| null | GUI window geometry, or `null` with `--headless`. `window_w`/`window_h`: outer window size in logical points (includes the shadow margin). `x`/`y`: window origin. `zoom`: current zoom. `dpi`: logical DPI in use (`--dpi`, detected, or the 110 default). `detected_dpi`: DPI computed from the monitor's reported size, or `null` if the OS reports none or it is outside 72–240. `borderless`: floating widget mode. `monitor_w`/`monitor_h`: logical size of the window's monitor. `monitor_width_mm`: physical width reported by the OS (`0` if unknown). The monitor fields refresh about once a second |
 | `fonts` | object | Built-in font metrics keyed by `small`, `medium`, `prop`, and `large`, each reporting `height` (full vertical bounding box including descenders), `cap_height`, `descender`, `advance` (`null` for proportional), and `aliases` |
 
 ---
@@ -567,11 +573,28 @@ Reads back the currently displayed pixels (including active demo or scrolling te
 |---|---|---|
 | **PNG** (default) | `GET /frame`, `GET /frame.png` | `image/png` (`W×H`, 24-bit RGB, no alpha) |
 | **Raw RGB24** | `GET /frame.rgb`, `?format=raw`, `?format=rgb`, or header `Accept: application/octet-stream` | `application/octet-stream` (`W × H × 3` bytes) |
+| **Rendered window** | `?rendered=1` (or `true`) | `image/png` (RGBA, window size) |
 
 ```bash
 curl -o capture.png http://127.0.0.1:7433/frame
 curl -o capture.rgb "http://127.0.0.1:7433/frame?format=raw"   # 3456 bytes at 72x16
+curl -o window.png "http://127.0.0.1:7433/frame?rendered=1"    # 815x272 at zoom 1, 110 dpi
 ```
+
+#### Rendered window (`?rendered=1`)
+
+Returns the whole window as the GUI draws it: the enclosure (case theme), bezel, faceplate, drop shadow, and every LED in the current pixel style, with GUI brightness applied. A CPU renderer draws it, so it also works in `--headless` mode, where it uses `--shape`, `--case`, `--zoom`, `--dpi` and `--borderless` (the default DPI is 110 when `--dpi` is not set).
+
+- With a GUI window, the image size matches `window` → `window_w` × `window_h` from [`GET /info`](#get-info). In `--borderless` mode the backdrop is transparent.
+- Animated styles (`incandescent`, `flipdot`) are shown settled, as if the current frame had been on screen for a while.
+- Small antialiasing differences from the Metal or raylib window are possible.
+- `rendered=0` (or `false`) returns the normal `W×H` PNG.
+
+| Status | When |
+|---|---|
+| `200` | PNG returned |
+| `400` | `rendered` is not `1`, `0`, `true` or `false`; `rendered=1` combined with raw output (`/frame.rgb`, `?format=raw`); or the window is larger than 16,777,216 pixels |
+| `500` | Out of memory or PNG encoding failed |
 
 ### POST /frame
 

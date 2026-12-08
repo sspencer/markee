@@ -423,6 +423,28 @@ static void test_http_socket_api(void) {
     assert(strstr((char *)r.body, "\"width\":72") != NULL);
     assert(strstr((char *)r.body, "\"height\":16") != NULL);
     assert(strstr((char *)r.body, "\"refresh_hz\":60") != NULL);
+    assert(strstr((char *)r.body, "\"window\":null") != NULL);
+    free(r.body);
+
+    /* Window geometry published by the render loop shows up in /info */
+    MarkeeWindowInfo wi = {.valid = true, .window_w = 1918, .window_h = 641, .x = -1920, .y = 25,
+                           .zoom = 2.35f, .dpi = 110.0f, .detected_dpi = 0.0f, .borderless = true,
+                           .monitor_w = 1920, .monitor_h = 720, .monitor_width_mm = 0};
+    display_set_window_info(&disp, &wi);
+    r = do_request(port, "GET", "/info", NULL, NULL, 0);
+    assert(r.status == 200);
+    assert(strstr((char *)r.body,
+                  "\"window\":{\"window_w\":1918,\"window_h\":641,\"x\":-1920,\"y\":25,"
+                  "\"zoom\":2.35,\"dpi\":110.0,\"detected_dpi\":null,\"borderless\":true,"
+                  "\"monitor_w\":1920,\"monitor_h\":720,\"monitor_width_mm\":0}") != NULL);
+    free(r.body);
+    wi.detected_dpi = renderer_detect_dpi(1920, 244);  /* 10.25" 1920x720 panel is ~244 mm wide */
+    assert(wi.detected_dpi > 199.0f && wi.detected_dpi < 201.0f);
+    assert(renderer_detect_dpi(1920, 0) == 0.0f);
+    assert(renderer_detect_dpi(1920, 5000) == 0.0f);  /* implausible (<72 DPI) */
+    display_set_window_info(&disp, &wi);
+    r = do_request(port, "GET", "/info", NULL, NULL, 0);
+    assert(strstr((char *)r.body, "\"detected_dpi\":199.9") != NULL);
     free(r.body);
 
     r = do_request(port, "GET", "/ui", NULL, NULL, 0);
@@ -453,6 +475,56 @@ static void test_http_socket_api(void) {
     assert(r.body_len > 32);
     uint8_t *saved_png = r.body;
     size_t saved_png_len = r.body_len;
+
+    /* 4b. GET /frame?rendered=1 -> full window PNG from the software canvas (no GUI in tests) */
+    {
+        MarkeeWindowInfo saved_wi;
+        display_get_window_info(&disp, &saved_wi);
+        display_set_window_info(&disp, &(MarkeeWindowInfo){.pixel_shape = MARKEE_PIXEL_SQUARE});
+        MarkeeLayout L = renderer_compute_layout(disp.width, disp.height, 0.0f, MARKEE_PIXEL_SQUARE, 0.0f, 0, 0);
+        r = do_request(port, "GET", "/frame?rendered=1", NULL, NULL, 0);
+        assert(r.status == 200);
+        assert(strcmp(r.content_type, "image/png") == 0);
+        uint8_t *rgba = NULL;
+        int rw = 0, rh = 0;
+        assert(png_decode_rgba(r.body, r.body_len, &rgba, &rw, &rh));
+        assert(rw == L.window_w && rh == L.window_h);
+        assert(rgba[3] == 255);  /* desk backdrop is opaque */
+        /* LED (0,0) was set to 255,64,1 above: its center is red-dominant */
+        int cx = (int)(L.matrix_x + L.cell_pitch * 0.5f), cy = (int)(L.matrix_y + L.cell_pitch * 0.5f);
+        const uint8_t *c = &rgba[((size_t)cy * (size_t)rw + (size_t)cx) * 4];
+        assert(c[0] > 120 && c[0] > c[1] + 40 && c[0] > c[2] + 40);
+        free(rgba);
+        free(r.body);
+
+        /* Published render settings are honored: borderless gets a transparent corner */
+        display_set_window_info(&disp, &(MarkeeWindowInfo){
+            .zoom = 1.5f, .borderless = true, .pixel_shape = MARKEE_PIXEL_INCANDESCENT});
+        L = renderer_compute_layout(disp.width, disp.height, 1.5f, MARKEE_PIXEL_INCANDESCENT, 0.0f, 0, 0);
+        L.borderless = true;
+        renderer_apply_borderless_margins(&L);
+        r = do_request(port, "GET", "/api/frame?rendered=true", NULL, NULL, 0);
+        assert(r.status == 200);
+        assert(png_decode_rgba(r.body, r.body_len, &rgba, &rw, &rh));
+        assert(rw == L.window_w && rh == L.window_h);
+        assert(rgba[3] == 0);
+        free(rgba);
+        free(r.body);
+        display_set_window_info(&disp, &saved_wi);
+
+        r = do_request(port, "GET", "/frame?rendered=yes", NULL, NULL, 0);
+        assert(r.status == 400);
+        free(r.body);
+        r = do_request(port, "GET", "/frame?rendered=1&format=raw", NULL, NULL, 0);
+        assert(r.status == 400);
+        free(r.body);
+        r = do_request(port, "PATCH", "/frame.png?rendered=1", NULL, NULL, 0);
+        assert(r.status == 405);
+        free(r.body);
+        r = do_request(port, "GET", "/frame?rendered=0", NULL, NULL, 0);
+        assert(r.status == 200 && r.body_len == saved_png_len);
+        free(r.body);
+    }
 
     /* 5. POST /clear */
     r = do_request(port, "POST", "/clear", NULL, NULL, 0);

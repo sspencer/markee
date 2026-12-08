@@ -137,7 +137,7 @@ Quit at any time with `Ctrl+C` (`SIGINT`), `SIGTERM`, `Q`/`ESC`, or by closing t
 | `--no-wake-on-draw` | Disable reporting OS user activity / resetting the screensaver when new draw events arrive (`--wake-on-draw` overrides `wake_on_draw = false` in `config.ini`) | On (GUI mode) |
 | `--demo`, `--blank` | Start with the built-in 60 Hz demo animation, or with a blank display (`--blank` overrides `demo = true` in a config file) | `--blank` |
 | `--mute` | Disable alert sound playback. Alias: `--no-audio` | Off |
-| `--headless` | Run the API server without a GUI window (60 Hz demo, scrolling text, `GET /frame`, and alert audio still run) | Off |
+| `--headless` | Run the API server without a GUI window (60 Hz demo, scrolling text, `GET /frame` including `?rendered=1`, and alert audio still run) | Off |
 | `--config <path>` | Load default options from an INI file (`$XDG_CONFIG_HOME/markee/config.ini` or `~/.config/markee/config.ini` auto-loaded when present; CLI flags override) | Auto |
 | `--no-config` | Skip loading the default config file | Off |
 | `--save-position` | Remember the GUI window's final position on exit (in `$XDG_STATE_HOME/markee/state.ini`) and reopen there | Off |
@@ -346,11 +346,11 @@ Shortcut changes last until markee quits; they are not written to `config.ini`. 
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | [`/info`](docs/API.md#get-info) | Resolution, settings, audio readiness, frame counter |
+| `GET` | [`/info`](docs/API.md#get-info) | Resolution, settings, audio readiness, frame counter, window geometry |
 | `GET` | [`/ui`](docs/API.md#web-playground) | Built-in Web Playground (live LED preview, `/draw` JSON editor, drag-and-drop GIF/PNG, alerts) |
 | `POST` `PUT` | [`/draw`](docs/API.md#post-draw) | Atomic JSON batch of shape, `text`, `image`, `icon`, `gradient`, and widget (`progress`, `sparkline`, `clock`, `countdown`) ops (optional `?ttl=<sec>` and `?transition=<effect>`) |
 | `GET` `POST` `PUT` `DELETE` | [`/notify`](docs/API.md#post-notify) | Show a temporary notification banner/batch for `ttl` seconds, then auto-restore prior screen |
-| `GET` | [`/frame`](docs/API.md#get-frame) | Read displayed pixels as a PNG (`/frame.rgb` or `?format=raw` for raw RGB24) |
+| `GET` | [`/frame`](docs/API.md#get-frame) | Read displayed pixels as a PNG (`/frame.rgb` or `?format=raw` for raw RGB24; `?rendered=1` for the whole window with case and LED shapes, also in `--headless`) |
 | `POST` `PUT` | [`/frame`](docs/API.md#post-frame) | Replace the frame with a `W×H` PNG or `W×H×3` raw RGB24 bytes (`/frame.rgb`) |
 | `GET` `POST` `PUT` `DELETE` | [`/animate`](docs/API.md#animated-gifs) | Play, inspect, or stop an animated GIF (optional `?fit=`, `?fill=`, `?loop=`, `?speed=`) |
 | `POST` | [`/animate/pause`, `/animate/resume`, `/animate/speed`](docs/API.md#post-animate) | Pause, resume, or change the speed of GIF playback |
