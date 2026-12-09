@@ -4,6 +4,11 @@ TARGET      := markee
 TEST_TARGET := test_api
 
 CC          ?= cc
+INSTALL     ?= install
+INSTALL_PROGRAM ?= $(INSTALL) -m 0755
+INSTALL_DATA    ?= $(INSTALL) -m 0644
+PKG_CONFIG  ?= pkg-config
+PYTHON      ?= python3
 DEFAULT_PREFIX := $(shell \
 	if [ -n "$$HOME" ]; then \
 		if [ -d "$$HOME/.local/bin" ] && [ -w "$$HOME/.local/bin" ]; then echo "$$HOME/.local"; \
@@ -110,8 +115,8 @@ ifeq ($(UNAME_S),Darwin)
   DEPS += $(BUILD_DIR)/backend_macos.d $(BUILD_DIR)/macos_ui.d
 else
   # Detect raylib flags via pkg-config with standard Linux fallbacks.
-  RAYLIB_CFLAGS := $(shell pkg-config --cflags raylib 2>/dev/null)
-  RAYLIB_LIBS   := $(shell pkg-config --libs raylib 2>/dev/null)
+  RAYLIB_CFLAGS := $(shell $(PKG_CONFIG) --cflags raylib 2>/dev/null)
+  RAYLIB_LIBS   := $(shell $(PKG_CONFIG) --libs raylib 2>/dev/null)
   ifeq ($(strip $(RAYLIB_LIBS)),)
     RAYLIB_LIBS := -lraylib -lGL -lm -ldl -lrt -lX11
   endif
@@ -122,33 +127,46 @@ else
   endif
 endif
 
-WARN_FLAGS  := -Wall -Wextra -Wpedantic
-OPT_FLAGS   ?= -O2
-CFLAGS      := -std=c11 $(WARN_FLAGS) $(OPT_FLAGS) -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua
-DEPFLAGS    := -MMD -MP
-LDFLAGS     ?=
-CORE_LDLIBS := $(PLATFORM_LIBS) -lpthread -lm
-LDLIBS      := $(RAYLIB_LIBS) $(CORE_LDLIBS)
-SAN_FLAGS   := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
-SAN_TARGET  := test_api_san
-FUZZ_DIR    := $(TEST_DIR)/fuzz
-FUZZ_OUT    := $(BUILD_DIR)/fuzz
+WARN_FLAGS    ?= -Wall -Wextra -Wpedantic
+OPT_FLAGS     ?= -O2
+CPPFLAGS      ?=
+CFLAGS        ?= $(OPT_FLAGS)
+LDFLAGS       ?=
+LDLIBS        ?=
 
-.PHONY: all debug release run test snapshots sanitize sanitize-build fuzz-smoke fuzz app tarball clean distclean install uninstall help
+PROJ_CPPFLAGS := -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua
+ALL_CPPFLAGS   = $(PROJ_CPPFLAGS) $(CPPFLAGS)
+ALL_CFLAGS     = -std=c11 $(WARN_FLAGS) $(CFLAGS)
+ALL_OBJCFLAGS  = $(filter-out -std=c11 -Wpedantic,$(ALL_CFLAGS)) -fobjc-arc
+ALL_LDFLAGS    = $(LDFLAGS)
+DEPFLAGS      := -MMD -MP
+CORE_LDLIBS    = $(PLATFORM_LIBS) -lpthread -lm $(LDLIBS)
+ALL_LDLIBS     = $(RAYLIB_LIBS) $(CORE_LDLIBS)
+SAN_FLAGS     := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
+SAN_TARGET    := test_api_san
+FUZZ_DIR      := $(TEST_DIR)/fuzz
+FUZZ_OUT      := $(BUILD_DIR)/fuzz
+
+.DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
+
+.PHONY: all debug release run check test snapshots sanitize sanitize-build fuzz-smoke fuzz app tarball clean distclean install uninstall help
 
 all: $(TARGET)
 
-debug: OPT_FLAGS := -O0 -g -DDEBUG
-debug: clean $(TARGET)
+debug:
+	$(MAKE) clean
+	$(MAKE) OPT_FLAGS="$(if $(filter command line,$(origin OPT_FLAGS)),$(OPT_FLAGS),-O0 -g -DDEBUG)" $(TARGET)
 
-release: OPT_FLAGS := -O3 -DNDEBUG
-release: clean $(TARGET)
+release:
+	$(MAKE) clean
+	$(MAKE) OPT_FLAGS="$(if $(filter command line,$(origin OPT_FLAGS)),$(OPT_FLAGS),-O3 -DNDEBUG)" $(TARGET)
 
 $(TARGET): $(OBJS)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+	$(CC) $(ALL_CFLAGS) $(ALL_LDFLAGS) -o $@ $^ $(ALL_LDLIBS)
 
 $(TEST_TARGET): $(CORE_OBJS) $(HEADLESS_OBJ) $(TEST_OBJ)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(CORE_LDLIBS)
+	$(CC) $(ALL_CFLAGS) $(ALL_LDFLAGS) -o $@ $^ $(CORE_LDLIBS)
 
 $(LUA_GEN_H): $(LUA_PROGS) packaging/embed_lua.sh | $(BUILD_DIR)
 	./packaging/embed_lua.sh $@ $(LUA_PROGS)
@@ -157,28 +175,25 @@ $(LUA_HOOKS_H): $(LUA_HOOKS_SRC) packaging/embed_lua.sh | $(BUILD_DIR)
 	./packaging/embed_lua.sh $@ $(LUA_HOOKS_SRC)
 
 $(LUA_OBJ): $(LUA_SRC) | $(BUILD_DIR)
-	$(CC) -std=c11 $(OPT_FLAGS) -I$(THIRD_PARTY_DIR)/lua -c -o $@ $<
+	$(CC) -std=c11 $(CFLAGS) -I$(THIRD_PARTY_DIR)/lua $(CPPFLAGS) -c -o $@ $<
 
 $(LUA_SAN_OBJ): $(LUA_SRC) | $(BUILD_DIR)
-	$(CC) -std=c11 $(SAN_FLAGS) -I$(THIRD_PARTY_DIR)/lua -c -o $@ $<
+	$(CC) -std=c11 $(SAN_FLAGS) -I$(THIRD_PARTY_DIR)/lua $(CPPFLAGS) -c -o $@ $<
 
-$(BUILD_DIR)/programs.o: $(SRC_DIR)/programs.c $(LUA_GEN_H) | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
-
-$(BUILD_DIR)/hooks.o: $(SRC_DIR)/hooks.c $(LUA_HOOKS_H) | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
+$(BUILD_DIR)/programs.o: $(LUA_GEN_H)
+$(BUILD_DIR)/hooks.o: $(LUA_HOOKS_H)
 
 $(BUILD_DIR)/backend_raylib.o: $(SRC_DIR)/backend_raylib.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(RAYLIB_CFLAGS) $(DEPFLAGS) -c -o $@ $<
+	$(CC) $(ALL_CPPFLAGS) $(RAYLIB_CFLAGS) $(ALL_CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
+	$(CC) $(ALL_CPPFLAGS) $(ALL_CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.m | $(BUILD_DIR)
-	$(CC) $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -fobjc-arc $(DEPFLAGS) -c -o $@ $<
+	$(CC) $(ALL_CPPFLAGS) $(ALL_OBJCFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD_DIR)/test_api.o: $(TEST_DIR)/test_api.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
+	$(CC) $(ALL_CPPFLAGS) $(ALL_CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
@@ -186,26 +201,28 @@ $(BUILD_DIR):
 run: $(TARGET)
 	./$(TARGET)
 
+check: test
+
 ifeq ($(UNAME_S),Darwin)
 # Recompiles the backend with MK_METAL_SELFTEST so the selftest never ships in the markee binary.
 $(BUILD_DIR)/test_metal: $(CORE_OBJS) $(BUILD_DIR)/macos_ui.o $(SRC_DIR)/backend_macos.m $(TEST_DIR)/test_metal.m | $(BUILD_DIR)
-	$(CC) $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -fobjc-arc -DMK_METAL_SELFTEST -o $@ $(TEST_DIR)/test_metal.m $(SRC_DIR)/backend_macos.m $(CORE_OBJS) $(BUILD_DIR)/macos_ui.o $(CORE_LDLIBS)
+	$(CC) $(ALL_CPPFLAGS) $(ALL_OBJCFLAGS) $(ALL_LDFLAGS) -DMK_METAL_SELFTEST -o $@ $(TEST_DIR)/test_metal.m $(SRC_DIR)/backend_macos.m $(CORE_OBJS) $(BUILD_DIR)/macos_ui.o $(CORE_LDLIBS)
 
 test: $(TARGET) $(TEST_TARGET) $(BUILD_DIR)/test_metal
 	./$(TEST_TARGET)
 	./$(BUILD_DIR)/test_metal
-	python3 -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
+	$(PYTHON) -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
 else
 test: $(TARGET) $(TEST_TARGET)
 	./$(TEST_TARGET)
-	python3 -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
+	$(PYTHON) -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
 endif
 
 snapshots: $(TARGET)
-	python3 $(TEST_DIR)/snapshots.py
+	$(PYTHON) $(TEST_DIR)/snapshots.py
 
 $(SAN_TARGET): $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(LUA_GEN_H) $(LUA_HOOKS_H) $(LUA_SAN_OBJ)
-	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -o $@ $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) $(ALL_CPPFLAGS) $(ALL_LDFLAGS) -o $@ $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(TEST_DIR)/test_api.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
 
 sanitize-build: $(SAN_TARGET)
 
@@ -214,10 +231,10 @@ sanitize: $(SAN_TARGET)
 
 fuzz-smoke: $(LUA_GEN_H) $(LUA_HOOKS_H) $(LUA_SAN_OBJ)
 	@mkdir -p $(FUZZ_OUT)
-	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_gif $(FUZZ_DIR)/fuzz_gif.c $(SRC_DIR)/gif.c -lm
-	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_json $(FUZZ_DIR)/fuzz_json.c $(SRC_DIR)/json.c -lm
-	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
-	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -I$(FUZZ_DIR) -o $(FUZZ_OUT)/fuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) $(CPPFLAGS) $(ALL_LDFLAGS) -o $(FUZZ_OUT)/fuzz_gif $(FUZZ_DIR)/fuzz_gif.c $(SRC_DIR)/gif.c -lm
+	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE -I$(INC_DIR) -I$(FUZZ_DIR) $(CPPFLAGS) $(ALL_LDFLAGS) -o $(FUZZ_OUT)/fuzz_json $(FUZZ_DIR)/fuzz_json.c $(SRC_DIR)/json.c -lm
+	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE $(ALL_CPPFLAGS) -I$(FUZZ_DIR) $(ALL_LDFLAGS) -o $(FUZZ_OUT)/fuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) $(SAN_FLAGS) -DFUZZ_STANDALONE $(ALL_CPPFLAGS) -I$(FUZZ_DIR) $(ALL_LDFLAGS) -o $(FUZZ_OUT)/fuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
 	./$(FUZZ_OUT)/fuzz_gif examples/*.gif
 	./$(FUZZ_OUT)/fuzz_json
 	./$(FUZZ_OUT)/fuzz_draw
@@ -225,10 +242,10 @@ fuzz-smoke: $(LUA_GEN_H) $(LUA_HOOKS_H) $(LUA_SAN_OBJ)
 
 fuzz: $(LUA_GEN_H) $(LUA_HOOKS_H) $(LUA_SAN_OBJ)
 	@mkdir -p $(FUZZ_OUT)
-	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_gif $(FUZZ_DIR)/fuzz_gif.c $(SRC_DIR)/gif.c -lm
-	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_json $(FUZZ_DIR)/fuzz_json.c $(SRC_DIR)/json.c -lm
-	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
-	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(BUILD_DIR) -isystem $(THIRD_PARTY_DIR) -isystem $(THIRD_PARTY_DIR)/lua -I$(FUZZ_DIR) -o $(FUZZ_OUT)/libfuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) $(CPPFLAGS) $(ALL_LDFLAGS) -o $(FUZZ_OUT)/libfuzz_gif $(FUZZ_DIR)/fuzz_gif.c $(SRC_DIR)/gif.c -lm
+	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -I$(INC_DIR) -I$(FUZZ_DIR) $(CPPFLAGS) $(ALL_LDFLAGS) -o $(FUZZ_OUT)/libfuzz_json $(FUZZ_DIR)/fuzz_json.c $(SRC_DIR)/json.c -lm
+	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined $(ALL_CPPFLAGS) -I$(FUZZ_DIR) $(ALL_LDFLAGS) -o $(FUZZ_OUT)/libfuzz_draw $(FUZZ_DIR)/fuzz_draw.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
+	$(CC) -std=c11 $(WARN_FLAGS) -O1 -g -fsanitize=fuzzer,address,undefined $(ALL_CPPFLAGS) -I$(FUZZ_DIR) $(ALL_LDFLAGS) -o $(FUZZ_OUT)/libfuzz_http $(FUZZ_DIR)/fuzz_http.c $(CORE_SRCS) $(SRC_DIR)/backend_headless.c $(LUA_SAN_OBJ) $(CORE_LDLIBS)
 
 app: $(TARGET)
 	./packaging/build-macos-app.sh
@@ -236,17 +253,17 @@ app: $(TARGET)
 tarball: $(TARGET)
 	./packaging/build-tarball.sh
 
-install: $(TARGET)
-	install -d "$(DESTDIR)$(BINDIR)"
-	install -m 0755 $(TARGET) "$(DESTDIR)$(BINDIR)/$(TARGET)"
-	install -d "$(DESTDIR)$(MANDIR)"
-	install -m 0644 docs/markee.1 "$(DESTDIR)$(MANDIR)/markee.1"
-	install -d "$(DESTDIR)$(DOCDIR)"
-	install -m 0644 README.md LICENSE docs/API.md "$(DESTDIR)$(DOCDIR)/"
-	install -d "$(DESTDIR)$(BASHCOMPDIR)" "$(DESTDIR)$(ZSHCOMPDIR)" "$(DESTDIR)$(FISHCOMPDIR)"
-	install -m 0644 completions/markee.bash "$(DESTDIR)$(BASHCOMPDIR)/markee"
-	install -m 0644 completions/_markee "$(DESTDIR)$(ZSHCOMPDIR)/_markee"
-	install -m 0644 completions/markee.fish "$(DESTDIR)$(FISHCOMPDIR)/markee.fish"
+install: all
+	$(INSTALL) -d "$(DESTDIR)$(BINDIR)"
+	$(INSTALL_PROGRAM) $(TARGET) "$(DESTDIR)$(BINDIR)/$(TARGET)"
+	$(INSTALL) -d "$(DESTDIR)$(MANDIR)"
+	$(INSTALL_DATA) docs/markee.1 "$(DESTDIR)$(MANDIR)/markee.1"
+	$(INSTALL) -d "$(DESTDIR)$(DOCDIR)"
+	$(INSTALL_DATA) README.md LICENSE docs/API.md "$(DESTDIR)$(DOCDIR)/"
+	$(INSTALL) -d "$(DESTDIR)$(BASHCOMPDIR)" "$(DESTDIR)$(ZSHCOMPDIR)" "$(DESTDIR)$(FISHCOMPDIR)"
+	$(INSTALL_DATA) completions/markee.bash "$(DESTDIR)$(BASHCOMPDIR)/markee"
+	$(INSTALL_DATA) completions/_markee "$(DESTDIR)$(ZSHCOMPDIR)/_markee"
+	$(INSTALL_DATA) completions/markee.fish "$(DESTDIR)$(FISHCOMPDIR)/markee.fish"
 ifeq ($(UNAME_S),Darwin)
 	@DEST_APP="$(DESTDIR)$(APPDIR)/Markee.app"; \
 	DO_INSTALL=1; \
@@ -266,18 +283,18 @@ ifeq ($(UNAME_S),Darwin)
 		echo "Installed $$DEST_APP"; \
 	fi
 else ifeq ($(UNAME_S),Linux)
-	install -d "$(DESTDIR)$(APPDIR)"
+	$(INSTALL) -d "$(DESTDIR)$(APPDIR)"
 	sed 's|@BINDIR@|$(BINDIR)|g' packaging/linux/markee.desktop.in > "$(DESTDIR)$(APPDIR)/markee.desktop"
 	chmod 0644 "$(DESTDIR)$(APPDIR)/markee.desktop"
-	install -d "$(DESTDIR)$(ICONDIR)/scalable/apps"
-	install -m 0644 packaging/linux/markee.svg "$(DESTDIR)$(ICONDIR)/scalable/apps/markee.svg"
-	install -d "$(DESTDIR)$(SYSTEMDUSERDIR)"
+	$(INSTALL) -d "$(DESTDIR)$(ICONDIR)/scalable/apps"
+	$(INSTALL_DATA) packaging/linux/markee.svg "$(DESTDIR)$(ICONDIR)/scalable/apps/markee.svg"
+	$(INSTALL) -d "$(DESTDIR)$(SYSTEMDUSERDIR)"
 	sed 's|@BINDIR@|$(BINDIR)|g' packaging/linux/markee.service.in > "$(DESTDIR)$(SYSTEMDUSERDIR)/markee.service"
 	chmod 0644 "$(DESTDIR)$(SYSTEMDUSERDIR)/markee.service"
-	install -m 0644 packaging/linux/markee.socket "$(DESTDIR)$(SYSTEMDUSERDIR)/markee.socket"
+	$(INSTALL_DATA) packaging/linux/markee.socket "$(DESTDIR)$(SYSTEMDUSERDIR)/markee.socket"
 	for s in 48 128 256; do \
-		install -d "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps"; \
-		install -m 0644 packaging/linux/markee-$$s.png "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps/markee.png"; \
+		$(INSTALL) -d "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps"; \
+		$(INSTALL_DATA) packaging/linux/markee-$$s.png "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps/markee.png"; \
 	done
 	@if [ -z "$(DESTDIR)" ]; then \
 		command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(APPDIR)" 2>/dev/null; \
@@ -319,11 +336,11 @@ distclean: clean
 
 help:
 	@echo "markee build targets:"
-	@echo "  make            Build $(TARGET) (default)"
-	@echo "  make debug      Rebuild with debug symbols (-O0 -g)"
-	@echo "  make release    Rebuild with full optimization (-O3)"
+	@echo "  make [all]      Build $(TARGET) (default)"
+	@echo "  make debug      Rebuild with debug symbols (-O0 -g -DDEBUG)"
+	@echo "  make release    Rebuild with full optimization (-O3 -DNDEBUG)"
 	@echo "  make run        Build and launch ./$(TARGET)"
-	@echo "  make test       Build and run the C unit & socket API test suite"
+	@echo "  make check      Build and run the C unit, socket API, and Python test suites (alias: test)"
 	@echo "  make snapshots  Render deterministic visual snapshot gallery in build/snapshots/"
 	@echo "  make sanitize   Build and run tests with ASan + UBSan"
 	@echo "  make fuzz-smoke Build and run standalone ASan/UBSan parser fuzzers"

@@ -83,20 +83,21 @@ curl -o capture.png http://127.0.0.1:7433/frame
 
 | Command | Description |
 |---|---|
-| `make` | Build `./markee` (`-O2`) |
+| `make` / `make all` | Build `./markee` (`-O2`, default target) |
 | `make run` | Build and launch `./markee` |
-| `make test` | Build and run the C unit & socket API test suite (`./test_api`) |
+| `make check` / `make test` | Build and run the C unit, socket API (`./test_api`), and Python test suites |
+| `make snapshots` | Render deterministic visual snapshot gallery in `build/snapshots/` |
 | `make sanitize` | Build and run `./test_api_san` under AddressSanitizer + UndefinedBehaviorSanitizer |
 | `make fuzz-smoke` | Build and run standalone ASan/UBSan fuzz harnesses for GIF, JSON, `/draw`, and HTTP parsers |
 | `make fuzz` | Build native LLVM libFuzzer binaries in `build/fuzz/` (`CC=clang`) |
 | `make app` | Build a native macOS `build/Markee.app` bundle (see [`packaging/README.md`](packaging/README.md)) |
 | `make tarball` | Build a versioned release tarball in `build/` |
-| `make debug` / `make release` | Clean rebuild with `-O0 -g` or `-O3` |
+| `make debug` / `make release` | Clean rebuild with `-O0 -g -DDEBUG` or `-O3 -DNDEBUG` |
 | `make install` / `make uninstall` | Install or remove the binary, man page (`man markee`), docs (`README.md`, `API.md`, `LICENSE`), Bash/Zsh/Fish completions under `~/.local` (or `/usr/local`), and native app integration (`Markee.app` under `/Applications` or `~/Applications` on macOS; on Linux, `markee.desktop` under `share/applications` and the app icon under `share/icons/hicolor`, so Markee appears in app launchers). On macOS, prompts before overwriting an existing app when run interactively (override with `PREFIX=` / `APPDIR=` / `DESTDIR=` / `FORCE=1`) |
-| `make clean` / `make distclean` | Remove build artifacts (`distclean` also deletes `snapshot.png`) |
+| `make clean` / `make distclean` | Remove build artifacts (`distclean` also deletes `snapshot.png` and `recording.gif`) |
 | `make help` | List all targets |
 
-On macOS, `Makefile` builds the native AppKit + Metal backend using only Apple system frameworks. On Linux, it locates `raylib` via `pkg-config` and falls back to standard flags if unavailable. Pass `CC=clang` or `CC=gcc` to pick a specific compiler.
+On macOS, `Makefile` builds the native AppKit + Metal backend using only Apple system frameworks. On Linux, it locates `raylib` via `pkg-config` and falls back to standard flags if unavailable. Standard Make variables (`CC`, `CPPFLAGS`, `CFLAGS`, `LDFLAGS`, `LDLIBS`, `PREFIX`, `DESTDIR`) can be overridden on the command line or via the environment.
 
 ## Usage
 
