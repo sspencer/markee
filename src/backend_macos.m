@@ -1522,7 +1522,8 @@ static void encodeMetalFrame(id<MTLCommandBuffer> cmdBuf, id<MTLTexture> dstTex,
         } else if (gPrevShapes && gPrevShapeCount > 0) {
             size_t common = findCommonPrefix(shapes, shapeCount, gPrevShapes, gPrevShapeCount);
             if (common >= 8) {
-                if (!gPrefixTex || gPrefixW != pw || gPrefixH != ph) {
+                /* Check the texture itself: gPrefixW/H can be stamped without a reallocation. */
+                if (!gPrefixTex || (int)gPrefixTex.width != pw || (int)gPrefixTex.height != ph) {
                     MTLTextureDescriptor *td = [MTLTextureDescriptor
                         texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                      width:(NSUInteger)pw
@@ -1838,6 +1839,33 @@ void mk_win_offscreen_free_pixels(uint8_t *pixels) {
 #include "renderer.h"
 
 /* Render one MarkeeLayout frame through Metal at the given backing scale (1 or 2) into a BGRA8 buffer. */
+/* Compares a BGRA GPU readback against an RGBA soft render; returns 1 when within tolerance. */
+static int selftest_parity_ok(const uint8_t *gpu, const uint8_t *soft, size_t total, const char *label) {
+    double sum_diff = 0.0;
+    size_t outliers = 0;
+    for (size_t i = 0; i < total; i++) {
+        const uint8_t *g = &gpu[i * 4];
+        const uint8_t *s = &soft[i * 4];
+        int dr = abs((int)g[2] - (int)s[0]);
+        int dg = abs((int)g[1] - (int)s[1]);
+        int db = abs((int)g[0] - (int)s[2]);
+        int da = abs((int)g[3] - (int)s[3]);
+        int mx = dr > dg ? dr : dg;
+        if (db > mx) mx = db;
+        if (da > mx) mx = da;
+        sum_diff += (double)(dr + dg + db + da) * 0.25;
+        if (mx > 16) outliers++;
+    }
+    double mean_diff = sum_diff / (double)total;
+    double outlier_pct = 100.0 * (double)outliers / (double)total;
+    if (mean_diff > 2.5 || outlier_pct > 2.0) {
+        fprintf(stderr, "[FAIL] Metal vs canvas_soft parity (%s): mean_diff=%.2f outliers=%.2f%%\n",
+                label, mean_diff, outlier_pct);
+        return 0;
+    }
+    return 1;
+}
+
 static uint8_t *selftest_render_metal_frame(const MarkeeLayout *L, const uint8_t *led_px, int scale,
                                             int *out_w, int *out_h) {
     int pw = L->window_w * scale;
@@ -2028,31 +2056,38 @@ int mk_macos_metal_selftest(void) {
                 MkCanvas soft = mk_soft_canvas(&sc);
                 renderer_draw_canvas(&soft, &L, led_px, 100, 0.0f, 0.0);
 
-                size_t total = (size_t)L.window_w * (size_t)L.window_h;
-                double sum_diff = 0.0;
-                size_t outliers = 0;
-                for (size_t i = 0; i < total; i++) {
-                    const uint8_t *g = &gpu[i * 4];   /* BGRA */
-                    const uint8_t *s = &sc.px[i * 4]; /* RGBA */
-                    int dr = abs((int)g[2] - (int)s[0]);
-                    int dg = abs((int)g[1] - (int)s[1]);
-                    int db = abs((int)g[0] - (int)s[2]);
-                    int da = abs((int)g[3] - (int)s[3]);
-                    int mx = dr > dg ? dr : dg;
-                    if (db > mx) mx = db;
-                    if (da > mx) mx = da;
-                    sum_diff += (double)(dr + dg + db + da) * 0.25;
-                    if (mx > 16) outliers++;
-                }
-                double mean_diff = sum_diff / (double)total;
-                double outlier_pct = 100.0 * (double)outliers / (double)total;
-                if (mean_diff > 2.5 || outlier_pct > 2.0) {
-                    fprintf(stderr, "[FAIL] Metal vs canvas_soft parity (%s): mean_diff=%.2f outliers=%.2f%%\n",
-                            cases[ci].name, mean_diff, outlier_pct);
-                    ok = 0;
-                }
+                if (!selftest_parity_ok(gpu, sc.px, (size_t)L.window_w * (size_t)L.window_h, cases[ci].name)) ok = 0;
                 mk_soft_canvas_free(&sc);
                 free(gpu);
+            }
+
+            /* Resize regression check: warm prefix cache at zoom=1.0, resize to zoom=1.5, render
+             * 2 frames so prefix cache rebuilds at the new size, and verify canvas_soft parity. */
+            if (ok) {
+                MarkeeLayout Lsmall = renderer_compute_layout(mw, mh, 1.0f, MARKEE_PIXEL_CIRCLE, 110.0f, 0, 0);
+                Lsmall.case_theme = MARKEE_CASE_CHARCOAL;
+                int sw = 0, sh = 0;
+                free(selftest_render_metal_frame(&Lsmall, led_px, 1, &sw, &sh));
+                free(selftest_render_metal_frame(&Lsmall, led_px, 1, &sw, &sh));
+
+                MarkeeLayout Lbig = renderer_compute_layout(mw, mh, 1.5f, MARKEE_PIXEL_CIRCLE, 110.0f, 0, 0);
+                Lbig.case_theme = MARKEE_CASE_CHARCOAL;
+                int bw = 0, bh = 0;
+                free(selftest_render_metal_frame(&Lbig, led_px, 1, &bw, &bh));
+                uint8_t *gpuBig = selftest_render_metal_frame(&Lbig, led_px, 1, &bw, &bh);
+                MkSoftCanvas scBig;
+                if (!gpuBig || bw != Lbig.window_w || bh != Lbig.window_h ||
+                    !mk_soft_canvas_init(&scBig, Lbig.window_w, Lbig.window_h)) {
+                    fprintf(stderr, "[FAIL] Metal resize prefix-cache alloc\n");
+                    free(gpuBig);
+                    ok = 0;
+                } else {
+                    MkCanvas softBig = mk_soft_canvas(&scBig);
+                    renderer_draw_canvas(&softBig, &Lbig, led_px, 100, 0.0f, 0.0);
+                    if (!selftest_parity_ok(gpuBig, scBig.px, (size_t)bw * (size_t)bh, "resize prefix-cache")) ok = 0;
+                    mk_soft_canvas_free(&scBig);
+                    free(gpuBig);
+                }
             }
 
             /* 2x Retina backing scale offscreen render sanity check */
