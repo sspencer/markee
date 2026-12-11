@@ -107,7 +107,11 @@ static id<MTLCommandQueue> gMTLQueue;
 static id<MTLRenderPipelineState> gMTLPipeline;
 static id<MTLRenderPipelineState> gMTLFlatPipeline;
 static id<MTLRenderPipelineState> gMTLCirclePipeline;
+static id<MTLRenderPipelineState> gMTLBigCirclePipeline;
+static id<MTLRenderPipelineState> gMTLRRectPipeline;
 static id<MTLRenderPipelineState> gMTLBlitPipeline;
+static MTLRenderPassDescriptor *gMainPassDesc;
+static MTLRenderPassDescriptor *gPrefixPassDesc;
 static CAMetalLayer *gMetalLayer;
 
 static id<MTLTexture> gPrefixTex;
@@ -119,6 +123,10 @@ static size_t gPrefixLen = 0;
 static MkShape *gPrevShapes = NULL;
 static size_t gPrevShapeCount = 0;
 static size_t gPrevShapeCap = 0;
+static const void *gLastDstTexPtr = NULL;
+static BOOL gLastDstValid = NO;
+static id<MTLBuffer> gDirtyShapeBuf;
+static size_t gDirtyShapeCap = 0;
 
 static id<MTLBuffer> gShapeBuffers[MK_METAL_FRAMES_IN_FLIGHT];
 static size_t gShapeCaps[MK_METAL_FRAMES_IN_FLIGHT];
@@ -289,6 +297,67 @@ static NSString *const kMetalShaderSource =
      "    half d = (dot(in.local, in.local) - in.r_sq) * in.inv_2r;\n"
      "    half cov = half(1.0) - smoothstep(-in.half_px, in.half_px, d);\n"
      "    return half4(in.col.rgb, in.col.a * cov);\n"
+     "}\n"
+     "constant float2 kOctVerts[8] = {\n"
+     "    float2( 1.0, -0.41421356), float2( 1.0,  0.41421356),\n"
+     "    float2( 0.41421356, -1.0), float2( 0.41421356,  1.0),\n"
+     "    float2(-0.41421356, -1.0), float2(-0.41421356,  1.0),\n"
+     "    float2(-1.0, -0.41421356), float2(-1.0,  0.41421356)\n"
+     "};\n"
+     "vertex CircleVOut mk_big_circle_vs(const device MkShape *shapes [[buffer(0)]],\n"
+     "                                   constant float4 &uniforms [[buffer(1)]],\n"
+     "                                   uint vid [[vertex_id]],\n"
+     "                                   uint iid [[instance_id]]) {\n"
+     "    MkShape s = shapes[iid];\n"
+     "    float r = s.radius;\n"
+     "    float pad = uniforms.z + 0.25;\n"
+     "    float2 loc = kOctVerts[vid] * (r + pad);\n"
+     "    float2 pos = float2(s.center) + loc;\n"
+     "    CircleVOut o;\n"
+     "    o.col = half4(s.col0) * half(1.0 / 255.0);\n"
+     "    o.local = half2(loc);\n"
+     "    o.r_sq = half(r * r);\n"
+     "    o.inv_2r = half(0.5 / max(r, 1e-4));\n"
+     "    o.half_px = half(uniforms.z);\n"
+     "    o.pos = float4((pos.x / uniforms.x) * 2.0 - 1.0,\n"
+     "                   1.0 - (pos.y / uniforms.y) * 2.0,\n"
+     "                   0.0, 1.0);\n"
+     "    return o;\n"
+     "}\n"
+     "struct RRectVOut {\n"
+     "    float4 pos [[position]];\n"
+     "    half4 col [[flat]];\n"
+     "    half2 local;\n"
+     "    half2 inner [[flat]];\n"
+     "    half radius [[flat]];\n"
+     "    half half_px [[flat]];\n"
+     "};\n"
+     "vertex RRectVOut mk_rrect_vs(const device MkShape *shapes [[buffer(0)]],\n"
+     "                             constant float4 &uniforms [[buffer(1)]],\n"
+     "                             uint vid [[vertex_id]],\n"
+     "                             uint iid [[instance_id]]) {\n"
+     "    MkShape s = shapes[iid];\n"
+     "    float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
+     "    float2 hs = float2(s.half_size);\n"
+     "    float pad = uniforms.z + 0.25;\n"
+     "    float2 loc = corner * (hs + pad);\n"
+     "    float2 pos = float2(s.center) + loc;\n"
+     "    RRectVOut o;\n"
+     "    o.col = half4(s.col0) * half(1.0 / 255.0);\n"
+     "    o.local = half2(loc);\n"
+     "    o.inner = half2(hs - s.radius);\n"
+     "    o.radius = half(s.radius);\n"
+     "    o.half_px = half(uniforms.z);\n"
+     "    o.pos = float4((pos.x / uniforms.x) * 2.0 - 1.0,\n"
+     "                   1.0 - (pos.y / uniforms.y) * 2.0,\n"
+     "                   0.0, 1.0);\n"
+     "    return o;\n"
+     "}\n"
+     "fragment half4 mk_rrect_fs(RRectVOut in [[stage_in]]) {\n"
+     "    half2 q = abs(in.local) - in.inner;\n"
+     "    half d = length(max(q, half2(0.0h))) + min(max(q.x, q.y), 0.0h) - in.radius;\n"
+     "    half cov = 1.0h - smoothstep(-in.half_px, in.half_px, d);\n"
+     "    return half4(in.col.rgb, in.col.a * cov);\n"
      "}\n";
 
 static BOOL initMetal(void) {
@@ -351,6 +420,27 @@ static BOOL initMetal(void) {
         desc.fragmentFunction = cfs;
         gMTLCirclePipeline = [gMTLDevice newRenderPipelineStateWithDescriptor:desc error:nil];
     }
+
+    id<MTLFunction> bcvs = [lib newFunctionWithName:@"mk_big_circle_vs"];
+    if (bcvs && cfs) {
+        desc.vertexFunction = bcvs;
+        desc.fragmentFunction = cfs;
+        gMTLBigCirclePipeline = [gMTLDevice newRenderPipelineStateWithDescriptor:desc error:nil];
+    }
+
+    id<MTLFunction> rvs = [lib newFunctionWithName:@"mk_rrect_vs"];
+    id<MTLFunction> rfs = [lib newFunctionWithName:@"mk_rrect_fs"];
+    if (rvs && rfs) {
+        desc.vertexFunction = rvs;
+        desc.fragmentFunction = rfs;
+        gMTLRRectPipeline = [gMTLDevice newRenderPipelineStateWithDescriptor:desc error:nil];
+    }
+
+    gMainPassDesc = [MTLRenderPassDescriptor renderPassDescriptor];
+    gMainPassDesc.colorAttachments[0].storeAction = MTLStoreActionStore;
+    gPrefixPassDesc = [MTLRenderPassDescriptor renderPassDescriptor];
+    gPrefixPassDesc.colorAttachments[0].loadAction = MTLLoadActionClear;
+    gPrefixPassDesc.colorAttachments[0].storeAction = MTLStoreActionStore;
 
     id<MTLFunction> bvs = [lib newFunctionWithName:@"mk_blit_vs"];
     id<MTLFunction> bfs = [lib newFunctionWithName:@"mk_blit_fs"];
@@ -1026,11 +1116,19 @@ void mk_win_close(void) {
         gPrevShapes = NULL;
         gPrevShapeCount = 0;
         gPrevShapeCap = 0;
+        gLastDstTexPtr = NULL;
+        gLastDstValid = NO;
+        gDirtyShapeBuf = nil;
+        gDirtyShapeCap = 0;
         gMetalLayer = nil;
         gMTLBlitPipeline = nil;
+        gMTLRRectPipeline = nil;
+        gMTLBigCirclePipeline = nil;
         gMTLCirclePipeline = nil;
         gMTLFlatPipeline = nil;
         gMTLPipeline = nil;
+        gMainPassDesc = nil;
+        gPrefixPassDesc = nil;
         gMTLQueue = nil;
         gMTLDevice = nil;
         gFrameSem = nil;
@@ -1260,7 +1358,11 @@ static size_t findCommonPrefix(const MkShape *a, size_t na, const MkShape *b, si
 
 static inline int shapePipeClass(const MkShape *s) {
     if ((s->kind == MK_SHAPE_GRAD_H || s->kind == MK_SHAPE_GRAD_V) && gMTLFlatPipeline) return 1;
-    if (s->kind == MK_SHAPE_CIRCLE && s->radius >= 1.5f && s->radius <= 128.0f && gMTLCirclePipeline) return 2;
+    if (s->kind == MK_SHAPE_CIRCLE && s->radius >= 1.5f && s->radius <= 128.0f) {
+        if (s->radius >= 9.0f && gMTLBigCirclePipeline) return 4;
+        if (gMTLCirclePipeline) return 2;
+    }
+    if (s->kind == MK_SHAPE_RRECT && s->hx <= 128.0f && s->hy <= 128.0f && gMTLRRectPipeline) return 3;
     return 0;
 }
 
@@ -1303,13 +1405,16 @@ static void encodeShapeRuns(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> shape
         if (cls != activePipe) {
             id<MTLRenderPipelineState> pso = (cls == 1) ? gMTLFlatPipeline
                                            : (cls == 2) ? gMTLCirclePipeline
+                                           : (cls == 3) ? gMTLRRectPipeline
+                                           : (cls == 4) ? gMTLBigCirclePipeline
                                                         : gMTLPipeline;
             [enc setRenderPipelineState:pso];
             activePipe = cls;
         }
+        NSUInteger vcnt = (cls == 4) ? 8U : 4U;
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
                 vertexStart:0
-                vertexCount:4
+                vertexCount:vcnt
               instanceCount:(NSUInteger)(j - i)
                baseInstance:(NSUInteger)i];
         i = j;
@@ -1333,8 +1438,59 @@ static void savePrevShapes(const MkShape *shapes, size_t count) {
     gPrevShapeCount = count;
 }
 
+static inline void shapeBBox(const MkShape *s, float pad,
+                             float *minX, float *minY, float *maxX, float *maxY) {
+    float ex, ey;
+    if (s->kind == MK_SHAPE_LINE) {
+        ex = fabsf(s->hx) + s->radius + pad;
+        ey = fabsf(s->hy) + s->radius + pad;
+    } else {
+        float p = (s->kind == MK_SHAPE_GRAD_H || s->kind == MK_SHAPE_GRAD_V) ? 0.0f : pad;
+        ex = s->hx + p;
+        ey = s->hy + p;
+    }
+    *minX = s->cx - ex;
+    *minY = s->cy - ey;
+    *maxX = s->cx + ex;
+    *maxY = s->cy + ey;
+}
+
+static inline void expandDirtyBox(const MkShape *s, float pad, BOOL *any,
+                                  float *dMinX, float *dMinY, float *dMaxX, float *dMaxY) {
+    float x0, y0, x1, y1;
+    shapeBBox(s, pad, &x0, &y0, &x1, &y1);
+    if (!*any) {
+        *dMinX = x0; *dMinY = y0; *dMaxX = x1; *dMaxY = y1;
+        *any = YES;
+    } else {
+        if (x0 < *dMinX) *dMinX = x0;
+        if (y0 < *dMinY) *dMinY = y0;
+        if (x1 > *dMaxX) *dMaxX = x1;
+        if (y1 > *dMaxY) *dMaxY = y1;
+    }
+}
+
+static inline BOOL shapeEq(const MkShape *a, const MkShape *b) {
+    return memcmp(a, b, sizeof(MkShape)) == 0;
+}
+
+static MkShape *ensureDirtyShapeBuf(size_t need) {
+    if (need <= gDirtyShapeCap && gDirtyShapeBuf) {
+        return (MkShape *)gDirtyShapeBuf.contents;
+    }
+    size_t nextCap = gDirtyShapeCap ? gDirtyShapeCap : 256U;
+    while (nextCap < need) nextCap *= 2U;
+    id<MTLBuffer> nb = [gMTLDevice newBufferWithLength:nextCap * sizeof(MkShape)
+                                               options:MTLResourceStorageModeShared];
+    if (!nb) return NULL;
+    gDirtyShapeBuf = nb;
+    gDirtyShapeCap = nextCap;
+    return (MkShape *)nb.contents;
+}
+
 /* Encode one frame into dstTex, caching any bit-identical leading shape prefix (static enclosure,
- * bevels, unlit LED sockets) in gPrefixTex so subsequent animated frames blit it in a single pass. */
+ * bevels, unlit LED sockets) in gPrefixTex, and using bit-exact MTLScissorRect incremental updates
+ * when dstTex retains the previous frame and only a sub-region of shapes changed. */
 static void encodeMetalFrame(id<MTLCommandBuffer> cmdBuf, id<MTLTexture> dstTex,
                              int logicalW, int logicalH, float scale,
                              id<MTLBuffer> shapeBuf, const MkShape *shapes, size_t shapeCount,
@@ -1342,16 +1498,19 @@ static void encodeMetalFrame(id<MTLCommandBuffer> cmdBuf, id<MTLTexture> dstTex,
     int pw = (int)dstTex.width;
     int ph = (int)dstTex.height;
     float uniforms[4] = {(float)logicalW, (float)logicalH, 0.5f / scale, 0.0f};
+    const void *dstPtr = (__bridge const void *)dstTex;
 
     BOOL cacheMetaOk = (gMTLBlitPipeline != nil && gPrefixW == pw && gPrefixH == ph &&
                         fabsf(gPrefixScale - scale) < 0.001f && clearColorEqual(gPrefixClear, clearColor));
     if (!cacheMetaOk) {
         gPrefixLen = 0;
         gPrevShapeCount = 0;
+        gLastDstValid = NO;
     }
 
     size_t usePrefix = 0;
     BOOL needBuildPrefix = NO;
+    BOOL prefixHit = NO;
 
     if (gMTLBlitPipeline && shapes && shapeBuf && shapeCount > 0 && logicalW > 0 && logicalH > 0) {
         if (gPrefixLen > 0 && gPrefixTex && gPrevShapes &&
@@ -1359,6 +1518,7 @@ static void encodeMetalFrame(id<MTLCommandBuffer> cmdBuf, id<MTLTexture> dstTex,
             memcmp(shapes, gPrevShapes, gPrefixLen * sizeof(MkShape)) == 0) {
             /* Fast path: cached static prefix matches bit-for-bit. */
             usePrefix = gPrefixLen;
+            prefixHit = YES;
         } else if (gPrevShapes && gPrevShapeCount > 0) {
             size_t common = findCommonPrefix(shapes, shapeCount, gPrevShapes, gPrevShapeCount);
             if (common >= 8) {
@@ -1380,11 +1540,9 @@ static void encodeMetalFrame(id<MTLCommandBuffer> cmdBuf, id<MTLTexture> dstTex,
                     gPrefixLen = common;
                     usePrefix = common;
                     needBuildPrefix = YES;
-                    savePrevShapes(shapes, common);
                 }
             } else {
                 gPrefixLen = 0;
-                savePrevShapes(shapes, shapeCount);
             }
         } else {
             gPrefixW = pw;
@@ -1392,12 +1550,123 @@ static void encodeMetalFrame(id<MTLCommandBuffer> cmdBuf, id<MTLTexture> dstTex,
             gPrefixScale = scale;
             gPrefixClear = clearColor;
             gPrefixLen = 0;
-            savePrevShapes(shapes, shapeCount);
         }
     }
 
+    /* Bit-exact incremental scissor update when dstTex retains the previous frame and only a
+     * small sub-region of dynamic shapes changed (e.g. clock tick, progress bar, single LED). */
+    if (prefixHit && gLastDstValid && gLastDstTexPtr == dstPtr && gPrefixTex &&
+        gPrevShapes && gPrevShapeCount >= usePrefix) {
+        float pad = uniforms[2] + 0.5f;
+        BOOL anyDirty = NO;
+        float dMinX = 0.0f, dMinY = 0.0f, dMaxX = 0.0f, dMaxY = 0.0f;
+
+        if (shapeCount == gPrevShapeCount) {
+            for (size_t i = usePrefix; i < shapeCount; i++) {
+                if (!shapeEq(&shapes[i], &gPrevShapes[i])) {
+                    expandDirtyBox(&gPrevShapes[i], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+                    expandDirtyBox(&shapes[i], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+                    gPrevShapes[i] = shapes[i];
+                }
+            }
+        } else {
+            /* Linear 2-pointer diff handling 1- or 2-shape insertions/deletions (e.g. LED on/off). */
+            size_t a = usePrefix, b = usePrefix;
+            while (a < shapeCount && b < gPrevShapeCount) {
+                if (shapeEq(&shapes[a], &gPrevShapes[b])) {
+                    a++; b++;
+                } else if (a + 1 < shapeCount && shapeEq(&shapes[a + 1], &gPrevShapes[b])) {
+                    expandDirtyBox(&shapes[a], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+                    a++;
+                } else if (b + 1 < gPrevShapeCount && shapeEq(&shapes[a], &gPrevShapes[b + 1])) {
+                    expandDirtyBox(&gPrevShapes[b], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+                    b++;
+                } else if (a + 2 < shapeCount && shapeEq(&shapes[a + 2], &gPrevShapes[b])) {
+                    expandDirtyBox(&shapes[a], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+                    expandDirtyBox(&shapes[a + 1], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+                    a += 2;
+                } else if (b + 2 < gPrevShapeCount && shapeEq(&shapes[a], &gPrevShapes[b + 2])) {
+                    expandDirtyBox(&gPrevShapes[b], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+                    expandDirtyBox(&gPrevShapes[b + 1], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+                    b += 2;
+                } else {
+                    expandDirtyBox(&gPrevShapes[b], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+                    expandDirtyBox(&shapes[a], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+                    a++; b++;
+                }
+            }
+            while (a < shapeCount) {
+                expandDirtyBox(&shapes[a++], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+            }
+            while (b < gPrevShapeCount) {
+                expandDirtyBox(&gPrevShapes[b++], pad, &anyDirty, &dMinX, &dMinY, &dMaxX, &dMaxY);
+            }
+            savePrevShapes(shapes, shapeCount);
+        }
+
+        if (!anyDirty) {
+            /* Frame is 100% identical to dstTex: zero GPU work needed. */
+            return;
+        }
+
+        int sx = (int)floorf((dMinX - 1.0f) * scale);
+        int sy = (int)floorf((dMinY - 1.0f) * scale);
+        int ex = (int)ceilf((dMaxX + 1.0f) * scale);
+        int ey = (int)ceilf((dMaxY + 1.0f) * scale);
+        if (sx < 0) sx = 0;
+        if (sy < 0) sy = 0;
+        if (ex > pw) ex = pw;
+        if (ey > ph) ey = ph;
+        int sw = ex - sx;
+        int sh = ey - sy;
+
+        if (sw > 0 && sh > 0 && (size_t)sw * (size_t)sh * 10U < (size_t)pw * (size_t)ph * 4U) {
+            float lMinX = (float)sx / scale;
+            float lMinY = (float)sy / scale;
+            float lMaxX = (float)ex / scale;
+            float lMaxY = (float)ey / scale;
+
+            MkShape *dirtyPtr = ensureDirtyShapeBuf(shapeCount - usePrefix);
+            if (dirtyPtr) {
+                size_t dirtyCount = 0;
+                for (size_t i = usePrefix; i < shapeCount; i++) {
+                    float bx0, by0, bx1, by1;
+                    shapeBBox(&shapes[i], pad, &bx0, &by0, &bx1, &by1);
+                    if (bx1 >= lMinX && bx0 <= lMaxX && by1 >= lMinY && by0 <= lMaxY) {
+                        dirtyPtr[dirtyCount++] = shapes[i];
+                    }
+                }
+
+                MTLRenderPassDescriptor *pass = gMainPassDesc ?: [MTLRenderPassDescriptor renderPassDescriptor];
+                MTLRenderPassColorAttachmentDescriptor *att = pass.colorAttachments[0];
+                att.texture = dstTex;
+                att.loadAction = MTLLoadActionLoad;
+                att.storeAction = MTLStoreActionStore;
+
+                id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
+                if (enc) {
+                    MTLScissorRect sc = {(NSUInteger)sx, (NSUInteger)sy, (NSUInteger)sw, (NSUInteger)sh};
+                    [enc setScissorRect:sc];
+                    [enc setRenderPipelineState:gMTLBlitPipeline];
+                    [enc setFragmentTexture:gPrefixTex atIndex:0];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                    if (dirtyCount > 0) {
+                        encodeShapeRuns(enc, gDirtyShapeBuf, dirtyPtr, 0, dirtyCount, uniforms);
+                    }
+                    [enc endEncoding];
+                }
+                att.texture = nil;
+                return;
+            }
+        }
+    }
+
+    if (shapes && shapeCount > 0) {
+        savePrevShapes(shapes, shapeCount);
+    }
+
     if (needBuildPrefix && gPrefixTex && usePrefix > 0) {
-        MTLRenderPassDescriptor *prp = [MTLRenderPassDescriptor renderPassDescriptor];
+        MTLRenderPassDescriptor *prp = gPrefixPassDesc ?: [MTLRenderPassDescriptor renderPassDescriptor];
         MTLRenderPassColorAttachmentDescriptor *patt = prp.colorAttachments[0];
         patt.clearColor = clearColor;
         patt.loadAction = MTLLoadActionClear;
@@ -1409,9 +1678,10 @@ static void encodeMetalFrame(id<MTLCommandBuffer> cmdBuf, id<MTLTexture> dstTex,
             encodeShapeRuns(penc, shapeBuf, shapes, 0, usePrefix, uniforms);
             [penc endEncoding];
         }
+        patt.texture = nil;
     }
 
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    MTLRenderPassDescriptor *pass = gMainPassDesc ?: [MTLRenderPassDescriptor renderPassDescriptor];
     MTLRenderPassColorAttachmentDescriptor *att = pass.colorAttachments[0];
     att.texture = dstTex;
     att.storeAction = MTLStoreActionStore;
@@ -1435,6 +1705,9 @@ static void encodeMetalFrame(id<MTLCommandBuffer> cmdBuf, id<MTLTexture> dstTex,
         }
         [enc endEncoding];
     }
+    att.texture = nil;
+    gLastDstTexPtr = dstPtr;
+    gLastDstValid = YES;
 }
 
 static void submitMetalFrame(void) {
@@ -1455,7 +1728,7 @@ static void submitMetalFrame(void) {
         return;
     }
 
-    id<MTLCommandBuffer> cmdBuf = [gMTLQueue commandBuffer];
+    id<MTLCommandBuffer> cmdBuf = [gMTLQueue commandBufferWithUnretainedReferences];
     if (!cmdBuf) {
         if (gSlotAcquired && gFrameSem) {
             dispatch_semaphore_signal(gFrameSem);
@@ -1711,13 +1984,40 @@ int mk_macos_metal_selftest(void) {
                 L.borderless = false;
                 renderer_apply_borderless_margins(&L);
 
-                /* Render twice (warm prefix cache on frame 2 with mutated LEDs) so both cold
-                 * and cached-prefix Metal paths are parity-checked against canvas_soft. */
-                int gpw = 0, gph = 0;
-                uint8_t *warm = selftest_render_metal_frame(&L, led_px, 1, &gpw, &gph);
-                free(warm);
-                led_px[0] ^= 0x7f;
-                uint8_t *gpu = selftest_render_metal_frame(&L, led_px, 1, &gpw, &gph);
+                /* Render twice on the same texture (frame 1 cold, frame 2 with mutated LEDs including
+                 * on/off transitions) so both prefix-cache and MTLScissorRect dirty-rect paths are
+                 * parity-checked against canvas_soft. */
+                int pw = L.window_w, ph = L.window_h;
+                MTLTextureDescriptor *ptd = [MTLTextureDescriptor
+                    texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                 width:(NSUInteger)pw
+                                                height:(NSUInteger)ph
+                                             mipmapped:NO];
+                ptd.usage = MTLTextureUsageRenderTarget;
+                ptd.storageMode = MTLStorageModeShared;
+                id<MTLTexture> ptex = [gMTLDevice newTextureWithDescriptor:ptd];
+                for (int pass = 0; pass < 3 && ptex; pass++) {
+                    if (pass == 1) { led_px[0] = 0; led_px[1] = 0; led_px[2] = 0; }      /* turn LED off */
+                    if (pass == 2) { led_px[0] = 200; led_px[1] = 80; led_px[2] = 240; } /* turn LED on */
+                    gActiveShapeCount = 0;
+                    gActiveShapeCap = gShapeCaps[0];
+                    gActiveShapes = gShapeBuffers[0] ? (MkShape *)gShapeBuffers[0].contents : NULL;
+                    gFrameSlot = 0;
+                    renderer_draw_canvas(&gMetalCanvas, &L, led_px, 100, 0.0f, 0.0);
+                    id<MTLCommandBuffer> pcb = [gMTLQueue commandBufferWithUnretainedReferences];
+                    encodeMetalFrame(pcb, ptex, L.window_w, L.window_h, 1.0f,
+                                     gShapeBuffers[0], gActiveShapes, gActiveShapeCount, gClearColor);
+                    [pcb commit];
+                    [pcb waitUntilCompleted];
+                }
+                uint8_t *gpu = ptex ? malloc((size_t)pw * (size_t)ph * 4U) : NULL;
+                if (gpu) {
+                    [ptex getBytes:gpu bytesPerRow:(NSUInteger)pw * 4U
+                        fromRegion:MTLRegionMake2D(0, 0, (NSUInteger)pw, (NSUInteger)ph)
+                       mipmapLevel:0];
+                }
+                gLastDstTexPtr = NULL;
+                gLastDstValid = NO;
                 MkSoftCanvas sc;
                 if (!gpu || !mk_soft_canvas_init(&sc, L.window_w, L.window_h)) {
                     fprintf(stderr, "[FAIL] Metal parity alloc (%s)\n", cases[ci].name);
@@ -1798,10 +2098,18 @@ int mk_macos_metal_selftest(void) {
         gPrevShapes = NULL;
         gPrevShapeCount = 0;
         gPrevShapeCap = 0;
+        gLastDstTexPtr = NULL;
+        gLastDstValid = NO;
+        gDirtyShapeBuf = nil;
+        gDirtyShapeCap = 0;
         gMTLBlitPipeline = nil;
+        gMTLRRectPipeline = nil;
+        gMTLBigCirclePipeline = nil;
         gMTLCirclePipeline = nil;
         gMTLFlatPipeline = nil;
         gMTLPipeline = nil;
+        gMainPassDesc = nil;
+        gPrefixPassDesc = nil;
         gMTLQueue = nil;
         gMTLDevice = nil;
         gFrameSem = nil;
@@ -1831,6 +2139,10 @@ void *mk_bench_metal_target_create(int pw, int ph) {
 
 void mk_bench_metal_target_destroy(void *target) {
     if (!target) return;
+    if (target == gLastDstTexPtr) {
+        gLastDstTexPtr = NULL;
+        gLastDstValid = NO;
+    }
     @autoreleasepool {
         id<MTLTexture> tex = CFBridgingRelease(target);
         (void)tex;
@@ -1851,7 +2163,7 @@ size_t mk_bench_metal_render_frame(void *target, const MarkeeLayout *L, const ui
 
         renderer_draw_canvas(&gMetalCanvas, L, led_px, 100, 1.0f / 60.0f, now);
 
-        id<MTLCommandBuffer> cb = [gMTLQueue commandBuffer];
+        id<MTLCommandBuffer> cb = [gMTLQueue commandBufferWithUnretainedReferences];
         encodeMetalFrame(cb, tex, L->window_w, L->window_h, (float)scale,
                          gShapeBuffers[0], gActiveShapes, gActiveShapeCount, gClearColor);
         [cb commit];

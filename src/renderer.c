@@ -1242,34 +1242,55 @@ static void draw_bulb(const MatrixPaint *p) {
     const float lens_r = fmaxf(0.5f, pitch * 0.44f);
     const bool detailed = (pitch >= 3.0f);
 
-    for (int pass = 0; pass < 2; pass++) { /* 0: glows, 1: lenses on top */
+    /* Pass 0: glows; Pass 1: lenses & hot cores (all contiguous circles); Pass 2: unlit lens rims. */
+    if (detailed) {
         for (int y = 0; y < L->height; y++) {
+            float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
             for (int x = 0; x < L->width; x++) {
-                float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
-                float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
                 uint8_t r, g, b;
                 lit_rgb(p, x, y, &r, &g, &b);
                 int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
-                if (pass == 0) {
-                    if (detailed && maxc >= 10) {
-                        C->fill_circle(C->ctx, cx, cy, pitch * 1.25f,
-                                       (MkColor){r, g, b, (uint8_t)(24 + maxc * 56 / 255)});
-                    }
-                    continue;
+                if (maxc >= 10) {
+                    float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
+                    C->fill_circle(C->ctx, cx, cy, pitch * 1.25f,
+                                   (MkColor){r, g, b, (uint8_t)(24 + maxc * 56 / 255)});
                 }
-                if (maxc == 0) {
-                    C->fill_circle(C->ctx, cx, cy, lens_r, (MkColor){34, 32, 30, 255});
-                    if (detailed) C->stroke_circle(C->ctx, cx, cy, lens_r, (MkColor){54, 52, 48, 255});
-                    continue;
-                }
-                /* the milky lens scatters some white into the colour */
-                int milk = maxc * 38 / 255;
-                C->fill_circle(C->ctx, cx, cy, lens_r,
-                               (MkColor){clamp_u8(r + milk), clamp_u8(g + milk), clamp_u8(b + milk), 255});
-                if (detailed) {
-                    int hot = maxc * 110 / 255;
-                    C->fill_circle(C->ctx, cx, cy, lens_r * 0.5f,
-                                   (MkColor){clamp_u8(r + hot), clamp_u8(g + hot), clamp_u8(b + hot), 200});
+            }
+        }
+    }
+    bool any_unlit = false;
+    for (int y = 0; y < L->height; y++) {
+        float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
+        for (int x = 0; x < L->width; x++) {
+            float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
+            uint8_t r, g, b;
+            lit_rgb(p, x, y, &r, &g, &b);
+            int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            if (maxc == 0) {
+                C->fill_circle(C->ctx, cx, cy, lens_r, (MkColor){34, 32, 30, 255});
+                any_unlit = true;
+                continue;
+            }
+            /* the milky lens scatters some white into the colour */
+            int milk = maxc * 38 / 255;
+            C->fill_circle(C->ctx, cx, cy, lens_r,
+                           (MkColor){clamp_u8(r + milk), clamp_u8(g + milk), clamp_u8(b + milk), 255});
+            if (detailed) {
+                int hot = maxc * 110 / 255;
+                C->fill_circle(C->ctx, cx, cy, lens_r * 0.5f,
+                               (MkColor){clamp_u8(r + hot), clamp_u8(g + hot), clamp_u8(b + hot), 200});
+            }
+        }
+    }
+    if (detailed && any_unlit) {
+        for (int y = 0; y < L->height; y++) {
+            float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
+            for (int x = 0; x < L->width; x++) {
+                uint8_t r, g, b;
+                lit_rgb(p, x, y, &r, &g, &b);
+                if ((r | g | b) == 0) {
+                    float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
+                    C->stroke_circle(C->ctx, cx, cy, lens_r, (MkColor){54, 52, 48, 255});
                 }
             }
         }
@@ -1419,11 +1440,12 @@ static void draw_incandescent(const MatrixPaint *p) {
     const float k_rise = dt > 0.0f ? (1.0f - expf(-dt / 0.05f)) : 0.0f;
     const float k_fall = dt > 0.0f ? (1.0f - expf(-dt / 0.18f)) : 0.0f;
 
-    for (int pass = 0; pass < 3; pass++) { /* 0: sockets, 1: glows (and heat update), 2: bulbs */
+    for (int pass = 0; pass < 4; pass++) { /* 0: sockets, 1: glows + heat, 2: bulbs, 3: filaments */
+        if (pass == 3 && !detailed) break;
         for (int y = 0; y < L->height; y++) {
+            float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
             for (int x = 0; x < L->width; x++) {
                 float cx = L->matrix_x + ((float)x + 0.5f) * pitch;
-                float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
                 if (pass == 0) {
                     C->fill_circle(C->ctx, cx, cy, pitch * 0.45f, (MkColor){44, 42, 40, 255});
                     C->fill_circle(C->ctx, cx, cy, pitch * 0.37f, (MkColor){20, 19, 18, 255});
@@ -1449,6 +1471,15 @@ static void draw_incandescent(const MatrixPaint *p) {
                 }
                 float m = fmaxf(hp[0], fmaxf(hp[1], hp[2]));
                 if (m < 0.02f) continue;
+                if (pass == 3) {
+                    if (m > 0.15f) { /* the glowing filament */
+                        uint8_t a = (uint8_t)(255 * m);
+                        float fw = pitch * 0.14f;
+                        C->draw_line(C->ctx, cx - fw, cy, cx + fw, cy, fmaxf(1.0f, pitch * 0.07f),
+                                     (MkColor){255, 246, 220, a});
+                    }
+                    continue;
+                }
                 /* warm filter: white comes out as a 2700 K-ish warm white */
                 uint8_t r = (uint8_t)(255.0f * hp[0]);
                 uint8_t g = (uint8_t)(219.0f * hp[1]);
@@ -1458,12 +1489,6 @@ static void draw_incandescent(const MatrixPaint *p) {
                     continue;
                 }
                 C->fill_circle(C->ctx, cx, cy, pitch * 0.34f, (MkColor){r, g, b, 255});
-                if (detailed && m > 0.15f) { /* the glowing filament */
-                    uint8_t a = (uint8_t)(255 * m);
-                    float fw = pitch * 0.14f;
-                    C->draw_line(C->ctx, cx - fw, cy, cx + fw, cy, fmaxf(1.0f, pitch * 0.07f),
-                                 (MkColor){255, 246, 220, a});
-                }
             }
         }
     }
@@ -1623,9 +1648,17 @@ static void draw_flipdot(const MatrixPaint *p) {
                 : (MkColor){(uint8_t)(16 * amb), (uint8_t)(16 * amb), (uint8_t)(16 * amb), 255};
             float mx = L->matrix_x + (float)x * pitch + pitch * 0.5f;
             C->fill_ellipse(C->ctx, (int)roundf(mx), imy, rx, disc_r, c);
-            if (detailed) {
-                C->draw_line(C->ctx, mx, my - disc_r * 1.05f, mx, my + disc_r * 1.05f,
-                             fmaxf(1.0f, pitch * 0.04f), (MkColor){70, 70, 70, 160});
+        }
+    }
+    if (detailed) {
+        const float axle_t = fmaxf(1.0f, pitch * 0.04f);
+        const float axle_h = disc_r * 1.05f;
+        const MkColor axle_col = {70, 70, 70, 160};
+        for (int y = 0; y < L->height; y++) {
+            float my = L->matrix_y + ((float)y + 0.5f) * pitch;
+            for (int x = 0; x < L->width; x++) {
+                float mx = L->matrix_x + ((float)x + 0.5f) * pitch;
+                C->draw_line(C->ctx, mx, my - axle_h, mx, my + axle_h, axle_t, axle_col);
             }
         }
     }
