@@ -156,7 +156,7 @@ static void print_usage(const char *prog) {
            "  D                       Toggle built-in demo animation\n"
            "  K                       Cycle enclosure case color theme\n"
            "  M                       Toggle monochrome filter on/off (default amber #ffbf00)\n"
-           "  P                       Cycle pixel style (see --shape)\n"
+           "  P / Shift+P             Cycle pixel style forward / backward (see --shape)\n"
            "  R                       Start/stop recording animated GIF (saves recording.gif)\n"
            "  T                       Toggle always-on-top window mode\n"
            "  F12                     Save current frame to snapshot.png\n"
@@ -336,9 +336,14 @@ static bool run_command(MarkeeCommand cmd, int arg, void *user) {
             break;
         }
         case MARKEE_CMD_SHAPE:
-            app->layout->pixel_shape = (arg >= 0 && arg < MARKEE_PIXEL_COUNT)
-                                           ? (MarkeePixelShape)arg
-                                           : (MarkeePixelShape)((app->layout->pixel_shape + 1) % MARKEE_PIXEL_COUNT);
+            if (arg >= 0 && arg < MARKEE_PIXEL_COUNT) {
+                app->layout->pixel_shape = (MarkeePixelShape)arg;
+            } else if (arg == -2) {
+                app->layout->pixel_shape =
+                    (MarkeePixelShape)((app->layout->pixel_shape + MARKEE_PIXEL_COUNT - 1) % MARKEE_PIXEL_COUNT);
+            } else {
+                app->layout->pixel_shape = (MarkeePixelShape)((app->layout->pixel_shape + 1) % MARKEE_PIXEL_COUNT);
+            }
             printf("shape = %s\n", renderer_pixel_shape_name(app->layout->pixel_shape));
             break;
         case MARKEE_CMD_RECORD: {
@@ -1439,7 +1444,10 @@ int main(int argc, char **argv) {
             if (hotkey(MK_KEY_D)) run_command(MARKEE_CMD_DEMO, 0, &app);
             if (hotkey(MK_KEY_K)) run_command(MARKEE_CMD_CASE, -1, &app);
             if (hotkey(MK_KEY_M)) run_command(MARKEE_CMD_MONO, 0, &app);
-            if (hotkey(MK_KEY_P)) run_command(MARKEE_CMD_SHAPE, -1, &app);
+            if (hotkey(MK_KEY_P)) {
+                bool shift = renderer_key_down(MK_KEY_LEFT_SHIFT) || renderer_key_down(MK_KEY_RIGHT_SHIFT);
+                run_command(MARKEE_CMD_SHAPE, shift ? -2 : -1, &app);
+            }
             if (hotkey(MK_KEY_R)) run_command(MARKEE_CMD_RECORD, 0, &app);
             if (hotkey(MK_KEY_F12)) run_command(MARKEE_CMD_SNAPSHOT, 0, &app);
             if (hotkey(MK_KEY_T)) run_command(MARKEE_CMD_ON_TOP, 0, &app);

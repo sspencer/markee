@@ -6,7 +6,7 @@ Screenshots of the pixel styles added after `square` and `circle` (shown in the 
 ./markee --demo --shape <style>
 ```
 
-Press `P` at runtime to cycle through every style. See [Pixel styles](../README.md#pixel-styles) in the README for the full list.
+Press `P` (or `Shift+P` to go backward) at runtime to cycle through every style. See [Pixel styles](../README.md#pixel-styles) in the README for the full list.
 
 ## `smd`
 

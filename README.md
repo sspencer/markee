@@ -327,7 +327,7 @@ Available when running in GUI mode:
 | `D` | Toggle the built-in demo animation |
 | `K` | Cycle enclosure color theme (`white` / `charcoal` / `orange` / `retro`) |
 | `M` | Toggle the monochrome filter (reuses last tint color, or amber `#ffbf00`) |
-| `P` | Cycle pixel style (see [Pixel styles](#pixel-styles)) |
+| `P` / `Shift+P` | Cycle pixel style forward / backward (see [Pixel styles](#pixel-styles)) |
 | `R` | Start/stop animated GIF recording (saves `recording.gif` in the working directory) |
 | `T` | Toggle always-on-top window mode |
 | `F12` | Save current frame to `snapshot.png` in the working directory (includes monochrome filter if on) |

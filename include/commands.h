@@ -14,7 +14,7 @@ typedef enum {
     MARKEE_CMD_DEMO,          /* toggle */
     MARKEE_CMD_CASE,          /* arg: MarkeeCaseTheme, or -1 for the next one */
     MARKEE_CMD_MONO,          /* toggle */
-    MARKEE_CMD_SHAPE,         /* arg: MarkeePixelShape, or -1 for the next one */
+    MARKEE_CMD_SHAPE,         /* arg: MarkeePixelShape, -1 for next, -2 for previous */
     MARKEE_CMD_RECORD,        /* start/stop GIF recording */
     MARKEE_CMD_SNAPSHOT,
     MARKEE_CMD_ON_TOP,        /* toggle */

@@ -1382,7 +1382,7 @@ static NSString *esc(NSString *s) {
         "<p>These work while the display window is active, and are also in the menu bar, status icon, "
         "Dock menu, and bezel right-click menu.</p>"
         "<table>"
-        "<tr><td><b>P</b></td><td>Next pixel style</td></tr>"
+        "<tr><td><b>P</b> / <b>&#8679;P</b></td><td>Next / previous pixel style</td></tr>"
         "<tr><td><b>K</b></td><td>Next case color</td></tr>"
         "<tr><td><b>M</b></td><td>Monochrome on or off</td></tr>"
         "<tr><td><b>T</b></td><td>Keep on top</td></tr>"
@@ -1591,8 +1591,15 @@ static NSString *esc(NSString *s) {
 
 - (NSMenu *)viewMenu {
     NSMenu *m = [[NSMenu alloc] initWithTitle:@"View"];
-    [m addItemWithTitle:@"Pixel Style" action:NULL keyEquivalent:@""].submenu =
-        [self choiceMenu:@"Pixel Style" titles:shapeTitles() cmd:MARKEE_CMD_SHAPE nextKey:@"p" nextTitle:@"Next Pixel Style"];
+    NSMenu *shapeMenu = [self choiceMenu:@"Pixel Style" titles:shapeTitles() cmd:MARKEE_CMD_SHAPE nextKey:@"p" nextTitle:@"Next Pixel Style"];
+    NSMenuItem *prevShape = [[NSMenuItem alloc] initWithTitle:@"Previous Pixel Style"
+                                                       action:@selector(runCommand:)
+                                                keyEquivalent:@""];
+    prevShape.target = self;
+    prevShape.tag = MARKEE_CMD_SHAPE;
+    prevShape.representedObject = @(-2);
+    [shapeMenu insertItem:prevShape atIndex:1];
+    [m addItemWithTitle:@"Pixel Style" action:NULL keyEquivalent:@""].submenu = shapeMenu;
     [m addItemWithTitle:@"Case Color" action:NULL keyEquivalent:@""].submenu =
         [self choiceMenu:@"Case Color" titles:caseTitles() cmd:MARKEE_CMD_CASE nextKey:@"k" nextTitle:@"Next Case Color"];
     [self add:m title:@"Monochrome" cmd:MARKEE_CMD_MONO arg:0 key:@"m"];
