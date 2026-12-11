@@ -790,6 +790,9 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
         } else {
             snprintf(fake_json, sizeof(fake_json), "null");
         }
+        MarkeePixelShape pshape = (win.pixel_shape >= 0 && win.pixel_shape < MARKEE_PIXEL_COUNT)
+                                      ? (MarkeePixelShape)win.pixel_shape
+                                      : MARKEE_PIXEL_SQUARE;
         char json[1700];
         snprintf(json, sizeof(json),
                  "{\"name\":\"markee\","
@@ -801,6 +804,7 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
                  "\"physical_width_inches\":%.2f,"
                  "\"brightness\":%u,"
                  "\"monochrome\":%s,"
+                 "\"pixel_shape\":\"%s\","
                  "\"demo_active\":%s,"
                  "\"animation_active\":%s,"
                  "\"frames_received\":%llu,"
@@ -818,6 +822,7 @@ static bool handle_info_and_ui(MarkeeServer *srv, int fd, const HttpRequest *req
                  MARKEE_REFRESH_HZ, phys_w_in,
                  (unsigned)display_get_brightness(disp),
                  mono_json,
+                 renderer_pixel_shape_name(pshape),
                  display_is_demo_active(disp) ? "true" : "false",
                  display_is_gif_active(disp) ? "true" : "false",
                  (unsigned long long)display_get_frames_received(disp),

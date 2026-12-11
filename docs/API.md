@@ -216,6 +216,7 @@ curl http://127.0.0.1:7433/info
   "physical_width_inches": 6.35,
   "brightness": 100,
   "monochrome": null,
+  "pixel_shape": "square",
   "demo_active": false,
   "animation_active": false,
   "frames_received": 0,
@@ -245,6 +246,7 @@ curl http://127.0.0.1:7433/info
 | `physical_width_inches` | number | Simulated physical width (`6.35` at 72 px wide; scales with `width` at fixed LED pitch) |
 | `brightness` | int | GUI brightness (`0–100`) |
 | `monochrome` | string \| null | Active tint color as `"#rrggbb"`, or `null` when off |
+| `pixel_shape` | string | Active pixel style name (`square`, `circle`, `smd`, `bulb`, `lcd`, `vfd`, `incandescent`, `plasma`, `crt`, `flipdot`) |
 | `demo_active` | bool | Whether the built-in demo animation is running |
 | `animation_active` | bool | Whether an animated GIF uploaded via `/animate` is currently playing |
 | `frames_received` | int | Count of successful framebuffer writes since startup |
