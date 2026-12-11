@@ -79,12 +79,13 @@ static int gCurrentCursor = MK_CURSOR_DEFAULT;
 /* ---- Metal 2D instanced SDF renderer state ---- */
 
 typedef enum {
-    MK_SHAPE_RRECT   = 0, /* filled rounded rect or circle (hx==hy==radius) */
+    MK_SHAPE_RRECT   = 0, /* filled rounded rect */
     MK_SHAPE_STROKE  = 1, /* inner-stroked rect (radius=0), rounded rect, or circle */
     MK_SHAPE_ELLIPSE = 2, /* filled ellipse with semi-axes (hx, hy) */
     MK_SHAPE_GRAD_H  = 3, /* flat rect (col0==col1) or horizontal gradient rect (col0 left -> col1 right) */
     MK_SHAPE_GRAD_V  = 4, /* vertical gradient rect (col0 top -> col1 bottom) */
     MK_SHAPE_LINE    = 5, /* oriented line segment: center=(cx,cy), half-delta=(hx,hy), half-thick=radius */
+    MK_SHAPE_CIRCLE  = 6, /* filled circle: radius=hx=hy (fast length(p) - r SDF) */
 } MkShapeKind;
 
 typedef struct {
@@ -104,7 +105,20 @@ _Static_assert(sizeof(MkShape) == 36, "MkShape layout must match Metal shader st
 static id<MTLDevice> gMTLDevice;
 static id<MTLCommandQueue> gMTLQueue;
 static id<MTLRenderPipelineState> gMTLPipeline;
+static id<MTLRenderPipelineState> gMTLFlatPipeline;
+static id<MTLRenderPipelineState> gMTLCirclePipeline;
+static id<MTLRenderPipelineState> gMTLBlitPipeline;
 static CAMetalLayer *gMetalLayer;
+
+static id<MTLTexture> gPrefixTex;
+static int gPrefixW = 0;
+static int gPrefixH = 0;
+static float gPrefixScale = 0.0f;
+static MTLClearColor gPrefixClear;
+static size_t gPrefixLen = 0;
+static MkShape *gPrevShapes = NULL;
+static size_t gPrevShapeCount = 0;
+static size_t gPrevShapeCap = 0;
 
 static id<MTLBuffer> gShapeBuffers[MK_METAL_FRAMES_IN_FLIGHT];
 static size_t gShapeCaps[MK_METAL_FRAMES_IN_FLIGHT];
@@ -131,12 +145,12 @@ static NSString *const kMetalShaderSource =
      "};\n"
      "struct VOut {\n"
      "    float4 pos [[position]];\n"
-     "    float4 col;\n"
+     "    half4 col;\n"
      "    float2 local;\n"
      "    float2 half_size [[flat]];\n"
      "    float radius [[flat]];\n"
      "    float stroke [[flat]];\n"
-     "    float half_px [[flat]];\n"
+     "    half half_px [[flat]];\n"
      "    uint kind [[flat]];\n"
      "};\n"
      "static inline float sdRoundedBox(float2 p, float2 b, float r) {\n"
@@ -149,16 +163,17 @@ static NSString *const kMetalShaderSource =
      "                  uint iid [[instance_id]]) {\n"
      "    MkShape s = shapes[iid];\n"
      "    float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
-     "    float4 c0 = float4(s.col0) * (1.0 / 255.0);\n"
-     "    float4 c1 = float4(s.col1) * (1.0 / 255.0);\n"
+     "    half4 c0 = half4(s.col0) * half(1.0 / 255.0);\n"
+     "    half4 c1 = half4(s.col1) * half(1.0 / 255.0);\n"
      "    VOut o;\n"
      "    float2 pos;\n"
+     "    float pad = uniforms.z + 0.25;\n"
      "    if (s.kind == 5u) {\n"
      "        float len = length(float2(s.half_size));\n"
      "        float2 dir = float2(s.half_size) / max(len, 1e-6);\n"
      "        float2 perp = float2(-dir.y, dir.x);\n"
      "        float2 bh = float2(len, s.radius);\n"
-     "        float2 loc = corner * (bh + 1.0);\n"
+     "        float2 loc = corner * (bh + pad);\n"
      "        pos = float2(s.center) + dir * loc.x + perp * loc.y;\n"
      "        o.col = c0;\n"
      "        o.local = loc;\n"
@@ -167,9 +182,9 @@ static NSString *const kMetalShaderSource =
      "        o.stroke = 0.0;\n"
      "        o.kind = 0u;\n"
      "    } else {\n"
-     "        float pad = (s.kind == 3u || s.kind == 4u) ? 0.0 : 1.0;\n"
+     "        float p = (s.kind == 3u || s.kind == 4u) ? 0.0 : pad;\n"
      "        float2 hs = float2(s.half_size);\n"
-     "        float2 loc = corner * (hs + pad);\n"
+     "        float2 loc = corner * (hs + p);\n"
      "        pos = float2(s.center) + loc;\n"
      "        if (s.kind == 3u)      o.col = (vid & 1u) ? c1 : c0;\n"
      "        else if (s.kind == 4u) o.col = (vid & 2u) ? c1 : c0;\n"
@@ -180,36 +195,100 @@ static NSString *const kMetalShaderSource =
      "        o.stroke = s.stroke;\n"
      "        o.kind = s.kind;\n"
      "    }\n"
-     "    o.half_px = uniforms.z;\n"
+     "    o.half_px = half(uniforms.z);\n"
      "    o.pos = float4((pos.x / uniforms.x) * 2.0 - 1.0,\n"
      "                   1.0 - (pos.y / uniforms.y) * 2.0,\n"
      "                   0.0, 1.0);\n"
      "    return o;\n"
      "}\n"
-     "fragment float4 mk_fs(VOut in [[stage_in]]) {\n"
+     "fragment half4 mk_fs(VOut in [[stage_in]]) {\n"
      "    if (in.kind == 3u || in.kind == 4u) {\n"
      "        return in.col;\n"
      "    }\n"
-     "    float cov;\n"
-     "    if (in.kind == 2u) {\n"
+     "    float d;\n"
+     "    if (in.kind == 6u) {\n"
+     "        d = length(in.local) - in.radius;\n"
+     "    } else if (in.kind == 2u) {\n"
      "        float2 r = max(in.half_size, float2(1e-4));\n"
      "        float2 q = in.local / r;\n"
      "        float k = length(q);\n"
      "        float gk = length(q / r);\n"
-     "        float d = (k > 1e-4) ? (k * (k - 1.0) / max(gk, 1e-4)) : -min(r.x, r.y);\n"
-     "        cov = 1.0 - smoothstep(-in.half_px, in.half_px, d);\n"
+     "        d = (k > 1e-4) ? (k * (k - 1.0) / max(gk, 1e-4)) : -min(r.x, r.y);\n"
      "    } else {\n"
-     "        float d = sdRoundedBox(in.local, in.half_size, in.radius);\n"
+     "        d = sdRoundedBox(in.local, in.half_size, in.radius);\n"
      "        if (in.kind == 1u) {\n"
      "            float d_in = sdRoundedBox(in.local,\n"
      "                                      max(in.half_size - in.stroke, 0.0),\n"
      "                                      max(in.radius - in.stroke, 0.0));\n"
      "            d = max(d, -d_in);\n"
      "        }\n"
-     "        cov = 1.0 - smoothstep(-in.half_px, in.half_px, d);\n"
      "    }\n"
-     "    if (cov <= 0.0) discard_fragment();\n"
-     "    return float4(in.col.rgb, in.col.a * cov);\n"
+     "    half cov = half(1.0) - smoothstep(-in.half_px, in.half_px, half(d));\n"
+     "    return half4(in.col.rgb, in.col.a * cov);\n"
+     "}\n"
+     "struct BlitVOut { float4 pos [[position]]; };\n"
+     "vertex BlitVOut mk_blit_vs(uint vid [[vertex_id]]) {\n"
+     "    float2 uv = float2((vid << 1) & 2u, vid & 2u);\n"
+     "    BlitVOut o;\n"
+     "    o.pos = float4(uv * 2.0 - 1.0, 0.0, 1.0);\n"
+     "    return o;\n"
+     "}\n"
+     "fragment half4 mk_blit_fs(BlitVOut in [[stage_in]], texture2d<half> tex [[texture(0)]]) {\n"
+     "    return tex.read(uint2(in.pos.xy));\n"
+     "}\n"
+     "struct FlatVOut { float4 pos [[position]]; half4 col; };\n"
+     "vertex FlatVOut mk_flat_vs(const device MkShape *shapes [[buffer(0)]],\n"
+     "                           constant float4 &uniforms [[buffer(1)]],\n"
+     "                           uint vid [[vertex_id]],\n"
+     "                           uint iid [[instance_id]]) {\n"
+     "    MkShape s = shapes[iid];\n"
+     "    float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
+     "    float2 pos = float2(s.center) + corner * float2(s.half_size);\n"
+     "    half4 c0 = half4(s.col0) * half(1.0 / 255.0);\n"
+     "    half4 c1 = half4(s.col1) * half(1.0 / 255.0);\n"
+     "    FlatVOut o;\n"
+     "    o.col = (s.kind == 3u) ? ((vid & 1u) ? c1 : c0) : ((vid & 2u) ? c1 : c0);\n"
+     "    o.pos = float4((pos.x / uniforms.x) * 2.0 - 1.0,\n"
+     "                   1.0 - (pos.y / uniforms.y) * 2.0,\n"
+     "                   0.0, 1.0);\n"
+     "    return o;\n"
+     "}\n"
+     "fragment half4 mk_flat_fs(FlatVOut in [[stage_in]]) {\n"
+     "    return in.col;\n"
+     "}\n"
+     "struct CircleVOut {\n"
+     "    float4 pos [[position]];\n"
+     "    half4 col [[flat]];\n"
+     "    half2 local;\n"
+     "    half r_sq [[flat]];\n"
+     "    half inv_2r [[flat]];\n"
+     "    half half_px [[flat]];\n"
+     "};\n"
+     "vertex CircleVOut mk_circle_vs(const device MkShape *shapes [[buffer(0)]],\n"
+     "                               constant float4 &uniforms [[buffer(1)]],\n"
+     "                               uint vid [[vertex_id]],\n"
+     "                               uint iid [[instance_id]]) {\n"
+     "    MkShape s = shapes[iid];\n"
+     "    float r = s.radius;\n"
+     "    float pad = uniforms.z + 0.25;\n"
+     "    float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
+     "    float2 loc = corner * (r + pad);\n"
+     "    float2 pos = float2(s.center) + loc;\n"
+     "    CircleVOut o;\n"
+     "    o.col = half4(s.col0) * half(1.0 / 255.0);\n"
+     "    o.local = half2(loc);\n"
+     "    o.r_sq = half(r * r);\n"
+     "    o.inv_2r = half(0.5 / max(r, 1e-4));\n"
+     "    o.half_px = half(uniforms.z);\n"
+     "    o.pos = float4((pos.x / uniforms.x) * 2.0 - 1.0,\n"
+     "                   1.0 - (pos.y / uniforms.y) * 2.0,\n"
+     "                   0.0, 1.0);\n"
+     "    return o;\n"
+     "}\n"
+     "fragment half4 mk_circle_fs(CircleVOut in [[stage_in]]) {\n"
+     "    half d = (dot(in.local, in.local) - in.r_sq) * in.inv_2r;\n"
+     "    half cov = half(1.0) - smoothstep(-in.half_px, in.half_px, d);\n"
+     "    return half4(in.col.rgb, in.col.a * cov);\n"
      "}\n";
 
 static BOOL initMetal(void) {
@@ -255,6 +334,34 @@ static BOOL initMetal(void) {
         fprintf(stderr, "markee: Metal pipeline creation failed: %s\n",
                 err ? err.localizedDescription.UTF8String : "unknown");
         return NO;
+    }
+
+    id<MTLFunction> fvs = [lib newFunctionWithName:@"mk_flat_vs"];
+    id<MTLFunction> ffs = [lib newFunctionWithName:@"mk_flat_fs"];
+    if (fvs && ffs) {
+        desc.vertexFunction = fvs;
+        desc.fragmentFunction = ffs;
+        gMTLFlatPipeline = [gMTLDevice newRenderPipelineStateWithDescriptor:desc error:nil];
+    }
+
+    id<MTLFunction> cvs = [lib newFunctionWithName:@"mk_circle_vs"];
+    id<MTLFunction> cfs = [lib newFunctionWithName:@"mk_circle_fs"];
+    if (cvs && cfs) {
+        desc.vertexFunction = cvs;
+        desc.fragmentFunction = cfs;
+        gMTLCirclePipeline = [gMTLDevice newRenderPipelineStateWithDescriptor:desc error:nil];
+    }
+
+    id<MTLFunction> bvs = [lib newFunctionWithName:@"mk_blit_vs"];
+    id<MTLFunction> bfs = [lib newFunctionWithName:@"mk_blit_fs"];
+    if (bvs && bfs) {
+        MTLRenderPipelineDescriptor *bdesc = [MTLRenderPipelineDescriptor new];
+        bdesc.vertexFunction = bvs;
+        bdesc.fragmentFunction = bfs;
+        bdesc.rasterSampleCount = 1;
+        bdesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        bdesc.colorAttachments[0].blendingEnabled = NO;
+        gMTLBlitPipeline = [gMTLDevice newRenderPipelineStateWithDescriptor:bdesc error:nil];
     }
 
     gFrameSem = dispatch_semaphore_create(MK_METAL_FRAMES_IN_FLIGHT);
@@ -409,7 +516,7 @@ static void mtl_fill_gradient_v(void *ctx, int x, int y, int w, int h, MkColor t
 static void mtl_fill_circle(void *ctx, float cx, float cy, float radius, MkColor color) {
     (void)ctx;
     if (radius <= 0.0f || color.a == 0) return;
-    emitShape(cx, cy, radius, radius, radius, 0.0f, color, color, MK_SHAPE_RRECT);
+    emitShape(cx, cy, radius, radius, radius, 0.0f, color, color, MK_SHAPE_CIRCLE);
 }
 
 static void mtl_stroke_circle(void *ctx, float cx, float cy, float radius, MkColor color) {
@@ -435,8 +542,18 @@ static void mtl_draw_line(void *ctx, float x1, float y1, float x2, float y2, flo
     float dx = x2 - x1;
     float dy = y2 - y1;
     if (dx * dx + dy * dy <= 1e-12f) return;
-    emitShape((x1 + x2) * 0.5f, (y1 + y2) * 0.5f, dx * 0.5f, dy * 0.5f,
-              thick * 0.5f, 0.0f, color, color, MK_SHAPE_LINE);
+    float cx = (x1 + x2) * 0.5f;
+    float cy = (y1 + y2) * 0.5f;
+    float ht = thick * 0.5f;
+    if (fabsf(dy) <= 1e-6f) {
+        emitShape(cx, cy, fabsf(dx) * 0.5f, ht, 0.0f, 0.0f, color, color, MK_SHAPE_GRAD_H);
+        return;
+    }
+    if (fabsf(dx) <= 1e-6f) {
+        emitShape(cx, cy, ht, fabsf(dy) * 0.5f, 0.0f, 0.0f, color, color, MK_SHAPE_GRAD_H);
+        return;
+    }
+    emitShape(cx, cy, dx * 0.5f, dy * 0.5f, ht, 0.0f, color, color, MK_SHAPE_LINE);
 }
 
 static const MkCanvas gMetalCanvas = {
@@ -901,7 +1018,18 @@ void mk_win_close(void) {
         gActiveShapes = NULL;
         gActiveShapeCount = 0;
         gActiveShapeCap = 0;
+        gPrefixTex = nil;
+        gPrefixW = 0;
+        gPrefixH = 0;
+        gPrefixLen = 0;
+        free(gPrevShapes);
+        gPrevShapes = NULL;
+        gPrevShapeCount = 0;
+        gPrevShapeCap = 0;
         gMetalLayer = nil;
+        gMTLBlitPipeline = nil;
+        gMTLCirclePipeline = nil;
+        gMTLFlatPipeline = nil;
         gMTLPipeline = nil;
         gMTLQueue = nil;
         gMTLDevice = nil;
@@ -1117,6 +1245,198 @@ void mk_win_begin_frame(void) {
     }
 }
 
+static BOOL clearColorEqual(MTLClearColor a, MTLClearColor b) {
+    return a.red == b.red && a.green == b.green && a.blue == b.blue && a.alpha == b.alpha;
+}
+
+static size_t findCommonPrefix(const MkShape *a, size_t na, const MkShape *b, size_t nb) {
+    size_t n = na < nb ? na : nb;
+    size_t i = 0;
+    while (i < n && memcmp(&a[i], &b[i], sizeof(MkShape)) == 0) {
+        i++;
+    }
+    return i;
+}
+
+static inline int shapePipeClass(const MkShape *s) {
+    if ((s->kind == MK_SHAPE_GRAD_H || s->kind == MK_SHAPE_GRAD_V) && gMTLFlatPipeline) return 1;
+    if (s->kind == MK_SHAPE_CIRCLE && s->radius >= 1.5f && s->radius <= 128.0f && gMTLCirclePipeline) return 2;
+    return 0;
+}
+
+/* Emit shapes[start .. start+count-1], using specialized pipelines only for long contiguous runs
+ * (>= 32 shapes) so interleaved styles never thrash pipeline state or draw calls. */
+static void encodeShapeRuns(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> shapeBuf,
+                            const MkShape *shapes, size_t start, size_t count,
+                            const float uniforms[4]) {
+    if (count == 0 || !shapeBuf || !shapes) return;
+    [enc setVertexBuffer:shapeBuf offset:0 atIndex:0];
+    [enc setVertexBytes:uniforms length:sizeof(float) * 4U atIndex:1];
+
+    size_t i = start;
+    size_t end = start + count;
+    int activePipe = -1;
+    while (i < end) {
+        int cls = shapePipeClass(&shapes[i]);
+        size_t j = i + 1;
+        if (cls != 0) {
+            while (j < end && shapePipeClass(&shapes[j]) == cls) j++;
+            if (j - i < 32) {
+                /* Too short to justify a pipeline switch: fold into a general SDF batch. */
+                cls = 0;
+            }
+        }
+        if (cls == 0) {
+            /* Extend general batch until we hit a long (>= 32) specialized run. */
+            while (j < end) {
+                int c2 = shapePipeClass(&shapes[j]);
+                if (c2 != 0) {
+                    size_t k = j + 1;
+                    while (k < end && k - j < 32 && shapePipeClass(&shapes[k]) == c2) k++;
+                    if (k - j >= 32) break;
+                    j = k;
+                } else {
+                    j++;
+                }
+            }
+        }
+        if (cls != activePipe) {
+            id<MTLRenderPipelineState> pso = (cls == 1) ? gMTLFlatPipeline
+                                           : (cls == 2) ? gMTLCirclePipeline
+                                                        : gMTLPipeline;
+            [enc setRenderPipelineState:pso];
+            activePipe = cls;
+        }
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+                vertexStart:0
+                vertexCount:4
+              instanceCount:(NSUInteger)(j - i)
+               baseInstance:(NSUInteger)i];
+        i = j;
+    }
+}
+
+static void savePrevShapes(const MkShape *shapes, size_t count) {
+    if (count == 0) {
+        gPrevShapeCount = 0;
+        return;
+    }
+    if (count > gPrevShapeCap) {
+        size_t nextCap = gPrevShapeCap ? gPrevShapeCap : 8192U;
+        while (nextCap < count) nextCap *= 2U;
+        MkShape *nb = realloc(gPrevShapes, nextCap * sizeof(MkShape));
+        if (!nb) return;
+        gPrevShapes = nb;
+        gPrevShapeCap = nextCap;
+    }
+    memcpy(gPrevShapes, shapes, count * sizeof(MkShape));
+    gPrevShapeCount = count;
+}
+
+/* Encode one frame into dstTex, caching any bit-identical leading shape prefix (static enclosure,
+ * bevels, unlit LED sockets) in gPrefixTex so subsequent animated frames blit it in a single pass. */
+static void encodeMetalFrame(id<MTLCommandBuffer> cmdBuf, id<MTLTexture> dstTex,
+                             int logicalW, int logicalH, float scale,
+                             id<MTLBuffer> shapeBuf, const MkShape *shapes, size_t shapeCount,
+                             MTLClearColor clearColor) {
+    int pw = (int)dstTex.width;
+    int ph = (int)dstTex.height;
+    float uniforms[4] = {(float)logicalW, (float)logicalH, 0.5f / scale, 0.0f};
+
+    BOOL cacheMetaOk = (gMTLBlitPipeline != nil && gPrefixW == pw && gPrefixH == ph &&
+                        fabsf(gPrefixScale - scale) < 0.001f && clearColorEqual(gPrefixClear, clearColor));
+    if (!cacheMetaOk) {
+        gPrefixLen = 0;
+        gPrevShapeCount = 0;
+    }
+
+    size_t usePrefix = 0;
+    BOOL needBuildPrefix = NO;
+
+    if (gMTLBlitPipeline && shapes && shapeBuf && shapeCount > 0 && logicalW > 0 && logicalH > 0) {
+        if (gPrefixLen > 0 && gPrefixTex && gPrevShapes &&
+            shapeCount >= gPrefixLen &&
+            memcmp(shapes, gPrevShapes, gPrefixLen * sizeof(MkShape)) == 0) {
+            /* Fast path: cached static prefix matches bit-for-bit. */
+            usePrefix = gPrefixLen;
+        } else if (gPrevShapes && gPrevShapeCount > 0) {
+            size_t common = findCommonPrefix(shapes, shapeCount, gPrevShapes, gPrevShapeCount);
+            if (common >= 8) {
+                if (!gPrefixTex || gPrefixW != pw || gPrefixH != ph) {
+                    MTLTextureDescriptor *td = [MTLTextureDescriptor
+                        texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                     width:(NSUInteger)pw
+                                                    height:(NSUInteger)ph
+                                                 mipmapped:NO];
+                    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+                    td.storageMode = MTLStorageModePrivate;
+                    gPrefixTex = [gMTLDevice newTextureWithDescriptor:td];
+                }
+                if (gPrefixTex) {
+                    gPrefixW = pw;
+                    gPrefixH = ph;
+                    gPrefixScale = scale;
+                    gPrefixClear = clearColor;
+                    gPrefixLen = common;
+                    usePrefix = common;
+                    needBuildPrefix = YES;
+                    savePrevShapes(shapes, common);
+                }
+            } else {
+                gPrefixLen = 0;
+                savePrevShapes(shapes, shapeCount);
+            }
+        } else {
+            gPrefixW = pw;
+            gPrefixH = ph;
+            gPrefixScale = scale;
+            gPrefixClear = clearColor;
+            gPrefixLen = 0;
+            savePrevShapes(shapes, shapeCount);
+        }
+    }
+
+    if (needBuildPrefix && gPrefixTex && usePrefix > 0) {
+        MTLRenderPassDescriptor *prp = [MTLRenderPassDescriptor renderPassDescriptor];
+        MTLRenderPassColorAttachmentDescriptor *patt = prp.colorAttachments[0];
+        patt.clearColor = clearColor;
+        patt.loadAction = MTLLoadActionClear;
+        patt.texture = gPrefixTex;
+        patt.storeAction = MTLStoreActionStore;
+
+        id<MTLRenderCommandEncoder> penc = [cmdBuf renderCommandEncoderWithDescriptor:prp];
+        if (penc) {
+            encodeShapeRuns(penc, shapeBuf, shapes, 0, usePrefix, uniforms);
+            [penc endEncoding];
+        }
+    }
+
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    MTLRenderPassColorAttachmentDescriptor *att = pass.colorAttachments[0];
+    att.texture = dstTex;
+    att.storeAction = MTLStoreActionStore;
+    if (usePrefix > 0 && gPrefixTex) {
+        att.loadAction = MTLLoadActionDontCare;
+    } else {
+        att.clearColor = clearColor;
+        att.loadAction = MTLLoadActionClear;
+    }
+
+    id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
+    if (enc) {
+        if (usePrefix > 0 && gPrefixTex) {
+            [enc setRenderPipelineState:gMTLBlitPipeline];
+            [enc setFragmentTexture:gPrefixTex atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+        size_t rem = (shapeCount > usePrefix) ? (shapeCount - usePrefix) : 0;
+        if (rem > 0 && shapeBuf && logicalW > 0 && logicalH > 0) {
+            encodeShapeRuns(enc, shapeBuf, shapes, usePrefix, rem, uniforms);
+        }
+        [enc endEncoding];
+    }
+}
+
 static void submitMetalFrame(void) {
     if (!gMTLPipeline || !gMTLQueue || !gMetalLayer) {
         if (gSlotAcquired && gFrameSem) {
@@ -1144,28 +1464,9 @@ static void submitMetalFrame(void) {
         return;
     }
 
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    MTLRenderPassColorAttachmentDescriptor *att = pass.colorAttachments[0];
-    att.clearColor = gClearColor;
-    att.loadAction = MTLLoadActionClear;
-    att.texture = drawable.texture;
-    att.storeAction = MTLStoreActionStore;
-
-    id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
-    if (enc) {
-        if (gActiveShapeCount > 0 && gShapeBuffers[gFrameSlot] && gLogicalW > 0 && gLogicalH > 0) {
-            float scale = gBackingScale > 0.0 ? (float)gBackingScale : 1.0f;
-            float uniforms[4] = {(float)gLogicalW, (float)gLogicalH, 0.5f / scale, 0.0f};
-            [enc setRenderPipelineState:gMTLPipeline];
-            [enc setVertexBuffer:gShapeBuffers[gFrameSlot] offset:0 atIndex:0];
-            [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
-                    vertexStart:0
-                    vertexCount:4
-                  instanceCount:(NSUInteger)gActiveShapeCount];
-        }
-        [enc endEncoding];
-    }
+    float scale = gBackingScale > 0.0 ? (float)gBackingScale : 1.0f;
+    encodeMetalFrame(cmdBuf, drawable.texture, gLogicalW, gLogicalH, scale,
+                     gShapeBuffers[gFrameSlot], gActiveShapes, gActiveShapeCount, gClearColor);
 
     dispatch_semaphore_t sem = gFrameSem;
     [cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
@@ -1285,19 +1586,8 @@ static uint8_t *selftest_render_metal_frame(const MarkeeLayout *L, const uint8_t
     renderer_draw_canvas(&gMetalCanvas, L, led_px, 100, 0.0f, 0.0);
 
     id<MTLCommandBuffer> cb = [gMTLQueue commandBuffer];
-    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = tex;
-    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    rp.colorAttachments[0].clearColor = gClearColor;
-
-    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-    float uniforms[4] = {(float)L->window_w, (float)L->window_h, 0.5f / (float)scale, 0.0f};
-    [enc setRenderPipelineState:gMTLPipeline];
-    [enc setVertexBuffer:gShapeBuffers[0] offset:0 atIndex:0];
-    [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:gActiveShapeCount];
-    [enc endEncoding];
+    encodeMetalFrame(cb, tex, L->window_w, L->window_h, (float)scale,
+                     gShapeBuffers[0], gActiveShapes, gActiveShapeCount, gClearColor);
     [cb commit];
     [cb waitUntilCompleted];
 
@@ -1408,10 +1698,12 @@ int mk_macos_metal_selftest(void) {
                 }
             }
             const struct { MarkeePixelShape shape; MarkeeCaseTheme theme; const char *name; } cases[] = {
-                {MARKEE_PIXEL_SQUARE, MARKEE_CASE_WHITE,    "square/white"},
-                {MARKEE_PIXEL_CIRCLE, MARKEE_CASE_CHARCOAL, "circle/charcoal"},
-                {MARKEE_PIXEL_SMD,    MARKEE_CASE_ORANGE,   "smd/orange"},
-                {MARKEE_PIXEL_CRT,    MARKEE_CASE_RETRO,    "crt/retro"},
+                {MARKEE_PIXEL_SQUARE,  MARKEE_CASE_WHITE,    "square/white"},
+                {MARKEE_PIXEL_CIRCLE,  MARKEE_CASE_CHARCOAL, "circle/charcoal"},
+                {MARKEE_PIXEL_SMD,     MARKEE_CASE_ORANGE,   "smd/orange"},
+                {MARKEE_PIXEL_VFD,     MARKEE_CASE_CHARCOAL, "vfd/charcoal"},
+                {MARKEE_PIXEL_CRT,     MARKEE_CASE_RETRO,    "crt/retro"},
+                {MARKEE_PIXEL_FLIPDOT, MARKEE_CASE_CHARCOAL, "flipdot/charcoal"},
             };
             for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]) && ok; ci++) {
                 MarkeeLayout L = renderer_compute_layout(mw, mh, 1.0f, cases[ci].shape, 110.0f, 0, 0);
@@ -1419,7 +1711,12 @@ int mk_macos_metal_selftest(void) {
                 L.borderless = false;
                 renderer_apply_borderless_margins(&L);
 
+                /* Render twice (warm prefix cache on frame 2 with mutated LEDs) so both cold
+                 * and cached-prefix Metal paths are parity-checked against canvas_soft. */
                 int gpw = 0, gph = 0;
+                uint8_t *warm = selftest_render_metal_frame(&L, led_px, 1, &gpw, &gph);
+                free(warm);
+                led_px[0] ^= 0x7f;
                 uint8_t *gpu = selftest_render_metal_frame(&L, led_px, 1, &gpw, &gph);
                 MkSoftCanvas sc;
                 if (!gpu || !mk_soft_canvas_init(&sc, L.window_w, L.window_h)) {
@@ -1493,6 +1790,17 @@ int mk_macos_metal_selftest(void) {
         gActiveShapes = NULL;
         gActiveShapeCount = 0;
         gActiveShapeCap = 0;
+        gPrefixTex = nil;
+        gPrefixW = 0;
+        gPrefixH = 0;
+        gPrefixLen = 0;
+        free(gPrevShapes);
+        gPrevShapes = NULL;
+        gPrevShapeCount = 0;
+        gPrevShapeCap = 0;
+        gMTLBlitPipeline = nil;
+        gMTLCirclePipeline = nil;
+        gMTLFlatPipeline = nil;
         gMTLPipeline = nil;
         gMTLQueue = nil;
         gMTLDevice = nil;
@@ -1530,7 +1838,7 @@ void mk_bench_metal_target_destroy(void *target) {
 }
 
 size_t mk_bench_metal_render_frame(void *target, const MarkeeLayout *L, const uint8_t *led_px,
-                                   int scale, double now, double *out_submit_us) {
+                                   int scale, double now, double *out_submit_us, double *out_gpu_us) {
     @autoreleasepool {
         id<MTLTexture> tex = (__bridge id<MTLTexture>)target;
         if (!tex || !gMTLPipeline || !gMTLQueue || !L) return 0;
@@ -1544,30 +1852,17 @@ size_t mk_bench_metal_render_frame(void *target, const MarkeeLayout *L, const ui
         renderer_draw_canvas(&gMetalCanvas, L, led_px, 100, 1.0f / 60.0f, now);
 
         id<MTLCommandBuffer> cb = [gMTLQueue commandBuffer];
-        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = tex;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        rp.colorAttachments[0].clearColor = gClearColor;
-
-        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-        if (enc) {
-            if (gActiveShapeCount > 0 && gShapeBuffers[0]) {
-                float uniforms[4] = {(float)L->window_w, (float)L->window_h, 0.5f / (float)scale, 0.0f};
-                [enc setRenderPipelineState:gMTLPipeline];
-                [enc setVertexBuffer:gShapeBuffers[0] offset:0 atIndex:0];
-                [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
-                        vertexStart:0
-                        vertexCount:4
-                      instanceCount:(NSUInteger)gActiveShapeCount];
-            }
-            [enc endEncoding];
-        }
+        encodeMetalFrame(cb, tex, L->window_w, L->window_h, (float)scale,
+                         gShapeBuffers[0], gActiveShapes, gActiveShapeCount, gClearColor);
         [cb commit];
         double t_submit = monotonic_now();
         if (out_submit_us) *out_submit_us = (t_submit - t0) * 1e6;
         [cb waitUntilCompleted];
+        if (out_gpu_us) {
+            double gs = cb.GPUStartTime;
+            double ge = cb.GPUEndTime;
+            *out_gpu_us = (ge > gs) ? (ge - gs) * 1e6 : 0.0;
+        }
         return gActiveShapeCount;
     }
 }

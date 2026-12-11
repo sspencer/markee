@@ -21,7 +21,7 @@
 extern void *mk_bench_metal_target_create(int pw, int ph);
 extern void mk_bench_metal_target_destroy(void *target);
 extern size_t mk_bench_metal_render_frame(void *target, const MarkeeLayout *L, const uint8_t *led_px,
-                                          int scale, double now, double *out_submit_us);
+                                          int scale, double now, double *out_submit_us, double *out_gpu_us);
 #define BENCH_BACKEND_NAME "metal"
 #elif defined(MK_BENCH_RAYLIB)
 #define GL_SILENCE_DEPRECATION
@@ -94,13 +94,20 @@ static void bench_case(const char *label, MarkeePixelShape shape, float zoom, in
 
     double *wall_us = malloc((size_t)iters * sizeof(double));
     double *submit_us = malloc((size_t)iters * sizeof(double));
-    if (!wall_us || !submit_us) {
+    double *gpu_us = calloc((size_t)iters, sizeof(double));
+    if (!wall_us || !submit_us || !gpu_us) {
         free(wall_us);
         free(submit_us);
+        free(gpu_us);
         return;
     }
 
     size_t shapes_count = 0;
+
+    /* Mutate a few LEDs each frame so benchmarks measure real animated rendering
+     * rather than full-frame caching. */
+    uint8_t frame_px[72 * 16 * 3];
+    memcpy(frame_px, led_px, sizeof(frame_px));
 
 #if defined(MK_BENCH_METAL)
     void *target = mk_bench_metal_target_create(pw, ph);
@@ -108,20 +115,24 @@ static void bench_case(const char *label, MarkeePixelShape shape, float zoom, in
         fprintf(stderr, "Failed to create Metal target %dx%d\n", pw, ph);
         free(wall_us);
         free(submit_us);
+        free(gpu_us);
         return;
     }
     for (int i = 0; i < warmup; i++) {
-        mk_bench_metal_render_frame(target, &L, led_px, scale, (double)i * (1.0 / 60.0), NULL);
+        frame_px[(i % (72 * 16)) * 3] ^= 0x55;
+        mk_bench_metal_render_frame(target, &L, frame_px, scale, (double)i * (1.0 / 60.0), NULL, NULL);
     }
     double cpu0 = cpu_now_sec();
     for (int i = 0; i < iters; i++) {
+        frame_px[(i % (72 * 16)) * 3] ^= 0x55;
         double t0 = now_sec();
-        double sub = 0.0;
-        shapes_count = mk_bench_metal_render_frame(target, &L, led_px, scale,
-                                                   (double)(warmup + i) * (1.0 / 60.0), &sub);
+        double sub = 0.0, gpu = 0.0;
+        shapes_count = mk_bench_metal_render_frame(target, &L, frame_px, scale,
+                                                   (double)(warmup + i) * (1.0 / 60.0), &sub, &gpu);
         double t1 = now_sec();
         wall_us[i] = (t1 - t0) * 1e6;
         submit_us[i] = sub;
+        gpu_us[i] = gpu;
     }
     double cpu1 = cpu_now_sec();
     mk_bench_metal_target_destroy(target);
@@ -131,29 +142,32 @@ static void bench_case(const char *label, MarkeePixelShape shape, float zoom, in
         fprintf(stderr, "Failed to create Raylib RenderTexture %dx%d\n", pw, ph);
         free(wall_us);
         free(submit_us);
+        free(gpu_us);
         return;
     }
     const MkCanvas *C = mk_win_canvas();
     for (int i = 0; i < warmup; i++) {
+        frame_px[(i % (72 * 16)) * 3] ^= 0x55;
         BeginTextureMode(rt);
         if (scale > 1) {
             rlPushMatrix();
             rlScalef((float)scale, (float)scale, 1.0f);
         }
-        renderer_draw_canvas(C, &L, led_px, 100, 1.0f / 60.0f, (double)i * (1.0 / 60.0));
+        renderer_draw_canvas(C, &L, frame_px, 100, 1.0f / 60.0f, (double)i * (1.0 / 60.0));
         if (scale > 1) rlPopMatrix();
         EndTextureMode();
         glFinish();
     }
     double cpu0 = cpu_now_sec();
     for (int i = 0; i < iters; i++) {
+        frame_px[(i % (72 * 16)) * 3] ^= 0x55;
         double t0 = now_sec();
         BeginTextureMode(rt);
         if (scale > 1) {
             rlPushMatrix();
             rlScalef((float)scale, (float)scale, 1.0f);
         }
-        renderer_draw_canvas(C, &L, led_px, 100, 1.0f / 60.0f, (double)(warmup + i) * (1.0 / 60.0));
+        renderer_draw_canvas(C, &L, frame_px, 100, 1.0f / 60.0f, (double)(warmup + i) * (1.0 / 60.0));
         if (scale > 1) rlPopMatrix();
         EndTextureMode();
         double t_sub = now_sec();
@@ -168,26 +182,30 @@ static void bench_case(const char *label, MarkeePixelShape shape, float zoom, in
 
     double sum_wall = 0.0;
     double sum_sub = 0.0;
+    double sum_gpu = 0.0;
     for (int i = 0; i < iters; i++) {
         sum_wall += wall_us[i];
         sum_sub += submit_us[i];
+        sum_gpu += gpu_us[i];
     }
     qsort(wall_us, (size_t)iters, sizeof(double), cmp_double);
 
     double mean_wall = sum_wall / (double)iters;
     double mean_sub = sum_sub / (double)iters;
+    double mean_gpu = sum_gpu / (double)iters;
     double mean_cpu = ((cpu1 - cpu0) * 1e6) / (double)iters;
     double p50 = wall_us[iters / 2];
     double p95 = wall_us[(int)((double)(iters - 1) * 0.95)];
     double fps = mean_wall > 0.0 ? 1e6 / mean_wall : 0.0;
 
-    printf("RESULT,%s,%s,%dx%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%zu\n",
+    printf("RESULT,%s,%s,%dx%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%zu,%.2f\n",
            BENCH_BACKEND_NAME, label, pw, ph, scale,
-           mean_wall, p50, p95, mean_sub, mean_cpu, fps, shapes_count);
+           mean_wall, p50, p95, mean_sub, mean_cpu, fps, shapes_count, mean_gpu);
     fflush(stdout);
 
     free(wall_us);
     free(submit_us);
+    free(gpu_us);
 }
 
 int main(int argc, char **argv) {

@@ -1050,6 +1050,7 @@ typedef struct {
     const MarkeeLayout *L;
     const uint8_t *pixels;
     float bright; /* 0..1 */
+    uint8_t bright_lut[256];
     float dt;     /* < 0: still snapshot; animated styles show their settled state and keep their state */
     double now;
     MkRect cavity;
@@ -1094,13 +1095,15 @@ static void draw_leds(const MatrixPaint *p) {
 
     /* Pass B: Soft polycarbonate diffuser halos for lit pixels */
     if (bright > 0.0f && detailed) {
+        const uint8_t *lut = p->bright_lut;
         for (int y = 0; y < h; y++) {
             float cy = L->matrix_y + ((float)y + 0.5f) * pitch;
+            const uint8_t *row = pixels + (size_t)y * (size_t)w * 3;
             for (int x = 0; x < w; x++) {
-                size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 3;
-                uint8_t r = (uint8_t)roundf((float)pixels[idx + 0] * bright);
-                uint8_t g = (uint8_t)roundf((float)pixels[idx + 1] * bright);
-                uint8_t b = (uint8_t)roundf((float)pixels[idx + 2] * bright);
+                uint8_t r = lut[row[0]];
+                uint8_t g = lut[row[1]];
+                uint8_t b = lut[row[2]];
+                row += 3;
 
                 int maxc = r > g ? (r > b ? r : b) : (g > b ? g : b);
                 if (maxc < 10) continue;
@@ -1114,16 +1117,18 @@ static void draw_leds(const MatrixPaint *p) {
 
     /* Pass C: Illuminated LED dies */
     if (bright > 0.0f) {
+        const uint8_t *lut = p->bright_lut;
         for (int y = 0; y < h; y++) {
             float cell_y = L->matrix_y + (float)y * pitch;
             float cy = cell_y + pitch * 0.5f;
+            const uint8_t *row = pixels + (size_t)y * (size_t)w * 3;
             for (int x = 0; x < w; x++) {
-                size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 3;
-                uint8_t r = (uint8_t)roundf((float)pixels[idx + 0] * bright);
-                uint8_t g = (uint8_t)roundf((float)pixels[idx + 1] * bright);
-                uint8_t b = (uint8_t)roundf((float)pixels[idx + 2] * bright);
+                uint8_t r = lut[row[0]];
+                uint8_t g = lut[row[1]];
+                uint8_t b = lut[row[2]];
+                row += 3;
 
-                if (r == 0 && g == 0 && b == 0) continue;
+                if ((r | g | b) == 0) continue;
 
                 float cell_x = L->matrix_x + (float)x * pitch;
 
@@ -1184,11 +1189,11 @@ static void draw_leds(const MatrixPaint *p) {
 }
 
 /* Pixel (x, y) scaled by the brightness setting. */
-static void lit_rgb(const MatrixPaint *p, int x, int y, uint8_t *r, uint8_t *g, uint8_t *b) {
+static inline void lit_rgb(const MatrixPaint *p, int x, int y, uint8_t *r, uint8_t *g, uint8_t *b) {
     size_t idx = ((size_t)y * (size_t)p->L->width + (size_t)x) * 3;
-    *r = (uint8_t)roundf((float)p->pixels[idx + 0] * p->bright);
-    *g = (uint8_t)roundf((float)p->pixels[idx + 1] * p->bright);
-    *b = (uint8_t)roundf((float)p->pixels[idx + 2] * p->bright);
+    *r = p->bright_lut[p->pixels[idx + 0]];
+    *g = p->bright_lut[p->pixels[idx + 1]];
+    *b = p->bright_lut[p->pixels[idx + 2]];
 }
 
 /* smd: bare 3-in-1 SMD chips on a black LED-wall tile; no diffuser, so no glow */
@@ -1201,17 +1206,30 @@ static void draw_smd(const MatrixPaint *p) {
     const float edge = fmaxf(1.0f, pitch * 0.06f);
 
     C->fill_rounded_rect(C->ctx, p->cavity, p->cavity_r, 8, (MkColor){4, 4, 5, 255});
+    /* Pass 0: chip fills (contiguous flat rects); Pass 1: package edges (non-overlapping cells). */
     for (int y = 0; y < L->height; y++) {
+        float cy = L->matrix_y + (float)y * pitch + inset;
         for (int x = 0; x < L->width; x++) {
-            MkRect c = {L->matrix_x + (float)x * pitch + inset, L->matrix_y + (float)y * pitch + inset, chip, chip};
+            MkRect c = {L->matrix_x + (float)x * pitch + inset, cy, chip, chip};
             uint8_t r, g, b;
             lit_rgb(p, x, y, &r, &g, &b);
             if ((r | g | b) == 0) {
                 C->fill_rect(C->ctx, c, (MkColor){26, 26, 28, 255});
-                continue;
+            } else {
+                C->fill_rect(C->ctx, c, (MkColor){r, g, b, 255});
             }
-            C->fill_rect(C->ctx, c, (MkColor){r, g, b, 255});
-            if (pitch >= 6.0f) C->stroke_rect(C->ctx, c, edge, (MkColor){0, 0, 0, 90}); /* package edge */
+        }
+    }
+    if (pitch >= 6.0f) {
+        for (int y = 0; y < L->height; y++) {
+            float cy = L->matrix_y + (float)y * pitch + inset;
+            for (int x = 0; x < L->width; x++) {
+                uint8_t r, g, b;
+                lit_rgb(p, x, y, &r, &g, &b);
+                if ((r | g | b) == 0) continue;
+                MkRect c = {L->matrix_x + (float)x * pitch + inset, cy, chip, chip};
+                C->stroke_rect(C->ctx, c, edge, (MkColor){0, 0, 0, 90}); /* package edge */
+            }
         }
     }
 }
@@ -1306,6 +1324,15 @@ static void draw_vfd(const MatrixPaint *p) {
     const float inset = (pitch - dot) * 0.5f;
     const bool detailed = (pitch >= 4.0f);
 
+    static float vfd_sqrt_lut[256];
+    static bool vfd_lut_ready = false;
+    if (!vfd_lut_ready) {
+        for (int i = 0; i < 256; i++) {
+            vfd_sqrt_lut[i] = 0.1f + 0.9f * sqrtf((float)i / 255.0f);
+        }
+        vfd_lut_ready = true;
+    }
+
     C->fill_rounded_rect(C->ctx, p->cavity, p->cavity_r, 8, (MkColor){6, 14, 14, 255});
     for (int pass = 0; pass < 2; pass++) { /* 0: glows, 1: dots */
         for (int y = 0; y < L->height; y++) {
@@ -1326,7 +1353,7 @@ static void draw_vfd(const MatrixPaint *p) {
                     C->fill_rounded_rect(C->ctx, c, 0.3f, 4, (MkColor){14, 32, 30, 255});
                     continue;
                 }
-                float k = 0.1f + 0.9f * sqrtf((float)lum / 255.0f); /* phosphor is bright even when driven low */
+                float k = vfd_sqrt_lut[lum]; /* phosphor is bright even when driven low */
                 C->fill_rounded_rect(C->ctx, c, 0.3f, 4,
                                      (MkColor){(uint8_t)(60 * k), (uint8_t)(255 * k), (uint8_t)(210 * k), 255});
                 if (detailed && lum > 140) { /* hot phosphor saturates toward white */
@@ -1389,6 +1416,8 @@ static void draw_incandescent(const MatrixPaint *p) {
         return;
     }
     const float dt = fminf(p->dt, 0.1f);
+    const float k_rise = dt > 0.0f ? (1.0f - expf(-dt / 0.05f)) : 0.0f;
+    const float k_fall = dt > 0.0f ? (1.0f - expf(-dt / 0.18f)) : 0.0f;
 
     for (int pass = 0; pass < 3; pass++) { /* 0: sockets, 1: glows (and heat update), 2: bulbs */
         for (int y = 0; y < L->height; y++) {
@@ -1405,15 +1434,18 @@ static void draw_incandescent(const MatrixPaint *p) {
                 if (hp == settled) {
                     uint8_t r, g, b;
                     lit_rgb(p, x, y, &r, &g, &b);
-                    hp[0] = (float)r / 255.0f;
-                    hp[1] = (float)g / 255.0f;
-                    hp[2] = (float)b / 255.0f;
+                    hp[0] = (float)r * (1.0f / 255.0f);
+                    hp[1] = (float)g * (1.0f / 255.0f);
+                    hp[2] = (float)b * (1.0f / 255.0f);
                 } else if (pass == 1) {
                     uint8_t r, g, b;
                     lit_rgb(p, x, y, &r, &g, &b);
-                    hp[0] = renderer_fade_step(hp[0], (float)r / 255.0f, dt, 0.05f, 0.18f);
-                    hp[1] = renderer_fade_step(hp[1], (float)g / 255.0f, dt, 0.05f, 0.18f);
-                    hp[2] = renderer_fade_step(hp[2], (float)b / 255.0f, dt, 0.05f, 0.18f);
+                    float tr = (float)r * (1.0f / 255.0f);
+                    float tg = (float)g * (1.0f / 255.0f);
+                    float tb = (float)b * (1.0f / 255.0f);
+                    hp[0] += (tr - hp[0]) * (tr > hp[0] ? k_rise : k_fall);
+                    hp[1] += (tg - hp[1]) * (tg > hp[1] ? k_rise : k_fall);
+                    hp[2] += (tb - hp[2]) * (tb > hp[2] ? k_rise : k_fall);
                 }
                 float m = fmaxf(hp[0], fmaxf(hp[1], hp[2]));
                 if (m < 0.02f) continue;
@@ -1563,7 +1595,18 @@ static void draw_flipdot(const MatrixPaint *p) {
     const float amb = 0.35f + 0.65f * p->bright;
 
     C->fill_rounded_rect(C->ctx, p->cavity, p->cavity_r, 8, (MkColor){8, 8, 8, 255});
+    /* Pass 0: static cell housings (cached in Metal's static prefix); Pass 1: discs & axles. */
+    const MkColor housing_col = {(uint8_t)(34 * amb), (uint8_t)(34 * amb), (uint8_t)(34 * amb), 255};
     for (int y = 0; y < L->height; y++) {
+        float cy0 = L->matrix_y + (float)y * pitch + hinset;
+        for (int x = 0; x < L->width; x++) {
+            C->fill_rect(C->ctx, (MkRect){L->matrix_x + (float)x * pitch + hinset, cy0, housing, housing}, housing_col);
+        }
+    }
+    for (int y = 0; y < L->height; y++) {
+        float cy0 = L->matrix_y + (float)y * pitch;
+        float my = cy0 + pitch * 0.5f;
+        int imy = (int)roundf(my);
         for (int x = 0; x < L->width; x++) {
             const uint8_t *px = &p->pixels[((size_t)y * (size_t)L->width + (size_t)x) * 3];
             float target = luma(px[0], px[1], px[2]) > 64 ? 1.0f : 0.0f;
@@ -1571,17 +1614,15 @@ static void draw_flipdot(const MatrixPaint *p) {
             float *t = p->dt < 0.0f ? &settled : &f[(size_t)y * (size_t)L->width + (size_t)x];
             if (t != &settled) *t = target > *t ? fminf(target, *t + step) : fmaxf(target, *t - step);
 
-            float cx0 = L->matrix_x + (float)x * pitch, cy0 = L->matrix_y + (float)y * pitch;
-            C->fill_rect(C->ctx, (MkRect){cx0 + hinset, cy0 + hinset, housing, housing},
-                         (MkColor){(uint8_t)(34 * amb), (uint8_t)(34 * amb), (uint8_t)(34 * amb), 255});
             /* rotating about a vertical axle: the disc narrows to edge-on, then shows its other face */
-            float rx = fmaxf(disc_r * 0.08f, disc_r * fabsf(cosf(*t * MARKEE_PI)));
+            float rx = (*t <= 0.0f || *t >= 1.0f)
+                           ? disc_r
+                           : fmaxf(disc_r * 0.08f, disc_r * fabsf(cosf(*t * MARKEE_PI)));
             MkColor c = *t >= 0.5f
                 ? (MkColor){(uint8_t)(228 * amb), (uint8_t)(218 * amb), (uint8_t)(40 * amb), 255}
                 : (MkColor){(uint8_t)(16 * amb), (uint8_t)(16 * amb), (uint8_t)(16 * amb), 255};
-            float mx = cx0 + pitch * 0.5f;
-            float my = cy0 + pitch * 0.5f;
-            C->fill_ellipse(C->ctx, (int)roundf(mx), (int)roundf(my), rx, disc_r, c);
+            float mx = L->matrix_x + (float)x * pitch + pitch * 0.5f;
+            C->fill_ellipse(C->ctx, (int)roundf(mx), imy, rx, disc_r, c);
             if (detailed) {
                 C->draw_line(C->ctx, mx, my - disc_r * 1.05f, mx, my + disc_r * 1.05f,
                              fmaxf(1.0f, pitch * 0.04f), (MkColor){70, 70, 70, 160});
@@ -1729,11 +1770,34 @@ static void renderer_draw_canvas_locked(const MkCanvas *C,
     };
     float ref_cavity_h = L->cell_pitch * (float)MARKEE_DEFAULT_HEIGHT + cavity_pad * 2.0f;
     float cavity_r = scale_roundness(0.08f, ref_cavity_h, cavity.w, cavity.h);
-    C->fill_rounded_rect(C->ctx, cavity, cavity_r, 8, (MkColor){8, 9, 11, 255});
+    /* Styles with their own opaque cavity fill skip the default dark cavity fill to avoid redundant overdraw. */
+    bool custom_cavity = (L->pixel_shape == MARKEE_PIXEL_SMD ||
+                          L->pixel_shape == MARKEE_PIXEL_LCD ||
+                          L->pixel_shape == MARKEE_PIXEL_VFD ||
+                          L->pixel_shape == MARKEE_PIXEL_PLASMA ||
+                          L->pixel_shape == MARKEE_PIXEL_CRT ||
+                          L->pixel_shape == MARKEE_PIXEL_FLIPDOT);
+    if (!custom_cavity) {
+        C->fill_rounded_rect(C->ctx, cavity, cavity_r, 8, (MkColor){8, 9, 11, 255});
+    }
     C->stroke_rounded_rect(C->ctx, cavity, cavity_r, 8, fmaxf(1.0f, 1.0f * z), (MkColor){28, 30, 36, 255});
 
     /* 5. WxH LED Matrix rendering */
-    MatrixPaint paint = {C, L, pixels, bright, dt, now, cavity, cavity_r};
+    MatrixPaint paint = {
+        .C = C,
+        .L = L,
+        .pixels = pixels,
+        .bright = bright,
+        .dt = dt,
+        .now = now,
+        .cavity = cavity,
+        .cavity_r = cavity_r,
+    };
+    if (brightness == 100) {
+        for (int i = 0; i < 256; i++) paint.bright_lut[i] = (uint8_t)i;
+    } else {
+        for (int i = 0; i < 256; i++) paint.bright_lut[i] = (uint8_t)roundf((float)i * bright);
+    }
     switch (L->pixel_shape) {
         case MARKEE_PIXEL_SMD: draw_smd(&paint); break;
         case MARKEE_PIXEL_BULB: draw_bulb(&paint); break;
