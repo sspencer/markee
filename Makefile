@@ -150,7 +150,7 @@ FUZZ_OUT      := $(BUILD_DIR)/fuzz
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
 
-.PHONY: all debug release run check test snapshots sanitize sanitize-build fuzz-smoke fuzz app tarball clean distclean install uninstall help
+.PHONY: all debug release run check test bench snapshots sanitize sanitize-build fuzz-smoke fuzz app tarball clean distclean install uninstall help
 
 all: $(TARGET)
 
@@ -208,11 +208,33 @@ ifeq ($(UNAME_S),Darwin)
 $(BUILD_DIR)/test_metal: $(CORE_OBJS) $(BUILD_DIR)/macos_ui.o $(SRC_DIR)/backend_macos.m $(TEST_DIR)/test_metal.m | $(BUILD_DIR)
 	$(CC) $(ALL_CPPFLAGS) $(ALL_OBJCFLAGS) $(ALL_LDFLAGS) -DMK_METAL_SELFTEST -o $@ $(TEST_DIR)/test_metal.m $(SRC_DIR)/backend_macos.m $(CORE_OBJS) $(BUILD_DIR)/macos_ui.o $(CORE_LDLIBS)
 
+BENCH_RAYLIB_CFLAGS := $(shell $(PKG_CONFIG) --cflags raylib 2>/dev/null)
+BENCH_RAYLIB_LIBS   := $(shell $(PKG_CONFIG) --libs raylib 2>/dev/null)
+
+$(BUILD_DIR)/bench_metal: $(CORE_OBJS) $(BUILD_DIR)/macos_ui.o $(SRC_DIR)/backend_macos.m $(TEST_DIR)/bench_backends.c | $(BUILD_DIR)
+	$(CC) $(ALL_CPPFLAGS) $(ALL_OBJCFLAGS) -DMK_METAL_BENCH -c -o $(BUILD_DIR)/backend_macos_bench.o $(SRC_DIR)/backend_macos.m
+	$(CC) $(ALL_CPPFLAGS) $(ALL_CFLAGS) $(ALL_LDFLAGS) -DMK_BENCH_METAL -o $@ $(TEST_DIR)/bench_backends.c $(BUILD_DIR)/backend_macos_bench.o $(CORE_OBJS) $(BUILD_DIR)/macos_ui.o $(CORE_LDLIBS)
+
+$(BUILD_DIR)/bench_raylib: $(CORE_OBJS) $(SRC_DIR)/backend_raylib.c $(TEST_DIR)/bench_backends.c | $(BUILD_DIR)
+	@if [ -z "$(strip $(BENCH_RAYLIB_LIBS))" ]; then \
+		echo "error: raylib not found via pkg-config (install with: brew install raylib)" >&2; \
+		exit 1; \
+	fi
+	$(CC) $(ALL_CPPFLAGS) $(BENCH_RAYLIB_CFLAGS) $(ALL_CFLAGS) -c -o $(BUILD_DIR)/backend_raylib_bench.o $(SRC_DIR)/backend_raylib.c
+	$(CC) $(ALL_CPPFLAGS) $(BENCH_RAYLIB_CFLAGS) $(ALL_CFLAGS) $(ALL_LDFLAGS) -DMK_BENCH_RAYLIB -o $@ $(TEST_DIR)/bench_backends.c $(BUILD_DIR)/backend_raylib_bench.o $(CORE_OBJS) $(BENCH_RAYLIB_LIBS) -framework OpenGL $(CORE_LDLIBS)
+
+bench: $(BUILD_DIR)/bench_metal $(BUILD_DIR)/bench_raylib
+	$(PYTHON) $(TEST_DIR)/bench_compare.py $(BUILD_DIR)/bench_metal $(BUILD_DIR)/bench_raylib $(BENCH_ITERS)
+
 test: $(TARGET) $(TEST_TARGET) $(BUILD_DIR)/test_metal
 	./$(TEST_TARGET)
 	./$(BUILD_DIR)/test_metal
 	$(PYTHON) -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
 else
+bench:
+	@echo "make bench compares macOS native Metal vs Raylib and is only supported on macOS." >&2
+	@exit 1
+
 test: $(TARGET) $(TEST_TARGET)
 	./$(TEST_TARGET)
 	$(PYTHON) -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
@@ -341,6 +363,7 @@ help:
 	@echo "  make release    Rebuild with full optimization (-O3 -DNDEBUG)"
 	@echo "  make run        Build and launch ./$(TARGET)"
 	@echo "  make check      Build and run the C unit, socket API, and Python test suites (alias: test)"
+	@echo "  make bench      Benchmark macOS native Metal vs Raylib/OpenGL rendering (macOS, needs raylib)"
 	@echo "  make snapshots  Render deterministic visual snapshot gallery in build/snapshots/"
 	@echo "  make sanitize   Build and run tests with ASan + UBSan"
 	@echo "  make fuzz-smoke Build and run standalone ASan/UBSan parser fuzzers"

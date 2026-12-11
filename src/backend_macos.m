@@ -1503,3 +1503,72 @@ int mk_macos_metal_selftest(void) {
     }
 }
 #endif /* MK_METAL_SELFTEST */
+
+#ifdef MK_METAL_BENCH
+#include "renderer.h"
+
+void *mk_bench_metal_target_create(int pw, int ph) {
+    @autoreleasepool {
+        if (!gMTLDevice || pw <= 0 || ph <= 0) return NULL;
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                      width:(NSUInteger)pw
+                                                                                     height:(NSUInteger)ph
+                                                                                  mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget;
+        td.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> tex = [gMTLDevice newTextureWithDescriptor:td];
+        return tex ? (void *)CFBridgingRetain(tex) : NULL;
+    }
+}
+
+void mk_bench_metal_target_destroy(void *target) {
+    if (!target) return;
+    @autoreleasepool {
+        id<MTLTexture> tex = CFBridgingRelease(target);
+        (void)tex;
+    }
+}
+
+size_t mk_bench_metal_render_frame(void *target, const MarkeeLayout *L, const uint8_t *led_px,
+                                   int scale, double now, double *out_submit_us) {
+    @autoreleasepool {
+        id<MTLTexture> tex = (__bridge id<MTLTexture>)target;
+        if (!tex || !gMTLPipeline || !gMTLQueue || !L) return 0;
+
+        double t0 = monotonic_now();
+        gActiveShapeCount = 0;
+        gActiveShapeCap = gShapeCaps[0];
+        gActiveShapes = gShapeBuffers[0] ? (MkShape *)gShapeBuffers[0].contents : NULL;
+        gFrameSlot = 0;
+
+        renderer_draw_canvas(&gMetalCanvas, L, led_px, 100, 1.0f / 60.0f, now);
+
+        id<MTLCommandBuffer> cb = [gMTLQueue commandBuffer];
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = tex;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = gClearColor;
+
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+        if (enc) {
+            if (gActiveShapeCount > 0 && gShapeBuffers[0]) {
+                float uniforms[4] = {(float)L->window_w, (float)L->window_h, 0.5f / (float)scale, 0.0f};
+                [enc setRenderPipelineState:gMTLPipeline];
+                [enc setVertexBuffer:gShapeBuffers[0] offset:0 atIndex:0];
+                [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+                        vertexStart:0
+                        vertexCount:4
+                      instanceCount:(NSUInteger)gActiveShapeCount];
+            }
+            [enc endEncoding];
+        }
+        [cb commit];
+        double t_submit = monotonic_now();
+        if (out_submit_us) *out_submit_us = (t_submit - t0) * 1e6;
+        [cb waitUntilCompleted];
+        return gActiveShapeCount;
+    }
+}
+#endif /* MK_METAL_BENCH */
