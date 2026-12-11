@@ -4670,6 +4670,18 @@ static bool frame_has_lit_pixel(MarkeeDisplay *disp) {
     return lit;
 }
 
+/* Lua applets draw on a worker thread; under ASan on slow CI the first frame can miss
+ * programs.c's 250 ms startup wait, so keep ticking at the same time until it lands. */
+static bool wait_for_lit_frame(MarkeeDisplay *disp, double time_sec) {
+    struct timespec nap = {.tv_sec = 0, .tv_nsec = 5000000L}; /* 5 ms */
+    for (int i = 0; i < 1000; i++) {                           /* up to ~5 s */
+        display_tick(disp, time_sec);
+        if (frame_has_lit_pixel(disp)) return true;
+        nanosleep(&nap, NULL);
+    }
+    return false;
+}
+
 static void test_run_programs(void) {
     /* config keys */
     MarkeeConfig cfg;
@@ -4712,8 +4724,7 @@ static void test_run_programs(void) {
     assert(r.status == 200 && strstr((char *)r.body, "\"running\":\"clock\""));
     free(r.body);
     assert(display_get_program(&disp) == MARKEE_PROG_CLOCK && !display_is_demo_active(&disp));
-    display_tick(&disp, 1.0);
-    assert(frame_has_lit_pixel(&disp));
+    assert(wait_for_lit_frame(&disp, 1.0));
     r = do_request(port, "GET", "/run", NULL, NULL, 0);
     assert(strstr((char *)r.body, "\"running\":\"clock\""));
     free(r.body);
@@ -4732,8 +4743,7 @@ static void test_run_programs(void) {
     assert(r.status == 200);
     free(r.body);
     assert(display_get_program(&disp) == MARKEE_PROG_WEATHER);
-    display_tick(&disp, 3.5);
-    assert(frame_has_lit_pixel(&disp));
+    assert(wait_for_lit_frame(&disp, 3.5));
 
     /* remaining built-in Lua applets: all 14 additional applets render immediately without error */
     const struct { const char *query; int prog; } lua_apps[] = {
@@ -4758,8 +4768,10 @@ static void test_run_programs(void) {
         assert(r.status == 200);
         free(r.body);
         assert(display_get_program(&disp) == lua_apps[i].prog);
-        display_tick(&disp, 4.0 + (double)i);
-        assert(frame_has_lit_pixel(&disp));
+        if (!wait_for_lit_frame(&disp, 4.0 + (double)i)) {
+            fprintf(stderr, "no lit frame after %s\n", lua_apps[i].query);
+            assert(0);
+        }
     }
 
     /* custom Lua script file: sandbox check, json_decode, sound, melody, draw */
@@ -4796,8 +4808,7 @@ static void test_run_programs(void) {
     assert(display_get_program(&disp) == MARKEE_PROG_SCRIPT);
     char rname[64];
     assert(programs_get_running_name(&disp, rname, sizeof(rname)) && strcmp(rname, "custom_test") == 0);
-    display_tick(&disp, 11.0);
-    assert(frame_has_lit_pixel(&disp));
+    assert(wait_for_lit_frame(&disp, 11.0));
     assert(audio_get_trigger_count(audio) >= triggers_before + 2);
 
     /* runaway Lua loop aborts cleanly when replaced or shut down */
