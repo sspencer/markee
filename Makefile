@@ -150,7 +150,7 @@ FUZZ_OUT      := $(BUILD_DIR)/fuzz
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
 
-.PHONY: all debug release run check test bench snapshots sanitize sanitize-build fuzz-smoke fuzz app tarball clean distclean install uninstall help
+.PHONY: all debug release run check test bench bench-save bench-git bench-list snapshots sanitize sanitize-build fuzz-smoke fuzz app tarball clean distclean install uninstall help
 
 all: $(TARGET)
 
@@ -220,8 +220,8 @@ $(BUILD_DIR)/bench_raylib: $(CORE_OBJS) $(SRC_DIR)/backend_raylib.c $(TEST_DIR)/
 		echo "error: raylib not found via pkg-config (install with: brew install raylib)" >&2; \
 		exit 1; \
 	fi
-	$(CC) $(ALL_CPPFLAGS) $(BENCH_RAYLIB_CFLAGS) $(ALL_CFLAGS) -c -o $(BUILD_DIR)/backend_raylib_bench.o $(SRC_DIR)/backend_raylib.c
-	$(CC) $(ALL_CPPFLAGS) $(BENCH_RAYLIB_CFLAGS) $(ALL_CFLAGS) $(ALL_LDFLAGS) -DMK_BENCH_RAYLIB -o $@ $(TEST_DIR)/bench_backends.c $(BUILD_DIR)/backend_raylib_bench.o $(CORE_OBJS) $(BENCH_RAYLIB_LIBS) -framework OpenGL $(CORE_LDLIBS)
+	$(CC) $(ALL_CPPFLAGS) $(BENCH_RAYLIB_CFLAGS) $(ALL_CFLAGS) -DMK_RAYLIB_BENCH -c -o $(BUILD_DIR)/backend_raylib_bench.o $(SRC_DIR)/backend_raylib.c
+	$(CC) $(ALL_CPPFLAGS) $(ALL_CFLAGS) $(ALL_LDFLAGS) -DMK_BENCH_RAYLIB -o $@ $(TEST_DIR)/bench_backends.c $(BUILD_DIR)/backend_raylib_bench.o $(CORE_OBJS) $(BENCH_RAYLIB_LIBS) -framework OpenGL $(CORE_LDLIBS)
 
 bench: $(BUILD_DIR)/bench_metal $(BUILD_DIR)/bench_raylib
 	$(PYTHON) $(TEST_DIR)/bench_compare.py $(BUILD_DIR)/bench_metal $(BUILD_DIR)/bench_raylib $(BENCH_ITERS)
@@ -231,9 +231,28 @@ test: $(TARGET) $(TEST_TARGET) $(BUILD_DIR)/test_metal
 	./$(BUILD_DIR)/test_metal
 	$(PYTHON) -m unittest discover -s $(TEST_DIR) -p "test_*.py" -v
 else
-bench:
-	@echo "make bench compares macOS native Metal vs Raylib and is only supported on macOS." >&2
-	@exit 1
+BENCH_GL_LIBS := $(shell $(PKG_CONFIG) --libs gl 2>/dev/null)
+ifeq ($(strip $(BENCH_GL_LIBS)),)
+  BENCH_GL_LIBS := -lGL
+endif
+NAME ?= baseline
+REF  ?= HEAD
+
+$(BUILD_DIR)/bench_raylib: $(CORE_OBJS) $(SRC_DIR)/backend_raylib.c $(TEST_DIR)/bench_backends.c | $(BUILD_DIR)
+	$(CC) $(ALL_CPPFLAGS) $(RAYLIB_CFLAGS) $(ALL_CFLAGS) -DMK_RAYLIB_BENCH -c -o $(BUILD_DIR)/backend_raylib_bench.o $(SRC_DIR)/backend_raylib.c
+	$(CC) $(ALL_CPPFLAGS) $(ALL_CFLAGS) $(ALL_LDFLAGS) -DMK_BENCH_RAYLIB -o $@ $(TEST_DIR)/bench_backends.c $(BUILD_DIR)/backend_raylib_bench.o $(CORE_OBJS) $(RAYLIB_LIBS) $(BENCH_GL_LIBS) $(CORE_LDLIBS)
+
+bench: $(BUILD_DIR)/bench_raylib
+	$(PYTHON) $(TEST_DIR)/bench_linux.py $(BUILD_DIR)/bench_raylib $(if $(BENCH_ITERS),--iters $(BENCH_ITERS)) $(if $(BASELINE),--baseline $(BASELINE)) $(if $(SAVE),--save $(SAVE)) $(if $(NOTE),--note "$(NOTE)") $(BENCH_ARGS)
+
+bench-save: $(BUILD_DIR)/bench_raylib
+	$(PYTHON) $(TEST_DIR)/bench_linux.py $(BUILD_DIR)/bench_raylib --save $(NAME) $(if $(BENCH_ITERS),--iters $(BENCH_ITERS)) $(if $(NOTE),--note "$(NOTE)") $(BENCH_ARGS)
+
+bench-git: $(BUILD_DIR)/bench_raylib
+	$(PYTHON) $(TEST_DIR)/bench_linux.py $(BUILD_DIR)/bench_raylib --against-git $(REF) $(if $(BENCH_ITERS),--iters $(BENCH_ITERS)) $(if $(SAVE),--save $(SAVE)) $(if $(NOTE),--note "$(NOTE)") $(BENCH_ARGS)
+
+bench-list:
+	$(PYTHON) $(TEST_DIR)/bench_linux.py --list
 
 test: $(TARGET) $(TEST_TARGET)
 	./$(TEST_TARGET)
@@ -363,7 +382,10 @@ help:
 	@echo "  make release    Rebuild with full optimization (-O3 -DNDEBUG)"
 	@echo "  make run        Build and launch ./$(TARGET)"
 	@echo "  make check      Build and run the C unit, socket API, and Python test suites (alias: test)"
-	@echo "  make bench      Benchmark macOS native Metal vs Raylib/OpenGL rendering (macOS, needs raylib)"
+	@echo "  make bench      Run GPU rendering benchmark (macOS: Metal vs Raylib; Linux: Raylib vs saved baseline)"
+	@echo "  make bench-save Save a named Linux benchmark baseline in .bench/ (NAME=baseline)"
+	@echo "  make bench-git  A/B benchmark current Linux tree against a git ref (REF=HEAD)"
+	@echo "  make bench-list List saved Linux benchmark runs in .bench/"
 	@echo "  make snapshots  Render deterministic visual snapshot gallery in build/snapshots/"
 	@echo "  make sanitize   Build and run tests with ASan + UBSan"
 	@echo "  make fuzz-smoke Build and run standalone ASan/UBSan parser fuzzers"
