@@ -283,12 +283,13 @@ cat examples/ops.json | ./markee draw              # ...or piped on stdin
 
 All client subcommands also accept `--discover[=NAME]` (or `MARKEE_HOST=auto` / `host = auto` in `config.ini`) to resolve a LAN display automatically without hardcoding its IP address. Discovery stops as soon as a matching display answers, so it adds almost no delay; it waits the full `--timeout` only when no display matches. (`markee discover` always waits the full timeout, so that it can list every display.)
 
-### Agent hooks (Claude Code & Antigravity)
+### Agent hooks (Claude Code, Codex & Antigravity)
 
-`markee claude-hook` and `markee antigravity-hook` turn the display into a live status panel for an AI coding agent: the project name, the files it reads and edits, the commands it runs, its latest thinking, **NEEDS YOU** with a chime when it wants input, and **DONE** with the turn's duration. They are built into the binary, so there is no Python to install. Each run reads one hook event as JSON on stdin and exits 0 even when the display isn't running.
+`markee claude-hook`, `markee codex-hook` and `markee antigravity-hook` turn the display into a live status panel for an AI coding agent: the project name, the files it reads and edits, the commands it runs, its latest thinking, **NEEDS YOU** with a chime when it wants input, and **DONE** with the turn's duration. They are built into the binary, so there is no Python to install. Each run reads one hook event as JSON on stdin and exits 0 even when the display isn't running.
 
 1. **Install markee** so the agent can run it: `make install` (then check with `command -v markee`). Agents don't always start hooks with your shell's `PATH`, so if nothing appears, use the full path in the hook command, e.g. `/home/you/.local/bin/markee claude-hook`. **On macOS, if you run `Markee.app`, point the hook at the binary inside the app** — `/Applications/Markee.app/Contents/MacOS/markee claude-hook` (or `~/Applications/...` if that's where `make install` put it). That way the hook doesn't depend on the agent's `PATH`, and it always matches the version of the app you're running. The hooks are in markee releases after 1.1.1; the packaged 1.1.1 and earlier don't have them.
 2. **Register the hook** with your agent:
+   - **Codex** — register [these five events](docs/examples.md#markee-codex-hook) in `~/.codex/hooks.json` or a trusted project’s `.codex/hooks.json`, then review them in `/hooks`.
    - **Claude Code:** add `markee claude-hook` as a `command` hook for `SessionStart`, `UserPromptSubmit`, `PreToolUse` (matcher `AskUserQuestion`), `PostToolUse`, `PostToolUseFailure`, `Notification` and `Stop` in `~/.claude/settings.json` (or a project's `.claude/settings.json`).
    - **Google Antigravity:** add `markee antigravity-hook` for `SessionStart`, `PreInvocation`, `PreToolUse` (matcher `ask_question` only), `PostToolUse`, `PostInvocation` and `Stop` in `~/.gemini/config/hooks.json` (or a project's `.agents/hooks.json`).
 
@@ -529,7 +530,7 @@ markee/
 │   ├── display.h        # Thread-safe framebuffer, PNG/GIF I/O, widgets, transitions, events, recording
 │   ├── draw.h           # Color parsing, bitmap/proportional fonts, icons, gradients, /draw executor
 │   ├── gif.h            # Strict GIF87a/89a decoder & animated GIF89a encoder
-│   ├── hooks.h          # Built-in Claude Code & Antigravity lifecycle hooks
+│   ├── hooks.h          # Built-in Claude Code, Codex & Antigravity lifecycle hooks
 │   ├── ini.h            # ~/.config/markee/config.ini parser and window position persistence
 │   ├── ipc.h            # Per-user local control socket (single instance, token-free local CLI)
 │   ├── json.h           # Minimal recursive-descent JSON parser

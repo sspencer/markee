@@ -6,6 +6,7 @@
 
 typedef enum {
     MARKEE_HOOK_CLAUDE = 0,
+    MARKEE_HOOK_CODEX,
     MARKEE_HOOK_ANTIGRAVITY
 } MarkeeHookKind;
 
@@ -27,7 +28,7 @@ typedef struct {
     double now_override;         /* <= 0 uses real wall-clock time */
 } HookRunOpts;
 
-/* CLI entry point for `markee claude-hook` / `markee antigravity-hook` (and plural aliases).
+/* CLI entry point for `markee claude-hook` / `markee codex-hook` / `markee antigravity-hook` (and plural aliases).
  * Reads a hook event JSON object from stdin, updates the running markee display,
  * writes the required agent JSON response to stdout (Antigravity only), and always exits 0. */
 int hooks_run(MarkeeHookKind kind, int argc, char **argv);

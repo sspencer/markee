@@ -960,7 +960,8 @@ bool hook_handle_event_json(const char *stdin_json, size_t stdin_len,
     lua_pushlstring(L, stdin_json, stdin_len);
 
     lua_createtable(L, 0, 9);
-    lua_pushstring(L, opts->kind == MARKEE_HOOK_ANTIGRAVITY ? "antigravity" : "claude");
+    lua_pushstring(L, opts->kind == MARKEE_HOOK_CODEX ? "codex" :
+                      opts->kind == MARKEE_HOOK_ANTIGRAVITY ? "antigravity" : "claude");
     lua_setfield(L, -2, "kind");
     lua_pushboolean(L, (opts->host && *opts->host && opts->port && *opts->port) ? 1 : 0);
     lua_setfield(L, -2, "has_target");
@@ -996,11 +997,12 @@ bool hook_handle_event_json(const char *stdin_json, size_t stdin_len,
 }
 
 /* ============================================================================
- * CLI entry point (`markee claude-hook` / `markee antigravity-hook`)
+ * CLI entry point (`markee claude-hook` / `markee codex-hook` / `markee antigravity-hook`)
  * ============================================================================ */
 
 static void print_hook_usage(MarkeeHookKind kind, const char *prog, const char *cmd) {
-    const char *agent = (kind == MARKEE_HOOK_CLAUDE) ? "Claude Code" : "Google Antigravity";
+    const char *agent = kind == MARKEE_HOOK_CODEX ? "OpenAI Codex" :
+                        kind == MARKEE_HOOK_CLAUDE ? "Claude Code" : "Google Antigravity";
     printf("Usage: %s %s [options]\n\n"
            "Built-in %s lifecycle hook that reads a hook event JSON object from stdin\n"
            "and updates a running markee LED matrix display (always exits 0).\n\n"
@@ -1068,6 +1070,7 @@ int hooks_run(MarkeeHookKind kind, int argc, char **argv) {
     const char *prog = (argc > 0 && argv[0]) ? argv[0] : "markee";
     const char *cmd = (argc > 1 && argv[1])
                           ? argv[1]
+                          : kind == MARKEE_HOOK_CODEX ? "codex-hook"
                           : (kind == MARKEE_HOOK_CLAUDE ? "claude-hook" : "antigravity-hook");
 
     const char *config_arg = NULL;

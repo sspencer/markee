@@ -1,6 +1,6 @@
 # fish completion for markee
 
-set -l __markee_subcommands say notify gif timer clock alert draw clear demo run info discover claude-hook claude-hooks antigravity-hook antigravity-hooks
+set -l __markee_subcommands say notify gif timer clock alert draw clear demo run info discover claude-hook claude-hooks codex-hook codex-hooks antigravity-hook antigravity-hooks
 set -l __markee_positions nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right
 set -l __markee_colors white warmwhite red green blue cyan magenta yellow amber orange purple pink black
 set -l __markee_cases white charcoal orange retro auto
@@ -27,6 +27,7 @@ complete -c markee -n "__fish_use_subcommand" -a run -d "Run a built-in Lua appl
 complete -c markee -n "__fish_use_subcommand" -a info -d "Show server status and capabilities JSON"
 complete -c markee -n "__fish_use_subcommand" -a discover -d "Find mDNS/Bonjour markee displays on LAN"
 complete -c markee -n "__fish_use_subcommand" -a claude-hook -d "Built-in Claude Code lifecycle hook (stdin JSON)"
+complete -c markee -n "__fish_use_subcommand" -a codex-hook -d "Built-in OpenAI Codex lifecycle hook (stdin JSON)"
 complete -c markee -n "__fish_use_subcommand" -a antigravity-hook -d "Built-in Google Antigravity lifecycle hook (stdin JSON)"
 
 # Server flags (when no client subcommand is active)
@@ -184,9 +185,9 @@ complete -c markee -n "__fish_seen_subcommand_from run" -l match -x -d "Lua patt
 complete -c markee -n "__fish_seen_subcommand_from discover" -l json -d "Output discovered displays as JSON"
 
 # claude-hook / antigravity-hook
-complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks antigravity-hook antigravity-hooks" -l url -x -d "Full markee base URL"
-complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks antigravity-hook antigravity-hooks" -l mute -d "Disable alert sounds"
-complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks antigravity-hook antigravity-hooks" -l speed -x -d "Single-pass scroll speed (px/s)"
-complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks antigravity-hook antigravity-hooks" -l max-chars -x -d "Maximum characters per status line"
-complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks antigravity-hook antigravity-hooks" -l clear-after -x -d "Auto-clear Stop screen after N seconds (0 disables)"
-complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks antigravity-hook antigravity-hooks" -s h -l help -d "Show hook help and exit"
+complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks codex-hook codex-hooks antigravity-hook antigravity-hooks" -l url -x -d "Full markee base URL"
+complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks codex-hook codex-hooks antigravity-hook antigravity-hooks" -l mute -d "Disable alert sounds"
+complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks codex-hook codex-hooks antigravity-hook antigravity-hooks" -l speed -x -d "Single-pass scroll speed (px/s)"
+complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks codex-hook codex-hooks antigravity-hook antigravity-hooks" -l max-chars -x -d "Maximum characters per status line"
+complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks codex-hook codex-hooks antigravity-hook antigravity-hooks" -l clear-after -x -d "Auto-clear Stop screen after N seconds (0 disables)"
+complete -c markee -n "__fish_seen_subcommand_from claude-hook claude-hooks codex-hook codex-hooks antigravity-hook antigravity-hooks" -s h -l help -d "Show hook help and exit"

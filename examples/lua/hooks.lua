@@ -1,6 +1,6 @@
--- Built-in Claude Code & Google Antigravity lifecycle hooks for Markee.
+-- Built-in Claude Code, Codex & Google Antigravity lifecycle hooks for Markee.
 -- Embedded at build time into the markee binary and executed by `src/hooks.c`
--- for `markee claude-hook` and `markee antigravity-hook`.
+-- for `markee claude-hook`, `markee codex-hook` and `markee antigravity-hook`.
 --
 -- Expects the C host shim to provide a global `hook_host` table with:
 --   measure_text(text, font) -> integer pixel width
@@ -683,7 +683,7 @@ function M.build_screen_json(project, label, counts_tag, icon, color, primary, d
 end
 
 -- ---------------------------------------------------------------------------
--- Per-session state persistence (shared between Claude & Antigravity)
+-- Per-session state persistence (shared by all agents)
 -- ---------------------------------------------------------------------------
 
 local function state_init_empty(is_ag)
@@ -735,7 +735,7 @@ local function state_reset_turn(st, is_ag, now)
     end
 end
 
-local function state_file_path(is_ag, session_id, state_dir)
+local function state_file_path(kind, session_id, state_dir)
     local safe = {}
     if type(session_id) == "string" then
         for i = 1, #session_id do
@@ -747,7 +747,7 @@ local function state_file_path(is_ag, session_id, state_dir)
         end
     end
     local sid = (#safe > 0) and table.concat(safe) or "default"
-    local prefix = is_ag and "markee-antigravity" or "markee-claude"
+    local prefix = "markee-" .. kind
     return hook_host.tmp_dir(state_dir) .. "/" .. prefix .. "-" .. sid .. ".json"
 end
 
@@ -1303,14 +1303,14 @@ end
 -- Core event handler
 -- ---------------------------------------------------------------------------
 
-local function project_name_from_event(is_ag, event)
+local function project_name_from_event(kind, event)
     local path = as_string(event.cwd)
-    if (not path or path == "") and is_ag and type(event.workspacePaths) == "table" then
+    if (not path or path == "") and kind == "antigravity" and type(event.workspacePaths) == "table" then
         path = as_string(event.workspacePaths[1])
     end
     local base = extract_basename(path)
     if base ~= "" then return base end
-    return is_ag and "ANTIGRAVITY" or "CLAUDE"
+    return string.upper(kind)
 end
 
 local function antigravity_tool_call(event)
@@ -1408,9 +1408,9 @@ function M.handle_event(stdin_json, opts)
     local scroll_speed = (opts.scroll_speed and opts.scroll_speed > 0) and opts.scroll_speed or DEFAULT_SCROLL_SPEED
     local now          = (opts.now_override and opts.now_override > 0.0) and opts.now_override or hook_host.wall_time()
 
-    local project = project_name_from_event(is_ag, event)
+    local project = project_name_from_event(opts.kind, event)
     local sid = as_string(event[is_ag and "conversationId" or "session_id"]) or ""
-    local spath = state_file_path(is_ag, sid, opts.state_dir)
+    local spath = state_file_path(opts.kind, sid, opts.state_dir)
     local st = state_load(spath, is_ag)
 
     local view = nil
@@ -1418,7 +1418,21 @@ function M.handle_event(stdin_json, opts)
     local is_stop = false
 
     if not is_ag then
-        -- ---------- Claude Code event adapter ----------
+        -- Codex shares Claude's event envelope, but uses a different transcript format.
+        if opts.kind == "codex" then
+            event.transcript_path = nil
+            if ename == "PermissionRequest" then
+                ename = "Notification"
+                event.message = "Approve " .. (as_string(event.tool_name) or "tool")
+            elseif event.tool_name == "apply_patch" then
+                local args = event.tool_input
+                local patch = type(args) == "table" and args.patch or args
+                event.tool_name = "Edit"
+                event.tool_input = { file_path = (as_string(patch) or ""):match("%*%*%* %a+ File: ([^\r\n]+)") }
+            elseif event.tool_name == "spawn_agent" then
+                event.tool_name = "Agent"
+            end
+        end
         if ename == "SessionStart" then
             st = state_init_empty(false)
             state_save(spath, false, st)

@@ -16,6 +16,7 @@ _markee() {
         'info:Show server status and capabilities JSON'
         'discover:Find mDNS/Bonjour markee displays on the local network'
         'claude-hook:Built-in Claude Code lifecycle hook (reads stdin JSON)'
+        'codex-hook:Built-in OpenAI Codex lifecycle hook (reads stdin JSON)'
         'antigravity-hook:Built-in Google Antigravity lifecycle hook (reads stdin JSON)'
     )
     positions=(nw n ne w c e sw s se center top-left top top-right left right bottom-left bottom bottom-right)
@@ -196,7 +197,7 @@ _markee() {
                     '--json[Output discovered displays as JSON]'
                 return
                 ;;
-            claude-hook|claude-hooks|antigravity-hook|antigravity-hooks)
+            claude-hook|claude-hooks|codex-hook|codex-hooks|antigravity-hook|antigravity-hooks)
                 _arguments \
                     '(-H --host)'{-H,--host}'[Server host]:host:_hosts' \
                     '(-p --port)'{-p,--port}'[Server TCP port]:port:' \

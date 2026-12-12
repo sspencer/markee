@@ -178,6 +178,7 @@ static void print_usage(const char *prog) {
            "  %s run [demo|clock|weather] [--city NAME] [--units c|f] [--24h|--12h]   # built-in program; no name lists them\n"
            "  %s discover [--timeout MS] [--json]   # find mDNS/Bonjour markee displays on LAN\n"
            "  %s claude-hook [--mute] [--speed PX/S] [--max-chars N] [--clear-after S]  # Claude Code hook (stdin JSON)\n"
+           "  %s codex-hook [--mute] [--speed PX/S] [--max-chars N] [--clear-after S]  # OpenAI Codex hook (stdin JSON)\n"
            "  %s antigravity-hook [--mute] [--speed PX/S] [--max-chars N] [--clear-after S]  # Antigravity hook (stdin JSON)\n"
            "  (all accept -H/--host, -p/--port, --token, --label, --no-label, --discover[=NAME],\n"
            "   or MARKEE_HOST=auto, MARKEE_PORT, MARKEE_TOKEN, MARKEE_LABEL; else config.ini)\n\n"
@@ -187,7 +188,7 @@ static void print_usage(const char *prog) {
            "  %s -m \"#ffbf00\"              # Monochrome amber phosphor filter\n"
            "  %s -r 128x32 -z 0.75         # Custom 128x32 LED matrix at 0.75x zoom\n",
            prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog,
-           prog, prog, prog, prog, prog, prog);
+           prog, prog, prog, prog, prog, prog, prog);
 }
 
 /* A shortcut press with no Ctrl/Cmd/Alt held, so Ctrl-S, Cmd-C and the like never trigger markee actions. */

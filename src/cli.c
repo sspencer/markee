@@ -26,7 +26,7 @@ bool cli_is_subcommand(const char *arg) {
     if (!arg || !*arg) return false;
     static const char *const CMDS[] = {
         "say", "notify", "gif", "timer", "clock", "alert", "clear", "demo", "run", "info", "draw", "discover",
-        "claude-hook", "claude-hooks", "antigravity-hook", "antigravity-hooks"
+        "claude-hook", "claude-hooks", "codex-hook", "codex-hooks", "antigravity-hook", "antigravity-hooks"
     };
     for (size_t i = 0; i < sizeof(CMDS) / sizeof(CMDS[0]); i++) {
         if (strcmp(arg, CMDS[i]) == 0) return true;
@@ -298,6 +298,9 @@ int cli_run(int argc, char **argv) {
 
     if (strcmp(cmd, "claude-hook") == 0 || strcmp(cmd, "claude-hooks") == 0) {
         return hooks_run(MARKEE_HOOK_CLAUDE, argc, argv);
+    }
+    if (strcmp(cmd, "codex-hook") == 0 || strcmp(cmd, "codex-hooks") == 0) {
+        return hooks_run(MARKEE_HOOK_CODEX, argc, argv);
     }
     if (strcmp(cmd, "antigravity-hook") == 0 || strcmp(cmd, "antigravity-hooks") == 0) {
         return hooks_run(MARKEE_HOOK_ANTIGRAVITY, argc, argv);

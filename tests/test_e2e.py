@@ -513,6 +513,33 @@ class TestMarkeeE2E(unittest.TestCase):
                     "expected amber dirty state from git_watch",
                 )
 
+    def test_codex_hook_lifecycle(self) -> None:
+        events = [
+            {"hook_event_name": "SessionStart"},
+            {"hook_event_name": "UserPromptSubmit", "prompt": "Fix the build"},
+            {"hook_event_name": "PermissionRequest", "tool_name": "Bash"},
+            {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "make"}},
+            {"hook_event_name": "PostToolUse", "tool_name": "apply_patch",
+             "tool_input": {"patch": "*** Begin Patch\n*** Update File: main.c\n*** End Patch"}},
+            {"hook_event_name": "Stop", "last_assistant_message": "Fixed the build"},
+        ]
+        with MarkeeInstance("--no-config", "--port", "0", "--fake-time") as mk:
+            previous = None
+            for event in events:
+                with self.subTest(event=event):
+                    r = subprocess.run(
+                        [str(MARKEE_BIN), "codex-hook", "--mute", "-H", "127.0.0.1", "-p", str(mk.port)],
+                        input=json.dumps(dict(event, session_id="e2e-codex", cwd="/tmp/demo")),
+                        env=mk.env, capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(r.stdout, "")
+                    status, frame = mk.request("GET", "/frame?format=raw")
+                    self.assertEqual(status, 200)
+                    self.assertTrue(any(frame))
+                    self.assertNotEqual(frame, previous)
+                    previous = frame
+
     def test_builtin_hooks_e2e(self) -> None:
         with MarkeeInstance("--no-config", "--port", "0", "--fake-time") as mk:
             claude_payload = json.dumps(

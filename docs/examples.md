@@ -1,6 +1,6 @@
 # Examples
 
-All 16 display applets in [`examples/lua/`](../examples/lua) run directly inside `markee` on its embedded **Lua 5.4** runtime — start any of them from the native **Run** menu, `markee run <app>`, or `POST /run?app=<app>`, with no Python required. The Claude Code and Antigravity hooks are also built directly into the `markee` binary (see [Built-in agent hooks](#built-in-agent-hooks)).
+All 16 display applets in [`examples/lua/`](../examples/lua) run directly inside `markee` on its embedded **Lua 5.4** runtime — start any of them from the native **Run** menu, `markee run <app>`, or `POST /run?app=<app>`, with no Python required. The Claude Code, Codex and Antigravity hooks are also built directly into the `markee` binary (see [Built-in agent hooks](#built-in-agent-hooks)).
 
 For external scripting over HTTP from Node.js, Python, Go, or Ruby, see [`examples/clients/`](../examples/clients/README.md). Standalone external bridges (`run.py`, `notify_bridge.py`, `mcp_server.py`) remain in [`examples/`](../examples).
 
@@ -8,7 +8,7 @@ The screenshots are 72×16 frames read back from markee with `GET /frame?format=
 
 | | |
 |---|---|
-| **Agent hooks (built in)** | [markee claude-hook](#markee-claude-hook) · [markee antigravity-hook](#markee-antigravity-hook) |
+| **Agent hooks (built in)** | [markee claude-hook](#markee-claude-hook) · [markee codex-hook](#markee-codex-hook) · [markee antigravity-hook](#markee-antigravity-hook) |
 | **Status and alerts** | [markee-status skill](#skillsmarkee-status) · [run](#runpy) · [git_watch](#git_watchlua) · [pr_watch](#pr_watchlua) · [uptime](#uptimelua) · [log_watch](#log_watchlua) · [notify_bridge](#notify_bridgepy) · [mcp_server](#mcp_serverpy) |
 | **Everyday info** | [clock](#clocklua) · [weather](#weatherlua) · [sky](#skylua) · [next_meeting](#next_meetinglua) · [pomodoro](#pomodorolua) · [now_playing](#now_playinglua) · [sysmon](#sysmonlua) · [carousel](#carousellua) |
 | **Graphics and play** | [plasma](#plasmalua) · [life](#lifelua) · [shapes](#shapeslua) · [jump](#jumplua) · [ops.json](#opsjson) |
@@ -17,7 +17,7 @@ The screenshots are 72×16 frames read back from markee with `GET /frame?format=
 
 ## Built-in agent hooks
 
-`markee claude-hook` and `markee antigravity-hook` are subcommands of the `markee` binary backed by an embedded Lua script ([`examples/lua/hooks.lua`](../examples/lua/hooks.lua)) and a small C transport shim, so they start instantly and need nothing else installed. Each run reads one hook event as JSON on stdin, updates the running display, and exits.
+`markee claude-hook`, `markee codex-hook` and `markee antigravity-hook` are subcommands of the `markee` binary backed by an embedded Lua script ([`examples/lua/hooks.lua`](../examples/lua/hooks.lua)) and a small C transport shim, so they start instantly and need nothing else installed. Each run reads one hook event as JSON on stdin, updates the running display, and exits.
 
 **Install first.** Agents run hook commands themselves, so `markee` has to be installed where they can find it:
 
@@ -27,6 +27,30 @@ command -v markee     # check that it is on your PATH
 ```
 
 Agents don't always start hooks with your interactive shell's `PATH`. If nothing shows up on the display, put the full path in the hook command (for example `/home/you/.local/bin/markee claude-hook`). **On macOS, if you run `Markee.app`, point the hook at the binary inside the app**: `/Applications/Markee.app/Contents/MacOS/markee claude-hook` (or `~/Applications/...` if that's where `make install` put it). That way the hook doesn't depend on the agent's `PATH`, and it always matches the version of the app you're running. The hooks are in markee releases after 1.1.1; older builds, including the packaged 1.1.1, don't have these subcommands. The hooks find the display the same way the client subcommands do (`--url` / `MARKEE_URL`, `-H`/`-p`, `MARKEE_HOST`/`MARKEE_PORT`, `config.ini`, or `--discover`). With discovery, the address found is cached in `${TMPDIR:-/tmp}/markee-mdns-cache.json` and looked up again if that display stops answering. Per-session state is kept in `${TMPDIR:-/tmp}/markee-claude-<session>.json` and `markee-antigravity-<conversation>.json`.
+
+### markee codex-hook
+
+Merge these [Codex hooks](https://developers.openai.com/codex/hooks) into `~/.codex/hooks.json` or a trusted project's `.codex/hooks.json`. Keep any existing handlers in each event array. Use the absolute path to the rebuilt binary if needed. Start a new Codex session and review the commands in `/hooks`.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "markee codex-hook"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "markee codex-hook"}]}],
+    "PermissionRequest": [{"hooks": [{"type": "command", "command": "markee codex-hook"}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "markee codex-hook"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "markee codex-hook"}]}]
+  }
+}
+```
+
+The panel shows **READY**, **Thinking...**, **NEEDS YOU** for permission requests, tool activity and **DONE** with elapsed time. The hook leaves approval decisions to Codex. It uses event data only and keeps state in `${TMPDIR:-/tmp}/markee-codex-<session>.json`. Prompt excerpts, shell commands, filenames and reply text can appear on the display. Use `--mute` to silence alerts.
+
+Try it with Markee running:
+
+```bash
+echo '{"hook_event_name":"UserPromptSubmit","cwd":"/src/myapp","session_id":"demo","prompt":"Run tests"}' | markee codex-hook
+```
 
 ### markee claude-hook
 
