@@ -1200,6 +1200,13 @@ void mk_win_set_position(int x, int y) {
     }
 }
 
+/* shortcut: reports unknown, so the layout never re-centers on macOS; return the content
+ * view size if macOS ever needs centering in an OS-resized window. */
+void mk_win_get_size(int *out_w, int *out_h) {
+    *out_w = 0;
+    *out_h = 0;
+}
+
 MkVec2 mk_win_get_position(void) {
     if (!gWindow) return (MkVec2){0.0f, 0.0f};
     @autoreleasepool {

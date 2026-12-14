@@ -99,6 +99,10 @@ inward from the right or bottom edge (e.g. \fB\-10,10\fR places the right edge
 10 px from the right side and top edge 10 px down; \fB\-0,\-0\fR sits flush
 bottom-right), and either axis may be \fBcenter\fR (e.g. \fBcenter,\-20\fR).
 .RE
+.IP
+On Linux, when the window manager resizes the window (for example a
+fullscreen toggle), the display is placed inside it the same way
+(\fBtop\fR: centered horizontally, at the top edge), keeping its usual margin.
 .TP
 .BR \-\-corner " " \fIplace\fR
 Alias for named \fB\-\-position\fR anchors.

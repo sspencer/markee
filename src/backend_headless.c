@@ -61,6 +61,7 @@ void mk_win_poll_events(void) {}
 void mk_win_set_size(int width, int height) { (void)width; (void)height; }
 void mk_win_set_position(int x, int y) { (void)x; (void)y; }
 MkVec2 mk_win_get_position(void) { return (MkVec2){0.0f, 0.0f}; }
+void mk_win_get_size(int *out_w, int *out_h) { *out_w = 0; *out_h = 0; }
 void mk_win_get_monitor_info(int *out_w, int *out_h, int *out_phys_w_mm) {
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;

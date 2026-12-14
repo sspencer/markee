@@ -410,6 +410,28 @@ static void layer_input_rect(const MarkeeLayout *L, int scale) {
                           (int)ceilf(L->body_w / (float)scale), (int)ceilf(L->body_h / (float)scale));
 }
 
+/* Which edges a --position/--corner hugs: -1 left/top, 0 centered, +1 right/bottom. */
+static void position_align(const MarkeeWindowOpts *opts, int *h, int *v) {
+    *h = 0;
+    *v = 0;
+    if (opts->has_position) {
+        if (!opts->center_x) *h = (opts->from_right || opts->pos_x < 0) ? 1 : -1;
+        if (!opts->center_y) *v = (opts->from_bottom || opts->pos_y < 0) ? 1 : -1;
+        return;
+    }
+    switch (opts->corner) {
+        case MARKEE_CORNER_TOP_LEFT: *h = -1; *v = -1; break;
+        case MARKEE_CORNER_TOP_RIGHT: *h = 1; *v = -1; break;
+        case MARKEE_CORNER_BOTTOM_LEFT: *h = -1; *v = 1; break;
+        case MARKEE_CORNER_BOTTOM_RIGHT: *h = 1; *v = 1; break;
+        case MARKEE_CORNER_TOP: *v = -1; break;
+        case MARKEE_CORNER_BOTTOM: *v = 1; break;
+        case MARKEE_CORNER_LEFT: *h = -1; break;
+        case MARKEE_CORNER_RIGHT: *h = 1; break;
+        case MARKEE_CORNER_CENTER: default: break;
+    }
+}
+
 static void layer_place(const MarkeeWindowOpts *opts, const MarkeeLayout *L, int scale, int lw, int lh,
                         uint32_t *out_anchor, int margin[4]) {
     const int pad = 24;
@@ -422,27 +444,10 @@ static void layer_place(const MarkeeWindowOpts *opts, const MarkeeLayout *L, int
     int h_off = pad, v_off = pad;  /* distance of the visible case from the anchored edge */
     int h = 0, v = 0;              /* -1 left/top, 0 centered, +1 right/bottom */
 
+    position_align(opts, &h, &v);
     if (opts->has_position) {
-        if (!opts->center_x) {
-            h = (opts->from_right || opts->pos_x < 0) ? 1 : -1;
-            h_off = h > 0 ? -opts->pos_x : opts->pos_x;
-        }
-        if (!opts->center_y) {
-            v = (opts->from_bottom || opts->pos_y < 0) ? 1 : -1;
-            v_off = v > 0 ? -opts->pos_y : opts->pos_y;
-        }
-    } else {
-        switch (opts->corner) {
-            case MARKEE_CORNER_TOP_LEFT: h = -1; v = -1; break;
-            case MARKEE_CORNER_TOP_RIGHT: h = 1; v = -1; break;
-            case MARKEE_CORNER_BOTTOM_LEFT: h = -1; v = 1; break;
-            case MARKEE_CORNER_BOTTOM_RIGHT: h = 1; v = 1; break;
-            case MARKEE_CORNER_TOP: v = -1; break;
-            case MARKEE_CORNER_BOTTOM: v = 1; break;
-            case MARKEE_CORNER_LEFT: h = -1; break;
-            case MARKEE_CORNER_RIGHT: h = 1; break;
-            case MARKEE_CORNER_CENTER: default: break;
-        }
+        if (h != 0) h_off = h > 0 ? -opts->pos_x : opts->pos_x;
+        if (v != 0) v_off = v > 0 ? -opts->pos_y : opts->pos_y;
     }
     memset(margin, 0, 4 * sizeof(int));  /* top, right, bottom, left */
     if (h < 0) { anchor |= WLAYER_ANCHOR_LEFT; margin[3] = h_off - in_left; }
@@ -521,8 +526,48 @@ static bool layer_init(int width, int height, float zoom, MarkeePixelShape shape
     return true;
 }
 
+/* Where the case sits when the window is bigger than asked for: from --position/--corner. */
+static int g_win_align_h = 0, g_win_align_v = 0;
+
+/* The compositor can size the window itself (e.g. Hyprland fullscreen): place the case in
+ * whatever size we got, aligned like --position (keeping its usual margin on the anchored
+ * edge), and go back to the computed layout when the window returns to it. */
+static void fit_layout_to_window(MarkeeLayout *L) {
+    int aw = 0, ah = 0;
+    mk_win_get_size(&aw, &ah);
+    if (aw <= 0 || ah <= 0 || (aw == L->window_w && ah == L->window_h)) return;
+    /* Our own resize/drag sets the size asynchronously; don't chase a stale size mid-gesture. */
+    if (mk_win_mouse_down(MK_MOUSE_LEFT)) return;
+    MarkeeLayout next = renderer_compute_layout(L->width, L->height, L->zoom,
+                                                L->pixel_shape, L->dpi, 0, 0);
+    next.borderless = L->borderless;
+    next.case_theme = L->case_theme;
+    renderer_apply_borderless_margins(&next);
+    if (aw != next.window_w || ah != next.window_h) {
+        /* Left/top keep the natural margin (dx/dy 0); right/bottom keep it on the far edge. */
+        float dx = g_win_align_h < 0 ? 0.0f
+                 : g_win_align_h > 0 ? (float)(aw - next.window_w)
+                 : roundf(((float)aw - next.body_w) * 0.5f - next.body_x);
+        float dy = g_win_align_v < 0 ? 0.0f
+                 : g_win_align_v > 0 ? (float)(ah - next.window_h)
+                 : roundf(((float)ah - next.body_h) * 0.5f - next.body_y);
+        next.window_w = aw;
+        next.window_h = ah;
+        next.body_x += dx;
+        next.body_y += dy;
+        next.face_x += dx;
+        next.face_y += dy;
+        next.matrix_x += dx;
+        next.matrix_y += dy;
+    }
+    *L = next;
+}
+
 bool renderer_frame_begin(MarkeeLayout *L) {
-    if (!g_layer) return !mk_win_should_close();
+    if (!g_layer) {
+        if (L) fit_layout_to_window(L);
+        return !mk_win_should_close();
+    }
     if (!wlayer_dispatch(g_layer)) return false;
     if (wlayer_key_pressed(g_layer, MK_KEY_ESCAPE)) return false;  /* exit key, as in a window */
     int s = wlayer_scale(g_layer);
@@ -663,6 +708,7 @@ MarkeeLayout renderer_init_window_ex(int width, int height, float zoom,
         MarkeeLayout layered;
         if (layer_init(width, height, zoom, pixel_shape, override_dpi, opts, ltitle, &layered)) return layered;
     }
+    position_align(opts, &g_win_align_h, &g_win_align_v);
     unsigned int flags = MK_WIN_FLAG_HIGHDPI | MK_WIN_FLAG_MSAA_4X;
     if (opts->always_on_top) {
         flags |= MK_WIN_FLAG_TOPMOST;

@@ -1610,6 +1610,11 @@ void mk_win_set_position(int x, int y) {
     SetWindowPosition(x, y);
 }
 
+void mk_win_get_size(int *out_w, int *out_h) {
+    *out_w = GetScreenWidth();
+    *out_h = GetScreenHeight();
+}
+
 MkVec2 mk_win_get_position(void) {
     Vector2 p = GetWindowPosition();
     return (MkVec2){p.x, p.y};

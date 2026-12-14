@@ -86,6 +86,8 @@ void mk_win_poll_events(void);
 void mk_win_set_size(int width, int height);
 void mk_win_set_position(int x, int y);
 MkVec2 mk_win_get_position(void);
+/* Current drawable size in logical points; 0x0 when the backend can't tell. */
+void mk_win_get_size(int *out_w, int *out_h);
 void mk_win_get_monitor_info(int *out_w, int *out_h, int *out_phys_w_mm);
 void mk_win_set_topmost(bool enabled);
 void mk_win_set_focused(void);
