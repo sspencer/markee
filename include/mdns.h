@@ -72,4 +72,27 @@ bool mdns_parse_response_packet(const uint8_t *pkt, size_t len,
                                 const char *expected_service_type,
                                 MarkeeMdnsService *out_svc);
 
+/* One IPv4 address of a local network interface. addr and netmask are in
+ * network byte order. A multi-address interface has one entry per address. */
+typedef struct {
+    char name[32];
+    uint32_t addr;
+    uint32_t netmask;
+    bool loopback;
+    bool multicast;
+} MarkeeMdnsIfAddr;
+
+/* Pure address-selection helpers (RFC 6762 §6.2: a response sent on an
+ * interface carries only that interface's addresses). */
+
+/* Write the addresses to advertise on interface `iface` into out: all of its
+ * IPv4 addresses, or only bind_ip when bind_ip is non-zero (an explicit
+ * --host). Returns 0 when the interface has none of them. */
+size_t mdns_iface_advert_addrs(const MarkeeMdnsIfAddr *ifs, size_t n, const char *iface,
+                               uint32_t bind_ip, uint32_t *out, size_t max_out);
+
+/* Name of the interface whose subnet contains peer (network byte order),
+ * preferring the longest prefix, or NULL when no subnet contains it. */
+const char *mdns_iface_for_peer(const MarkeeMdnsIfAddr *ifs, size_t n, uint32_t peer);
+
 #endif /* MARKEE_MDNS_H */

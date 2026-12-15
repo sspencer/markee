@@ -33,6 +33,7 @@
 #define MDNS_DEFAULT_TTL     120U
 #define MDNS_SERVICES_META   "_services._dns-sd._udp.local."
 #define MDNS_MAX_IPV4        8
+#define MDNS_MAX_IFADDRS     64
 
 #define DNS_TYPE_A           1U
 #define DNS_TYPE_PTR         12U
@@ -327,6 +328,69 @@ static size_t collect_ipv4_addrs(const char *bind_host, uint32_t *out, size_t ma
         out[count++] = loopback_ip;
     }
     return count;
+}
+
+/* The explicit IPv4 bind address (network byte order), or 0 for a wildcard,
+ * empty or non-IPv4 bind host. */
+static uint32_t explicit_bind_ipv4(const char *bind_host) {
+    if (!bind_host || !*bind_host) return 0;
+    struct in_addr ip;
+    if (inet_pton(AF_INET, bind_host, &ip) != 1) return 0;
+    return ip.s_addr; /* 0.0.0.0 is INADDR_ANY, i.e. 0 */
+}
+
+/* Snapshot the UP IPv4 interface addresses. */
+static size_t snapshot_ipv4_ifaces(MarkeeMdnsIfAddr *out, size_t max_out) {
+    struct ifaddrs *ifas = NULL;
+    if (getifaddrs(&ifas) != 0 || !ifas) return 0;
+    size_t n = 0;
+    for (struct ifaddrs *ifa = ifas; ifa && n < max_out; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+        if (!(ifa->ifa_flags & IFF_UP) || !ifa->ifa_name) continue;
+        MarkeeMdnsIfAddr *e = &out[n++];
+        memset(e, 0, sizeof(*e));
+        snprintf(e->name, sizeof(e->name), "%s", ifa->ifa_name);
+        e->addr = ((const struct sockaddr_in *)ifa->ifa_addr)->sin_addr.s_addr;
+        if (ifa->ifa_netmask && ifa->ifa_netmask->sa_family == AF_INET) {
+            e->netmask = ((const struct sockaddr_in *)ifa->ifa_netmask)->sin_addr.s_addr;
+        }
+        e->loopback = (ifa->ifa_flags & IFF_LOOPBACK) != 0;
+        e->multicast = (ifa->ifa_flags & IFF_MULTICAST) != 0;
+    }
+    freeifaddrs(ifas);
+    return n;
+}
+
+size_t mdns_iface_advert_addrs(const MarkeeMdnsIfAddr *ifs, size_t n, const char *iface,
+                               uint32_t bind_ip, uint32_t *out, size_t max_out) {
+    if (!ifs || !iface || !out || max_out == 0) return 0;
+    size_t count = 0;
+    for (size_t i = 0; i < n && count < max_out; i++) {
+        if (strcmp(ifs[i].name, iface) != 0) continue;
+        if (bind_ip != 0 && ifs[i].addr != bind_ip) continue;
+        bool dup = false;
+        for (size_t j = 0; j < count; j++) {
+            if (out[j] == ifs[i].addr) { dup = true; break; }
+        }
+        if (!dup) out[count++] = ifs[i].addr;
+    }
+    return count;
+}
+
+const char *mdns_iface_for_peer(const MarkeeMdnsIfAddr *ifs, size_t n, uint32_t peer) {
+    if (!ifs) return NULL;
+    const char *best = NULL;
+    uint32_t best_mask = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t mask = ifs[i].netmask;
+        if (mask == 0) continue;
+        if ((ifs[i].addr & mask) != (peer & mask)) continue;
+        if (!best || ntohl(mask) > ntohl(best_mask)) {
+            best = ifs[i].name;
+            best_mask = mask;
+        }
+    }
+    return best;
 }
 
 size_t mdns_build_query_packet(uint8_t *buf, size_t cap, uint16_t txid,
@@ -654,7 +718,8 @@ static int open_mdns_multicast_socket(void) {
 }
 
 /* Send an mDNS multicast packet out every UP multicast-capable IPv4 interface
- * (falling back to default routing / loopback when no LAN NIC is present). */
+ * (falling back to default routing / loopback when no LAN NIC is present).
+ * For queries and other packets that carry no address records. */
 static void send_multicast_all_ifaces(int fd, const uint8_t *pkt, size_t len) {
     struct sockaddr_in mcast;
     memset(&mcast, 0, sizeof(mcast));
@@ -697,27 +762,104 @@ static void send_multicast_all_ifaces(int fd, const uint8_t *pkt, size_t len) {
     }
 }
 
-static void send_advertisement(const MarkeeMdnsAdvertiser *adv,
-                               const struct sockaddr_in *dest,
-                               uint16_t txid, uint32_t ttl,
-                               bool include_services_ptr) {
-    uint32_t ips[MDNS_MAX_IPV4];
-    size_t ip_count = collect_ipv4_addrs(adv->bind_host, ips, MDNS_MAX_IPV4);
-
-    uint8_t pkt[1400];
-    size_t plen = mdns_build_response_packet(
-        pkt, sizeof(pkt), txid,
+static size_t build_advertisement(const MarkeeMdnsAdvertiser *adv, uint8_t *pkt, size_t cap,
+                                  uint16_t txid, uint32_t ttl, bool include_services_ptr,
+                                  const uint32_t *ips, size_t ip_count) {
+    return mdns_build_response_packet(
+        pkt, cap, txid,
         adv->instance_name, adv->host_local,
         ips, ip_count, adv->port,
         adv->width, adv->height, adv->auth_required,
         ttl, include_services_ptr);
-    if (plen == 0) return;
+}
 
-    if (!dest) {
+/* Multicast the advertisement out every UP multicast-capable IPv4 interface.
+ * Each interface gets its own packet whose A records list only that
+ * interface's addresses (RFC 6762 §6.2), so e.g. a Docker bridge address is
+ * never announced on the LAN. Falls back to default routing / loopback with
+ * every advertisable address when no LAN NIC carries one. */
+static void send_multicast_per_iface(const MarkeeMdnsAdvertiser *adv, uint16_t txid,
+                                     uint32_t ttl, bool include_services_ptr) {
+    struct sockaddr_in mcast;
+    memset(&mcast, 0, sizeof(mcast));
+    mcast.sin_family = AF_INET;
+    mcast.sin_port = htons(MDNS_PORT);
+    inet_pton(AF_INET, MDNS_GROUP_ADDR, &mcast.sin_addr);
+
+    MarkeeMdnsIfAddr ifs[MDNS_MAX_IFADDRS];
+    size_t n = snapshot_ipv4_ifaces(ifs, MDNS_MAX_IFADDRS);
+    uint32_t bind_ip = explicit_bind_ipv4(adv->bind_host);
+    uint8_t pkt[1400];
+    bool sent_any = false;
+
+    for (size_t i = 0; i < n; i++) {
+        if (ifs[i].loopback || !ifs[i].multicast) continue;
+        bool seen = false; /* one packet per interface, not per address */
+        for (size_t j = 0; j < i; j++) {
+            if (strcmp(ifs[j].name, ifs[i].name) == 0) { seen = true; break; }
+        }
+        if (seen) continue;
+
+        uint32_t ips[MDNS_MAX_IPV4];
+        size_t ip_count = mdns_iface_advert_addrs(ifs, n, ifs[i].name, bind_ip,
+                                                  ips, MDNS_MAX_IPV4);
+        if (ip_count == 0) continue; /* bound to an address on another interface */
+        size_t plen = build_advertisement(adv, pkt, sizeof(pkt), txid, ttl,
+                                          include_services_ptr, ips, ip_count);
+        if (plen == 0) continue;
+
+        struct in_addr out_if;
+        out_if.s_addr = ifs[i].addr;
+        if (setsockopt(adv->sock_fd, IPPROTO_IP, IP_MULTICAST_IF, &out_if, sizeof(out_if)) == 0 &&
+            sendto(adv->sock_fd, pkt, plen, 0, (const struct sockaddr *)&mcast, sizeof(mcast)) > 0) {
+            sent_any = true;
+        }
+    }
+
+    if (!sent_any) {
+        uint32_t ips[MDNS_MAX_IPV4];
+        size_t ip_count = collect_ipv4_addrs(adv->bind_host, ips, MDNS_MAX_IPV4);
+        size_t plen = build_advertisement(adv, pkt, sizeof(pkt), txid, ttl,
+                                          include_services_ptr, ips, ip_count);
+        if (plen == 0) return;
         send_multicast_all_ifaces(adv->sock_fd, pkt, plen);
+    }
+}
+
+/* Unicast the advertisement to dest, listing the addresses of the interface
+ * whose subnet contains dest (falling back to every advertisable address). */
+static void send_unicast_advertisement(const MarkeeMdnsAdvertiser *adv,
+                                       const struct sockaddr_in *dest,
+                                       uint16_t txid, uint32_t ttl,
+                                       bool include_services_ptr) {
+    MarkeeMdnsIfAddr ifs[MDNS_MAX_IFADDRS];
+    size_t n = snapshot_ipv4_ifaces(ifs, MDNS_MAX_IFADDRS);
+    uint32_t ips[MDNS_MAX_IPV4];
+    size_t ip_count = 0;
+    const char *iface = mdns_iface_for_peer(ifs, n, dest->sin_addr.s_addr);
+    if (iface) {
+        ip_count = mdns_iface_advert_addrs(ifs, n, iface, explicit_bind_ipv4(adv->bind_host),
+                                           ips, MDNS_MAX_IPV4);
+    }
+    if (ip_count == 0) {
+        ip_count = collect_ipv4_addrs(adv->bind_host, ips, MDNS_MAX_IPV4);
+    }
+
+    uint8_t pkt[1400];
+    size_t plen = build_advertisement(adv, pkt, sizeof(pkt), txid, ttl,
+                                      include_services_ptr, ips, ip_count);
+    if (plen == 0) return;
+    (void)sendto(adv->sock_fd, pkt, plen, 0, (const struct sockaddr *)dest, sizeof(*dest));
+}
+
+static void send_advertisement(const MarkeeMdnsAdvertiser *adv,
+                               const struct sockaddr_in *dest,
+                               uint16_t txid, uint32_t ttl,
+                               bool include_services_ptr) {
+    if (!dest) {
+        send_multicast_per_iface(adv, txid, ttl, include_services_ptr);
     } else {
-        (void)sendto(adv->sock_fd, pkt, plen, 0,
-                     (const struct sockaddr *)dest, sizeof(*dest));
+        send_unicast_advertisement(adv, dest, txid, ttl, include_services_ptr);
     }
 }
 

@@ -3815,6 +3815,58 @@ static void test_mdns_discovery(void) {
     loop_pkt[13] = 12;  /* pointer to itself! */
     assert(!mdns_parse_response_packet(loop_pkt, sizeof(loop_pkt), MARKEE_MDNS_SERVICE_TYPE, &svc));
 
+    /* 4b. Per-interface address selection (RFC 6762 §6.2): a Docker bridge
+     * address must never be advertised on the LAN interface, and vice versa. */
+    {
+        struct { const char *name, *addr, *mask; bool lo; } spec[] = {
+            {"lo",      "127.0.0.1",    "255.0.0.0",     true},
+            {"enp1s0",  "192.168.4.23", "255.255.252.0", false},
+            {"docker0", "172.17.0.1",   "255.255.0.0",   false},
+            {"enp1s0",  "10.9.0.5",     "255.255.255.0", false}, /* second LAN address */
+        };
+        MarkeeMdnsIfAddr ifs[4];
+        memset(ifs, 0, sizeof(ifs));
+        for (size_t i = 0; i < 4; i++) {
+            snprintf(ifs[i].name, sizeof(ifs[i].name), "%s", spec[i].name);
+            assert(inet_pton(AF_INET, spec[i].addr, &ifs[i].addr) == 1);
+            assert(inet_pton(AF_INET, spec[i].mask, &ifs[i].netmask) == 1);
+            ifs[i].loopback = spec[i].lo;
+            ifs[i].multicast = !spec[i].lo;
+        }
+
+        uint32_t out[8];
+        size_t c = mdns_iface_advert_addrs(ifs, 4, "enp1s0", 0, out, 8);
+        assert(c == 2 && out[0] == ifs[1].addr && out[1] == ifs[3].addr);
+        c = mdns_iface_advert_addrs(ifs, 4, "docker0", 0, out, 8);
+        assert(c == 1 && out[0] == ifs[2].addr);
+        c = mdns_iface_advert_addrs(ifs, 4, "enp1s0", 0, out, 1); /* bounded */
+        assert(c == 1 && out[0] == ifs[1].addr);
+        assert(mdns_iface_advert_addrs(ifs, 4, "wlan0", 0, out, 8) == 0);
+
+        /* Explicit --host: only that address, only on its own interface. */
+        c = mdns_iface_advert_addrs(ifs, 4, "enp1s0", ifs[1].addr, out, 8);
+        assert(c == 1 && out[0] == ifs[1].addr);
+        assert(mdns_iface_advert_addrs(ifs, 4, "docker0", ifs[1].addr, out, 8) == 0);
+
+        /* Unicast replies pick the interface whose subnet holds the querier. */
+        uint32_t peer = 0;
+        assert(inet_pton(AF_INET, "192.168.5.200", &peer) == 1); /* inside the /22 */
+        assert(strcmp(mdns_iface_for_peer(ifs, 4, peer), "enp1s0") == 0);
+        assert(inet_pton(AF_INET, "172.17.0.3", &peer) == 1);
+        assert(strcmp(mdns_iface_for_peer(ifs, 4, peer), "docker0") == 0);
+        assert(inet_pton(AF_INET, "127.0.0.1", &peer) == 1);
+        assert(strcmp(mdns_iface_for_peer(ifs, 4, peer), "lo") == 0);
+        assert(inet_pton(AF_INET, "8.8.8.8", &peer) == 1);
+        assert(mdns_iface_for_peer(ifs, 4, peer) == NULL);
+
+        /* Longest prefix wins when subnets overlap. */
+        ifs[3].addr = ifs[1].addr ^ htonl(1U); /* 192.168.4.22 */
+        assert(inet_pton(AF_INET, "255.255.255.0", &ifs[3].netmask) == 1);
+        snprintf(ifs[3].name, sizeof(ifs[3].name), "vlan4");
+        assert(inet_pton(AF_INET, "192.168.4.99", &peer) == 1);
+        assert(strcmp(mdns_iface_for_peer(ifs, 4, peer), "vlan4") == 0);
+    }
+
     /* 5. INI config + CLI subcommand integration */
     assert(cli_is_subcommand("discover"));
     MarkeeConfig cfg;
